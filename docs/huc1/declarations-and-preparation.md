@@ -1,6 +1,9 @@
 # Declarations and Preparation
 
-Status: normative companion to the [language specification](language-specification.md).
+Status: normative companion to the language specification
+([HUC0](../huc0/huc0-specification.md) and [HUC1](huc1-specification.md)).
+Standalone runtime rules are also specified independently in
+[HUC0 specification sections 2 and 4.6](../huc0/huc0-specification.md#22-declaration-order).
 These rules apply to the complete language design; release 0.1 may implement
 a documented subset. This document defines completion, declaration order,
 receivers, implementation blocks, generated declarations, and residual HUC0
@@ -124,9 +127,9 @@ This holds even if `Node` has already declared `copy`. Some answers may be
 known early, but the rule makes no exceptions for them.
 
 Runtime code is checked after preparation for facts that need a complete
-type. This extends spec section 3.4's rule for queries left in runtime code.
+type. This extends HUC1 specification section 5.3's rule for queries left in runtime code.
 So an inline method may construct, copy, or destroy its own type, as the
-`copy` method of `SelfLinked` does in spec section 6.13. What fails is
+`copy` method of `SelfLinked` does in HUC0 specification section 6.13. What fails is
 preparation-time work in the method that needs facts about its incomplete
 type:
 
@@ -139,7 +142,7 @@ Write such a method in an `impl` block instead (section 4).
 ### 2.3 Future reflection
 
 Reflection will be available through `compiler::`, but its API is not
-decided (spec section 10.2). A reflection query returns a snapshot, and
+decided (HUC1 specification section 2.2). A reflection query returns a snapshot, and
 iterating over it is not affected by declarations made during the
 iteration. For example, declaring fields based on a structure's field list
 does not change the list being iterated. Fetching the list again returns the
@@ -150,7 +153,7 @@ known so far. Facts that need a complete type remain errors (section 2.2).
 
 ### 3.1 Declare before use
 
-A name can be used only after its declaration (spec section 2.2). The
+A name can be used only after its declaration (HUC0 specification section 2.2). The
 rule covers every name: structures, functions, globals, and members. To use
 something defined later, declare it first (sections 3.2 and 3.3, and
 section 4.1 for methods), or move its definition up.
@@ -181,7 +184,7 @@ code use the same declaration order.
   environment (compilation model, section 6.3). Its definition is the
   primary or specialization that contains it, or, for a method, the method
   itself. Its own parameters and locals become visible in order, as in any
-  body. Code that a `#` inserts follows the same rules (spec section 11.2).
+  body. Code that a `#` inserts follows the same rules (HUC1 specification section 3.2).
   So does module code that its own compile-time code places before the
   current item (section 3.4). The body is still prepared at its point of
   call (section 3.5), which supplies only:
@@ -191,8 +194,7 @@ code use the same declaration order.
   - the members of the type arguments and of types built from them, such
     as `value->hash()` or the static function `T::make()`;
   - the specialization selected for each family request, which may be
-    declared below the definition but above the point of call (spec
-    section 9.3);
+    declared below the definition but above the point of call (HUC1 specification section 1.3);
   - compiler state, such as an earlier `let1 mut`, as it is then.
 - **Local generic variables.** Their runtime declarations stay where the
   family is declared (section 3.5). So, besides their generic parameters
@@ -200,7 +202,7 @@ code use the same declaration order.
   names visible there. They are still prepared at their point of call, so
   they read compiler state, such as an earlier `let1 mut`, as it is then.
 - **Deduction and `mut`.** Deduction may drop `mut` from a pointer
-  argument where an ordinary call could (spec section 7.5). It never adds
+  argument where an ordinary call could (HUC1 specification section 5.7). It never adds
   `mut`. So for `fn fingerprint<T: auto>(value: T*)`, a call with a
   `mut Robot*` deduces `T = Robot`, and `value` is read-only in the body.
   A generic that writes declares `value: mut T*`, and then a read-only pointer
@@ -208,7 +210,7 @@ code use the same declaration order.
   whole pointer type, as in
   `fn first<P: auto>(items: P) -> P`. This applies only to value
   arguments. A captured expression in a compiler call still needs an exact
-  match (spec section 9.7.1), so no conversion wraps it.
+  match (HUC1 specification section 1.7.1), so no conversion wraps it.
 - **Type facts.** Facts that need a complete type, such as its layout or
   whether it has `drop`, are still checked after preparation (section 2.2).
 - **Compile-time calls.** A compile-time call needs the callee's
@@ -273,8 +275,8 @@ declaration has two uses:
   need this.
 - **Opaque types.** A structure that is declared but never defined is an
   opaque type, as in C. It stays incomplete, so it is usable only behind
-  pointers. Whether such types may appear in `extern "C"` signatures is left
-  to the deferred design for opaque foreign handles (spec section 13).
+  pointers. An incomplete C type works the same way through `c::`
+  ([C integration](../huc0/c-integration.md), section 4).
 
 A definition, if any, is in the same file as the forward declaration. A
 forward declaration may be repeated. It takes no attributes, and all
@@ -299,16 +301,16 @@ fn compute() -> i32 {
 }
 ```
 
-- A body-less `fn` with no definition in the file is an error.
-  `extern "C"` declarations are unchanged.
+- A body-less `fn` with no definition in the file is an error. C functions
+  are declared in C blocks, not with `fn`.
 - A forward declaration makes the signature available, not the body. A
   compile-time call still needs the definition first.
 - A function may be forward-declared more than once, with the same
   signature. Function and parameter attributes go only on the definition.
-  The exception is `callconv`, which is part of the signature (spec
-  section 4.9.3), so every declaration repeats it. Callers above the
+  The exception is `callconv`, which is part of the signature (HUC0 specification section
+  4.9.3), so every declaration repeats it. Callers above the
   definition need it, because a `gpu_kernel` function cannot be called
-  directly (spec section 4.9.10). All declarations of one function have
+  directly (HUC0 specification section 4.9.7). All declarations of one function have
   the same visibility.
 - Methods are declared in their structure instead (section 4.1).
 
@@ -360,8 +362,8 @@ so that generic structures can point to each other.
 ### 3.4 Generated code
 
 **Module code is generated directly.** `#` inserts only local code:
-code from `compiler::local` and `compiler::around`, and attributes (spec
-sections 4.9.6 and 11.2). Module code needs no `#`. The two module
+code from `compiler::local` and `compiler::around`, and attributes (HUC1 specification section
+5.5, HUC1 specification section 3.2). Module code needs no `#`. The two module
 operations are compiler actions. They add module code when they run,
 and return nothing:
 
@@ -375,15 +377,16 @@ these rules:
 
 - **Program mode only.** A module action is allowed only in program mode,
   where `compiler::emitting()` is true. Calling one in evaluation mode is
-  an error (spec sections 11.1 and 11.2). The error covers every compiler
+  an error (HUC1 specification section 3.1, HUC1 specification section 3.2). The error covers
+  every compiler
   call: a builder runs in evaluation mode, so it cannot call a module
   action. It returns the text instead, and its caller passes the text to
   the action. A body that is also called at compile time guards its
-  actions with `if1 (compiler::emitting())`, as spec section 11.1's `area`
+  actions with `if1 (compiler::emitting())`, as HUC1 specification section 3.1's `area`
   does.
 - **Generation site.** So an action is called directly in compile-time
-  code that runs in program mode, usually an `@` item or statement. Spec
-  section 11.2 calls a `#`'s position its generation site, and the
+  code that runs in program mode, usually an `@` item or statement. HUC1 specification section
+  3.2 calls a `#`'s position its generation site, and the
   action's position is the same idea. The code goes where a `#` there
   would have put it, with the same anchor, file, and namespace.
 - **Timing.** The code is processed when the compile-time code at its site
@@ -402,14 +405,14 @@ written source at that point:
 
 - Local code is processed in place of its `#`, before the source after it.
   `compiler::module` output is processed when it is published after its
-  module insertion anchor (spec section 11.2). `compiler::module_before`
+  module insertion anchor (HUC1 specification section 3.2). `compiler::module_before`
   output is processed when the code that generated it finishes (below).
 - Compile-time items in the text run then, in order. Code that the text
-  generates belongs to the same file as the text (spec section 11.2).
+  generates belongs to the same file as the text (HUC1 specification section 3.2).
 - A family body in the text is prepared when it is selected, like a
   written one, and its compile-time code runs then.
 - Generation that never ends, such as text that generates itself again, is
-  stopped by the limits of spec section 9.11, as a `while1` that never
+  stopped by the limits of HUC1 specification section 1.11, as a `while1` that never
   ends is.
 
 **Declaration order.** `compiler::module` output is published after its
@@ -480,7 +483,7 @@ fn run() -> i32 {
   request, so whether placed code causes one can depend on order.
 - **Other rules.** Placed code follows the rules of other module code. The
   action is an error in evaluation mode, and in a finished module the
-  placed names are late names (spec section 11.2, and late module output
+  placed names are late names (HUC1 specification section 3.2, and late module output
   below).
 
 For example, a method can place a helper that reads a field of its own
@@ -523,13 +526,13 @@ fn read_item(p: Item*) -> i32 {
 **Late module output.** A deferred body may be prepared after its module
 finished, when another file first requests it. Its compile-time code may
 still generate module code then, including specializations and `impl`
-blocks (spec section 11.2). A late name can be used only by the code that
+blocks (HUC1 specification section 3.2). A late name can be used only by the code that
 generated it. A late specialization or `impl`, by contrast, applies to all
 code after its insertion point, and code before that point does not see
 it.
 
 A specialization that would change an earlier request is still an error
-(spec section 9.3). So is a generic `impl` that comes after a point of call
+(HUC1 specification section 1.3). So is a generic `impl` that comes after a point of call
 it applies to (section 4.2). Which requests come first depends on which
 file requests the body first, and so on the root file's import order. One
 program may therefore compile in one import order and fail in another. With
@@ -570,7 +573,7 @@ printing time. The printer then makes each target explicit:
   arguments against that function, so their conversions follow from it.
 - **Constructors.** Inits are the one exception. A structure may still
   have several inits in HUC0, such as its generated memberwise and default
-  inits (spec section 4.6). A construction such as `Item(argument)` names
+  inits (HUC0 specification section 4.6). A construction such as `Item(argument)` names
   no function, so there is nothing to rename. It is printed as it is, so
   construction directly into the destination and argument order do not
   change. Choosing the init in HUC0 is safe. A structure declares all its
@@ -613,7 +616,7 @@ struct Item {
 ```
 
 Its definition is printed after `Item`, where `pick(i32)` is also visible
-and spec section 7.5 would prefer it for the literal `1`. The printed call
+and HUC1 specification section 5.7 would prefer it for the literal `1`. The printed call
 names the selected overload, so the result stays 64:
 
 ```huc
@@ -641,7 +644,8 @@ fn __huc_invoke_item(p: Item*) -> i32 {
 ```
 
 Placement then only has to make each declaration available before its use.
-Printed HUC0 places definitions as follows (spec sections 9.3 and 9.4):
+Printed HUC0 places definitions as follows (HUC1 specification section 1.3, HUC1 specification
+section 1.4):
 
 - **Functions.** A function specialization goes right after the top-level
   declaration that contains the point of call, before the module code
@@ -760,7 +764,9 @@ generated inits, and default initialization. So the structure body must
 declare them. Their bodies may be inline or in an `impl`:
 
 ```huc
-extern "C" fn release_ticket(value: u32) -> void;
+extern "C" {
+    void release_ticket(unsigned int value);
+}
 
 struct Ticket {
     let value: u32;
@@ -772,7 +778,7 @@ let1 can_copy: bool = is_copyable<Ticket>(); // false: Ticket declares drop
 
 impl Ticket {
     fn drop(&mut self) -> void {
-        release_ticket(self.value);
+        c::release_ticket(self.value);
     }
 }
 ```
@@ -866,7 +872,7 @@ impl Cell<T: auto><T*> {
   specialization is selected.
 - An `impl` must come before every point of call for a specialization it
   applies to (section 3.5). Otherwise it is an error, like a late
-  specialization (spec section 9.3).
+  specialization (HUC1 specification section 1.3).
 - The block's methods are prepared with the specialization, under the same
   rules as its inline methods. Section 4.1's checks apply to each selected
   specialization.
@@ -889,14 +895,15 @@ impl Cell<T: auto><T*> {
   (section 4.1).
 - A block cannot add fields or attributes. Like a structure body, it may
   contain `if1`, `for1`, `while1`, `let1`, compiler assignments, standalone
-  `@` items, and `#` (spec sections 9.6, 9.9, and 11.2). What they select or
+  `@` items, and `#` (HUC1 specification section 1.6, HUC1 specification section 1.9, HUC1
+  specification section 3.2). What they select or
   insert must be methods or static functions that the block could contain
   directly.
 - For a generic target, these items run once for each prepared
   specialization, and each specialization gets its own `let1` values, as in
   a generic structure body.
 - An `impl` may itself be selected by phase control at module scope, or
-  generated as module code (spec section 9.6, and section 3.4). It then
+  generated as module code (HUC1 specification section 1.6, and section 3.4). It then
   follows the rules of a written one. A generated `impl` belongs to the
   file of its generation site, so that site must be in its target's file.
   It goes into the namespace of that site, unless it takes `specialize`
@@ -906,7 +913,7 @@ A `let1` in an `impl` block, outside its methods, lives until the block's
 closing brace, so its lifetime is its scope. Only the block's compile-time
 items can use it. A method in the block cannot name it, because the method
 may be prepared after the brace: a deferred method at its first call, and
-any method again at each compiler call (spec section 12.2).
+any method again at each compiler call (HUC1 specification section 4.2).
 
 ```huc
 struct Item {
@@ -935,20 +942,20 @@ impl Item {
 Put a value that methods need in a module-level `let1`. Compile-time code
 in the block can place one above the block with `compiler::module_before`,
 as `read_placed` shows (section 3.4). A block's `let1` is destroyed at the
-brace, so a pointer to it dangles after that (spec section 12.1).
+brace, so a pointer to it dangles after that (HUC1 specification section 4.1).
 
 Placing a `let1` works while the module is being processed. A generic
 `impl` first prepared after its module finished is different. It runs in
-a late private view of the module's saved state (spec section 9.8). A
+a late private view of the module's saved state (HUC1 specification section 1.8). A
 `let1` that it places lives only in that private view, which is discarded
 afterwards, and its name is a late name (section 3.4). A method prepared
 later, such as a deferred method at its first call, starts again from the
 saved state, which has no such `let1`. The fallback for missing objects
-reads only that saved state too (spec section 9.8.1). So naming the
+reads only that saved state too (HUC1 specification section 1.8.1). So naming the
 placed `let1` there is an error.
 
 The same rule covers a `let1` in a structure body, and the header `let1`
-of a `for1` at module scope (spec section 9.6). In general, a function can
+of a `for1` at module scope (HUC1 specification section 1.6). In general, a function can
 name only a module-level `let1`, or one in its own body. So a deferred
 function in a module-scope `for1` cannot name the loop's counter, because
 it may be prepared after the loop ends. Compile-time code in the loop can
@@ -966,13 +973,13 @@ An `impl` block is processed in order, like a structure body or module
 scope. Each item is handled when it is reached:
 
 - An ordinary method is declared at its header, and its attributes are
-  evaluated there. This is their one program-mode evaluation (spec
-  section 4.9.7). For a non-generic target, its body is then prepared,
+  evaluated there. This is their one program-mode evaluation (HUC1 specification section 5.6).
+  For a non-generic target, its body is then prepared,
   before the next item.
-- A deferred method is registered like any family (spec section 9.5) and
+- A deferred method is registered like any family (HUC1 specification section 1.5) and
   prepared at its first point of call, as specified. Its attribute list stays
   unparsed until a specialization is prepared, because the list may use
-  the method's own binders (spec section 4.9.5).
+  the method's own binders (HUC1 specification section 5.4).
 - Compile-time items run in source order (section 4.3).
 
 So a method sees the members that the structure declares and the methods
@@ -981,7 +988,7 @@ structure (section 4.1). A generic `impl` is processed the same way when its
 specialization is prepared (section 4.2).
 
 A compiler call to an `impl` method evaluates its attributes again, as for
-any function (spec section 4.9.7). Compile-time code in the block can run
+any function (HUC1 specification section 5.6). Compile-time code in the block can run
 the methods defined above it.
 
 Code before an `impl` can call only the methods that the structure declares
@@ -1044,7 +1051,7 @@ fn main() -> i32 {
 }
 ```
 
-| Receiver | The method | Like the parameter (spec section 6.9) |
+| Receiver | The method | Like the parameter (HUC0 specification section 6.9) |
 |---|---|---|
 | `&self` | reads the object | `value: T*` |
 | `&mut self` | changes the object | `value: mut T*` |
@@ -1061,26 +1068,26 @@ fn main() -> i32 {
   `self.limit` is a field and `self.get()` calls a method. `&self` is its
   address: `mut T*` with `&mut self` or `mut self`, and `T*` otherwise. `copy self` copies it. In
   Rust, `self` in an `&self` method is a reference instead, but HUC has no
-  references (spec section 4.3).
+  references (HUC0 specification section 4.3).
 - **Borrowed receivers.** With `&self` or `&mut self`, `self` is the
   caller's object, with the existing unchecked pointer-extraction rules:
   - Binding `self` copies or moves nothing, and returning destroys
     nothing.
-  - `self` is not a tracked local (spec section 6.12). Moving a field out
+  - `self` is not a tracked local (HUC0 specification section 6.12). Moving a field out
     of `&mut self`, as in `let name: Text = self.name;`, is pointer
-    extraction (spec section 6.4). The method must refill the slot before
+    extraction (HUC0 specification section 6.4). The method must refill the slot before
     the caller uses the object.
-  - `drop self;` and `forget self;` are errors (spec section 7.6).
+  - `drop self;` and `forget self;` are errors (HUC0 specification section 7.6).
   - A method executed in the compiler still needs an actual receiver
-    object, never an expression binding (spec section 9.7.1).
+    object, never an expression binding (HUC1 specification section 1.7.1).
   - Read-only covers the object's own fields, not what a pointer field
     points to. With a field `target: mut i32*`, an `&self` method may
     write `*self.target = 5;`, but not `self.target = null;`.
 - **Owned receivers.** With `self` or `mut self`, the method takes the
-  object, as a by-value parameter does (spec section 6.9). The call moves
-  an Advanced object in, so the caller's local must be `mut` (spec
-  section 6.1), and the caller cannot use it afterwards (spec
-  section 6.12). A Basic object is copied. Inside the method, `self` is an
+  object, as a by-value parameter does (HUC0 specification section 6.9). The call moves
+  an Advanced object in, so the caller's local must be `mut` (HUC0 specification section 6.1),
+  and the caller cannot use it afterwards (HUC0 specification section 6.12). A Basic object is
+  copied. Inside the method, `self` is an
   owned parameter, tracked like any by-value parameter. Scope-exit cleanup
   runs for both forms unless ownership was transferred. Explicit `drop self;`,
   `forget self;`, and relocating an Advanced `self` onward require `mut self`;
@@ -1091,20 +1098,21 @@ fn main() -> i32 {
   parameter's final slot, including for `[norelocate]`; an existing
   non-relocatable object cannot transfer into it.
   In `x = x.transform()`, an owned receiver transfers `x` during assignment
-  preparation, so no old value remains to destroy (spec section 6.3).
+  preparation, so no old value remains to destroy (HUC0 specification section 6.3).
 - **Pointer and subobject calls.** Both `p->finish()` and
   `(*p).finish()` may bind an owned receiver. Basic objects copy. Advanced
   objects require writable storage (`mut T*` for a pointer), relocate into
   the parameter, and leave the source inactive. This is unchecked extraction,
   not a tracked transfer of the caller's root. The caller must restore the
   slot or prevent its cleanup; field and element receivers follow the same
-  rules (spec sections 6.4 and 6.12). No runtime check is added. All compiler
+  rules (HUC0 specification section 6.4, HUC0 specification section 6.12). No runtime check is
+  added. All compiler
   method calls, borrowed or owned, require a real receiver object, not an
   expression binding.
 - **No `this`.** `this` and `this->` are removed, and `&self` replaces
   `this`, as in `read_item(&self)`. `this` stays reserved: using it is an
-  error that suggests `self` or `&self`, and the reserved `@this` of spec
-  section 10.3 keeps its meaning. `self` is a reserved word too.
+  error that suggests `self` or `&self`, and the reserved `@this` of HUC1 specification section
+  2.3 keeps its meaning. `self` is a reserved word too.
 - **Members only through `self`.** A bare name never finds a member, so
   in `over_global`, `limit` is the module-level one.
 - **Static functions.** A function in a structure or `impl` without a
@@ -1157,13 +1165,12 @@ A generic structure's whole selected body, including its inline and `impl`
 methods, is prepared at its point of call. Any preparation-time query there
 about its element type needs that type complete:
 
-- the `Vector<T>` in section 12 of the
-  [value semantics guide](value-semantics.md) chooses its `copy` and
+- the `Vector<T>` in section 1 of the
+  [generic value-semantics guide](value-semantics-staging.md) chooses its `copy` and
   `resize` members with `if1 (is_copyable<T>())` and
   `if1 (is_default_initializable<T>())`;
-- a method body may branch with `if1 (is_basic<T>())`, the idiom of spec
-  section 6.7.4, or call a helper that queries, such as `relocate_one` in
-  spec section 6.13.
+- a method body may branch with `if1 (is_basic<T>())` or call a helper that
+  queries, such as `relocate_one` in HUC1 specification section 5.3.
 
 So `Vector<Node>` as a field of `Node` is an error, even though the vector's
 pointer-and-count layout would fit. Moving either type's methods into an
@@ -1251,7 +1258,7 @@ error: cannot evaluate is_copyable<Node>() while Node is incomplete
 
 Compile-time execution allows at most 512 active HUC function calls. The
 first call in an evaluation has depth 1, and entering depth 513 is an error.
-This limit is fixed, not configurable (spec section 9.11). The instruction,
+This limit is fixed, not configurable (HUC1 specification section 1.11). The instruction,
 allocation, specialization-depth, and generated-byte limits stay as they are.
 
 Every active call counts, recursive or not:
@@ -1341,19 +1348,19 @@ impl Box<><app::point::Point> { ... }
 
 - **Module name.** It is written as in a `module` line: the canonical name,
   not an import alias. It must name a visible module other than the file's
-  own (spec section 2.1).
+  own (HUC0 specification section 2.1).
 - **Names inside.** Unqualified names resolve in the family's namespace, where
-  other files' private declarations stay hidden (spec section 9.3;
+  other files' private declarations stay hidden (HUC1 specification section 1.3;
   compilation model section 6.4). The file's own imports, aliases, and private
   declarations still apply. So the example names its own type
   `app::point::Point`.
 - **Unchanged rules.** Only an owning file may write the specialization, the
   family must be `pub`, and the end-of-file clash check and the
-  late-specialization error apply under these rules (spec section 9.3; compilation
+  late-specialization error apply under these rules (HUC1 specification section 1.3; compilation
   model section 9.5).
 - **Code generated inside.** Local code from a `#` in such a
   specialization is allowed. Module code generated there would go into the
-  family's namespace, so it is still an error (spec section 11.2). Put such
+  family's namespace, so it is still an error (HUC1 specification section 3.2). Put such
   helpers in the file's own namespace and call them with a qualified name,
   as compilation model section 6.4 calls `app::point::mix`.
 - **Generated specializations.** Generated module code may contain
@@ -1361,12 +1368,13 @@ impl Box<><app::point::Point> { ... }
   written ones do. Such a declaration belongs to the file of its
   generation site (section 3.4), so that file must be an owning file. Late
   module output may contain them too.
-- **`module` lines.** Outside flattened HUC0, a `module` line names only the
+- **`module` lines.** In HUC1, a `module` line names only the
   file's own module. `specialize` is the only way to add to another module.
 - **HUC0.** HUC0 has no families, so it has no `specialize`. A printed
-  specialization still keeps its family's namespace (spec section 9.3), so
-  printed HUC0 opens a section of that namespace for it. A flattened file
-  skips the ownership checks (spec section 2.1).
+  specialization still keeps its family's namespace (HUC1 specification section 1.3), so
+  printed HUC0 opens a section of that namespace for it. The HUC0 root may
+  open any namespace; file privacy and duplicate checks still apply
+  (HUC0 specification section 2.1).
 
 For example, these lines in `app.point`, below `Point`, generate the `hash`
 specialization from the start of this section. The file also needs

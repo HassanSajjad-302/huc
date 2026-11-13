@@ -8,8 +8,9 @@ spacing remains valid when it preserves the tokens and their meaning.
 Projects may enforce this style with a future formatter without making it a
 requirement for compiling HUC.
 
-The [language specification](language-specification.md) and
-[grammar](huc.ebnf) define required punctuation. In particular, declarations
+The [language specification](huc0/huc0-specification.md) and the grammars
+([HUC0](huc0/huc0.ebnf) and [HUC1](huc1/huc1.ebnf)) define required punctuation.
+In particular, declarations
 use `name: Type`, control-flow bodies require braces, and statements retain
 their semicolons. Digit separators and trailing commas are optional syntax.
 

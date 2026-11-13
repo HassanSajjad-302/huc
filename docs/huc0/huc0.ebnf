@@ -1,0 +1,311 @@
+(* HUC0 design-draft grammar. Implementation release 0.1 may support only a
+   documented subset; unsupported syntax must be diagnosed explicitly.
+
+   This is the grammar of standalone HUC0, the runtime language. Its start
+   symbol is huc0-compilation-unit, and the standalone HUC0 parser accepts the
+   productions below. Full HUC0 runs preprocessing after reading the initial
+   module/import block, then parses the result with this grammar. See
+   preprocessing.md. Core HUC0 preprocesses only the C text in C blocks.
+
+   Semantic restrictions such as fixed-global initialization and
+   address-taking permissions are defined by the language specification, not
+   by this grammar alone. *)
+
+huc0-compilation-unit
+                  = module-decl, { runtime-import }, { module-item-0 },
+                    { module-section-0 } ;
+
+module-section-0 = module-decl, { module-item-0 } ;
+
+(* All imports form one block directly after the file's first module
+   declaration; later sections have none. Imports process source once in the
+   same translation unit, preserving lexical namespaces. A later module
+   declaration in an imported file reopens only its own namespace. The root
+   file may open any namespace. A section creates no compilation boundary.
+   Privacy remains per file; imports, when present, are followed normally. *)
+
+module-decl       = "module", qualified-module-name, ";" ;
+runtime-import    = [ "pub" ], "import", qualified-module-name,
+                    [ "as", identifier ], ";" ;
+
+(* "pub import" also re-exports the module. "as _" binds no alias. Importing
+   one module twice in a file, by any import form or alias, is a semantic
+   error. *)
+
+qualified-module-name
+                  = identifier, { ".", identifier } ;
+symbol-path       = identifier, { "::", name } ;
+name              = identifier | ? keyword ? ;
+
+(* After "::", ".", or "->", a keyword is read as a name. So C names that match
+   HUC keywords can be written, as in c::copy and item->self. *)
+
+(* ---------- Module and type declarations ---------- *)
+
+module-item-0     = [ "pub" ], runtime-declaration-0 | impl-decl-0 | c-block ;
+
+(* A top-level declaration is private to its file unless marked "pub".
+   Structure members are always public and take no "pub". *)
+
+runtime-declaration-0
+                  = function-decl-0
+                  | struct-decl-0
+                  | global-let-decl-0
+                  | type-alias-decl-0 ;
+
+(* impl is a module item, not an ordinary declaration with optional pub. *)
+impl-decl-0       = "impl", identifier, "{", { impl-member-0 }, "}" ;
+impl-member-0     = function-decl-0 | constructor-decl-0
+                  | lifecycle-method-decl-0 ;
+
+function-decl-0   = function-signature-0, ( block-0 | ";" ) ;
+function-signature-0
+                  = "fn", [ attribute-list-0 ], identifier, parameter-list-0,
+                    "->", type-0 ;
+
+constructor-decl-0
+                  = "fn", [ attribute-list-0 ], "init", parameter-list-0,
+                    ( [ constructor-initializer-list-0 ], block-0 | ";" ) ;
+
+constructor-initializer-list-0
+                  = ":", field-initializer-0,
+                    { ",", field-initializer-0 }, [ "," ] ;
+field-initializer-0
+                  = identifier, "=", conditional-expression-0 ;
+
+struct-decl-0     = "struct", [ attribute-list-0 ], identifier,
+                    ( "{", { struct-member-0 }, "}", [ ";" ] | ";" ) ;
+struct-member-0   = field-decl-0
+                  | function-decl-0
+                  | constructor-decl-0
+                  | lifecycle-method-decl-0 ;
+
+lifecycle-method-decl-0
+                  = "fn", [ attribute-list-0 ], ( "copy" | "drop" ),
+                    parameter-list-0, "->", type-0, ( block-0 | ";" ) ;
+
+(* copy and drop are reserved words, so the lifecycle methods use this form,
+   like fn init. The language specification fixes their signatures:
+   fn copy(&self) -> T and fn drop(&mut self) -> void. init takes &mut self.
+   Forward structures have no attributes; forward functions have only callconv.
+   impl members require bodies; lifecycle declarations must exist in the struct.
+   HUC0 has no ordinary overloads. Constructors are the sole exception. *)
+
+field-decl-0      = "let", [ attribute-list-0 ], [ "mut" ], identifier,
+                    ":", type-0,
+                    [ "=", expression-0 ], ";" ;
+global-let-decl-0 = field-decl-0 ;
+
+type-alias-decl-0 = "type", identifier, "=", type-0, ";" ;
+
+c-block           = "extern", string-literal, "{", ? C text ?, "}" ;
+
+(* A C block's string-literal is "C", and its body is C text, not HUC tokens.
+   The scanner finds the closing brace by reading C tokens: it skips C
+   comments, strings, and character constants, and it counts braces. It does
+   not evaluate #if. Core input must balance braces across all raw branches;
+   full input is scanned after preprocessing (preprocessing.md). A C block
+   takes no "pub" and no attribute list, and it is a module item only. HUC
+   code names its declarations through the reserved namespace c, as in
+   c::puts (HUC0 specification section 9). *)
+
+(* ---------- Types ---------- *)
+
+type-0            = [ "mut" ], type-primary-0, { type-suffix-0 } ;
+type-primary-0    = builtin-type | symbol-path | "(", type-0, ")" ;
+type-suffix-0     = "*" | "[", integer-literal, "]" ;
+
+builtin-type      = "bool" | "c8"
+                  | "i8" | "i16" | "i32" | "i64" | "isize"
+                  | "u8" | "u16" | "u32" | "u64" | "usize"
+                  | "f32" | "f64" | "void" | "never" ;
+
+(* Pointer and array suffixes wrap the preceding type left to right.
+   T[4][3] is an array of three arrays of four T values. mut qualifies the
+   pointee of the last *. Parentheses give an inner pointer type its own mut
+   (HUC0 specification section 4.4). & remains an expression operator. Array counts
+   are integer literals.
+   Counts must be positive and layouts must fit the target. *)
+
+(* ---------- Attributes ---------- *)
+
+attribute-list-0  = "[", attribute-0, { ",", attribute-0 }, [ "," ], "]" ;
+attribute-0       = identifier, [ "(", [ attribute-argument-0,
+                    { ",", attribute-argument-0 }, [ "," ] ], ")" ] ;
+attribute-argument-0
+                  = integer-literal | identifier ;
+
+(* An attribute list directly follows its keyword: struct, fn (including
+   init), let, if, else, while, or for. A C block takes none. A parameter's
+   list precedes the parameter. Attribute names are recognized only inside a
+   list and are not reserved words. Each built-in attribute defines whether an
+   argument is an integer or an option name; an identifier argument in HUC0 is
+   an option name, never a variable. Integer attributes require literals.
+   Unknown names, placement, conflicts, and argument ranges are semantic
+   checks (HUC0 specification section 4.9). *)
+
+(* ---------- Parameters and blocks ---------- *)
+
+parameter-list-0  = "(", [ ( receiver, { ",", parameter-0 }
+                          | parameter-0, { ",", parameter-0 } ),
+                          [ "," ] ], ")" ;
+parameter-0       = [ attribute-list-0 ], [ "mut" ], identifier, ":", type-0 ;
+receiver          = [ "&" ], [ "mut" ], "self" ;
+
+(* Receivers occur only on member functions, first, without a type.
+   No receiver means static. self and this are reserved; this is rejected
+   with a migration hint.
+   drop/forget self require an owned mut self. Receiver-only overloads fail. *)
+
+(* A slot's mut precedes its name; a pointee's mut stays inside the type.
+   Variables and parameters always spell name: type. There is no auto form.
+   Comma-separated lists allow one optional final comma after an item.
+   An empty list has no comma. Conditions, grouped expressions, subscripts,
+   and the single type operand of as/ptr_as/size_of/align_of are not such lists.
+   Array literals permit an optional trailing comma but cannot be empty
+   because zero-length arrays are not provided. *)
+
+block-0           = "{", { statement-0 }, "}" ;
+statement-0       = block-0
+                  | local-let-decl-0
+                  | if-statement-0
+                  | while-statement-0
+                  | for-statement-0
+                  | return-statement-0
+                  | "break", ";"
+                  | "continue", ";"
+                  | end-statement
+                  | expression-statement-0 ;
+
+local-let-binding-0
+                  = "let", [ attribute-list-0 ], [ "mut" ], identifier,
+                    ":", type-0,
+                    [ "=", expression-0 ] ;
+local-let-decl-0  = local-let-binding-0, ";" ;
+if-statement-0    = "if", [ attribute-list-0 ], "(", expression-0, ")",
+                    block-0,
+                    [ "else", [ attribute-list-0 ],
+                      ( block-0 | if-statement-0 ) ] ;
+while-statement-0 = "while", [ attribute-list-0 ], "(", expression-0, ")",
+                    block-0 ;
+for-header-0      = "for", [ attribute-list-0 ], "(", [ for-init-0 ], ";",
+                    [ expression-0 ], ";", [ for-updates-0 ], ")" ;
+for-init-0        = local-let-binding-0 | expression-0 ;
+for-updates-0     = expression-0, { ",", expression-0 }, [ "," ] ;
+for-statement-0   = for-header-0, block-0 ;
+return-statement-0
+                  = "return", [ expression-0 ], ";" ;
+end-statement     = ( "drop" | "forget" ), ( identifier | "self" ), ";" ;
+
+(* drop and forget are reserved statement keywords. The operand names one
+   local or by-value parameter; HUC0 specification section 7.6 gives the
+   remaining rules. *)
+expression-statement-0
+                  = expression-0, ";" ;
+
+(* The initialization clause of a for header has at most one binding or one
+   expression. Its binding is scoped to the loop. The update clause is an
+   ordered expression list, not a general comma operator. Each update is a
+   separate full expression. No declaration list, condition declaration,
+   update declaration, or range-based header is provided. *)
+
+(* ---------- Expressions ---------- *)
+
+expression-0      = assignment-expression-0 ;
+assignment-expression-0
+                  = conditional-expression-0,
+                    [ assignment-op, assignment-expression-0 ] ;
+conditional-expression-0
+                  = binary-expression-0,
+                    [ "?", expression-0, ":", conditional-expression-0 ] ;
+binary-expression-0
+                  = unary-expression-0,
+                    { binary-op, unary-expression-0 } ;
+unary-expression-0
+                  = postfix-expression-0
+                  | ( "+" | "-" | "!" | "~" | "*" | "&" ),
+                    unary-expression-0
+                  | ( "copy" | "take" ), unary-expression-0 ;
+postfix-expression-0
+                  = primary-expression-0,
+                    { argument-list-0
+                    | "[", expression-0, "]"
+                    | ".", name
+                    | "->", name } ;
+argument-list-0   = "(", [ expression-0,
+                    { ",", expression-0 }, [ "," ] ], ")" ;
+primary-expression-0
+                  = symbol-path
+                  | builtin-type
+                  | array-literal-0
+                  | literal
+                  | "self"
+                  | "null"
+                  | "(", expression-0, ")"
+                  | type-intrinsic-call-0 ;
+
+array-literal-0   = "[", expression-0, { ",", expression-0 }, [ "," ], "]" ;
+
+type-intrinsic-call-0
+                  = ( "as" | "ptr_as" | "size_of" | "align_of" ),
+                    "<", type-0, ">", argument-list-0 ;
+
+assignment-op     = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                  | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+binary-op         = "||" | "&&"
+                  | "|" | "^" | "&"
+                  | "==" | "!="
+                  | "<" | ">" | "<=" | ">="
+                  | "<<" | ">>"
+                  | "+" | "-"
+                  | "*" | "/" | "%" ;
+
+(* binary-op is written compactly here. The binding powers and left/right
+   associativity are those specified by the Pratt-parser table in the
+   implementation and language specification. Unary & takes an eligible
+   data place's typed address, including pointer slots; binary & remains bitwise AND.
+   "take" is a reserved unary keyword. Its operand must be a place. For Basic
+   types it is an ordinary read; for Advanced types it requires writable access
+   and T(), extracts the old value, then constructs T() in the source slot.
+   Direct Advanced field and element sources use unchecked extraction, with
+   the same permissions as *(&place) and no automatic cleanup-state changes.
+   construct_at(pointer, value) and destruct_at(pointer)
+   are compiler-known, non-overloadable ordinary call forms with unqualified
+   names. Semantic analysis checks their arity and operands. construct_at
+   infers T from mut T*, treats value as an initializer for that slot rather
+   than a by-value parameter, and returns void. destruct_at requires mut T*
+   and returns void. They have no angle-delimited type operand.
+   ptr_as has exactly one value operand. It permits raw-pointer to raw-pointer,
+   raw-pointer to usize, and usize to raw-pointer casts; other pairs are rejected.
+   size_of/align_of take no value operands and return target usize
+   constants.
+   construct_at can end an old lifetime without cleanup; destruct_at still
+   requires a live pointee. Array literals have contextual or inferred types.
+   volatile_load(pointer) and volatile_store(pointer, value) are compiler-known
+   call forms as well; they infer T from the pointer. *)
+
+literal           = integer-literal
+                  | float-literal
+                  | string-sequence
+                  | character-literal
+                  | "true"
+                  | "false" ;
+string-sequence   = string-literal, { string-literal } ;
+
+identifier        = ? ASCII identifier token ? ;
+integer-literal   = ? integer literal token ? ;
+float-literal     = ? floating-point literal token ? ;
+string-literal    = ? UTF-8 string literal token ? ;
+character-literal = ? character or byte literal token ? ;
+
+(* Numeric tokens allow an optional single underscore between adjacent digits
+   valid for that digit sequence's base. This applies to integer, fractional,
+   and exponent digit sequences, but not across a base prefix, decimal point,
+   exponent marker or sign, or type suffix. Separators do not change the value
+   or type. Repeated or trailing separators are errors. See HUC0 specification section 3.2.
+   A multi-digit integer beginning with 0 is octal unless another base prefix
+   is present: 0100 equals 0o100; 089 is invalid. Floating-point literals are
+   unaffected. There are no ++ or -- operators.
+   Whitespace separates tokens but does not select operator roles or blocks;
+   formatting recommendations are not additional grammar rules. *)

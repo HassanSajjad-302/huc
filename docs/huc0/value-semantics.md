@@ -263,9 +263,8 @@ Advanced parameters are mutable bindings. It also gets a default no-argument
 init when every named field has an initializer or is mutable and supports
 default initialization. Identical zero-argument forms are one function. Any
 written `init` suppresses both generated forms. Fixed-field initialization
-obligations still apply. `is_default_initializable<T>()` reports whether a
-type can be default-initialized; section 12 uses it in generic code. See
-[the full construction rules](language-specification.md#46-structures).
+obligations still apply. See
+[the full construction rules](huc0-specification.md#46-structures).
 
 `init` does not double as a copy or relocation hook. An overload accepting
 another `T` is just an explicitly selected constructor:
@@ -398,13 +397,12 @@ the value and writes the necessary `copy` operations inside its `copy`
 method. The compiler cannot prove that the method follows these rules.
 
 Allocation and updates to external bookkeeping are allowed. For example, a
-future HUC1 `Rc<T>` could implement `copy rc` by increasing a shared reference
+reference-counted owner could implement `copy rc` by increasing a shared reference
 count through an explicitly writable observer. The source handle's own
 storage must remain unchanged, and it must still refer to the same resource.
 
 A type that needs to report a copying failure should provide an ordinary
-function such as `try_copy`, returning a future HUC1 `Result<T, E>`
-specialization.
+function such as `try_copy`, returning a library-defined result structure.
 That function is not selected by the `copy` expression.
 
 The initial language has one logical copy operation rather than separate
@@ -664,8 +662,6 @@ moves it. No `copy` method is generated, a written one is an error, and a
 `copy` expression on it is rejected. A structure with a `[nocopy]` field gets
 no generated `copy` method either. Adding or removing copy support changes a
 public type's copying contract, as changing its category does.
-`is_copyable<T>()` reports whether a type supports copying; section 12 uses
-it in a generic container.
 
 ## 7. Transferring Advanced values
 
@@ -781,7 +777,7 @@ Fixed destructive relocation provides:
 This is HUC0's chosen default. Types that must not move are marked
 `[norelocate]` instead (section 7.2). A future proposal may allow custom
 relocation if real programs show that repairing addresses during a move is
-needed often enough to justify more complex type rules, generic code, and
+needed often enough to justify more complex type rules, library code, and
 failure handling. That would need a separate feature, not another form of
 `init`.
 
@@ -848,9 +844,8 @@ struct [norelocate, nocopy] Mutex {
 }
 ```
 
-`Vector<SelfIndexed>` cannot grow by relocating elements; use stable-address
-storage instead. A library can test `is_relocatable<T>()` to report this
-clearly. A byte array hides its payloads from the type system, so relocating
+A container of `SelfIndexed` cannot grow by relocating elements; use
+stable-address storage instead. A byte array hides its payloads from the type system, so relocating
 an enclosing object that carries a live non-relocatable payload is undefined
 behavior (section 9.3).
 
@@ -978,8 +973,8 @@ its full expression.
 `take` does not track fields or preserve every enclosing-object invariant.
 The type's `T()` must be a suitable replacement; if not, use direct extraction
 and `construct_at` with an explicit value. If the constructor panics, the
-program terminates without rollback. See specification section 6.6.1 and
-[the standalone example](../examples/take-and-extraction.huc0).
+program terminates without rollback. See HUC0 specification section 6.6.1 and
+[the standalone example](examples/take-and-extraction.huc0).
 
 ### 7.4 Native handle example
 
@@ -1156,7 +1151,7 @@ The check does not prove pointer lifetimes. An existing raw observer is not
 updated when a value moves. Extraction through `mut T*` also leaves an
 aliased local's tracked state unchanged, so a later invalid use by name can
 escape the check as well (section 7.3). See
-[language specification section 6.12](language-specification.md#612-checked-use-of-relocated-roots)
+[language specification section 6.12](huc0-specification.md#612-checked-use-of-relocated-roots)
 for the complete rule.
 
 The required call checks follow relocations already tracked during argument
@@ -1434,7 +1429,7 @@ print(bad_view(make_text())); // the returned view already dangles
 A transferred temporary is inactive and is not destroyed a second time.
 Similarly, a value built directly in a local or return result follows that
 destination's lifetime. These rules add no hidden copy or lifetime extension.
-See [language specification section 6.5.1](language-specification.md#651-temporary-values)
+See [language specification section 6.5.1](huc0-specification.md#651-temporary-values)
 for the precise boundaries.
 
 ### 9.2 Constructing and destroying values in manual storage
@@ -1511,7 +1506,7 @@ applies to fields: these operations do not disable automatic field cleanup.
 Both intrinsics require a writable typed pointer. They can directly address
 raw-pointer slots when given the corresponding pointer-chain type. Their names are unqualified,
 cannot be overloaded, and cannot be used as function values. See
-[language specification section 6.7](language-specification.md#67-manually-managed-storage)
+[language specification section 6.7](huc0-specification.md#67-manually-managed-storage)
 for the full contract.
 
 ### 9.3 Reserving raw inline storage
@@ -1521,7 +1516,8 @@ runtime object type. `[nozero]` leaves its bytes unwritten. No payload is
 constructed until the programmer constructs it:
 
 ```huc
-let [align(align_of<File>()), nozero] mut storage: u8[2 * size_of<File>()];
+// Example target: File has size 4 and alignment 4; reserve two slots.
+let [align(4), nozero] mut storage: u8[8];
 let slots: mut File* = ptr_as<mut File*>(&storage[0]);
 construct_at(slots, File(first_handle));
 construct_at(slots + 1, File(second_handle));
@@ -1535,8 +1531,8 @@ The whole payload must fit in the byte array at an address aligned for its
 type. Typed pointer arithmetic can traverse this byte region, including
 unused capacity, or form a one-past pointer. Neither taking the address nor
 casting it reads the bytes. `size_of<T>()` and `align_of<T>()` provide target
-layout constants. HUC0 counts and alignment arguments accept layout queries,
-addition and multiplication; HUC1 emits concrete counts.
+layout constants in expressions. Array counts and alignment arguments require
+literals. A hand-written buffer must spell values suitable for its target.
 
 The byte array is Basic. Copying its bytes does not construct or transfer any
 payload objects. Relocating an enclosing Advanced value does transfer its
@@ -1556,17 +1552,16 @@ still invalid. Neither array cleanup nor the compiler supplies payload drops.
 An inline optional uses one aligned byte region plus a flag; its empty state
 needs no default or sentinel payload. Separate regions plus a tag can hold a
 sum type, at the cost of space for every alternative. This adds no union type.
-See [the byte-storage contract](language-specification.md#675-byte-arrays-as-object-storage)
-and [container examples](use-cases-and-examples.md#39a-raw-storage-for-containers).
+See [the byte-storage contract](huc0-specification.md#675-byte-arrays-as-object-storage)
+and the concrete container operations in section 12.
 
 For allocated storage, allocator APIs must honor the requested size and
 alignment and permit constructing the chosen element type. Check capacity
 multiplications for overflow. Allocation does not construct elements; freeing
 storage does not run their cleanup.
 
-`is_basic<T>()` reports the existing category as a compile-time `bool`. It lets
-generic code distinguish a copied Basic element, which remains live, from an
-extracted Advanced one. A copied Basic source need not be retired before
+A copied Basic source remains live; an extracted Advanced source does not.
+The Basic source need not be retired before
 `construct_at` reuses its slot: the intrinsic ends its old lifetime. Explicit
 `destruct_at` is also allowed and emits no user cleanup call. Do not destroy
 the already-inactive Advanced source.
@@ -1604,8 +1599,8 @@ fn hand_off(mut file: File) -> void {
 
 The operand is one named, mutable local or by-value parameter whose tracked
 state is Active. Fields and pointees keep using `destruct_at` and
-`construct_at`. A Basic operand runs no code but still ends the binding, so
-generic code can write `drop value;` for any `T`. In a runtime branch or loop,
+`construct_at`. A Basic operand runs no code but still ends the binding.
+In a runtime branch or loop,
 the statements work like a conditional transfer: the local becomes
 MaybeActive at the join, and a drop flag decides its scope-end cleanup.
 Neither statement moves the object, so both work on `[norelocate]` locals.
@@ -1621,7 +1616,8 @@ same result as `drop`, because a callee destroys its by-value parameters
 before returning:
 
 ```huc
-fn dispose<T: auto>(mut value: T) -> void {
+fn dispose_file(mut file: File) -> void {
+    drop file;
 }
 ```
 
@@ -1650,8 +1646,7 @@ In `x = x.transform()`, an owned receiver transfers x before assignment's
 destruction step; no old value remains to destroy. A borrowed receiver has the
 existing destroy-first lifetime hazard. Receiver-only overloads are forbidden;
 the call cannot choose ownership behavior as an overload tie-breaker.
-See [receiver rules](declarations-and-preparation.md#45-the-receiver-self-and-static-functions).
-
+See [receiver rules](huc0-specification.md#464-receivers-and-static-functions).
 
 Parameters are passed by value. Their behavior follows their type:
 
@@ -1717,8 +1712,7 @@ The conditional operator produces a value. For live, writable Advanced
 locals, `(condition ? first : second).size()` transfers the selected value to
 a temporary, calls its method, and destroys the temporary at the semicolon.
 Both original locals are then MaybeActive, so later named use is rejected.
-Compilers are encouraged to warn about this form (language specification
-section 8.4).
+Compilers are encouraged to warn about this form (HUC0 specification section 8.4).
 
 For a borrowed `size` receiver, observe one without transferring it using either form:
 
@@ -1786,52 +1780,10 @@ File open_file(std::string_view path) {
 
 ## 12. Containers and element value semantics
 
-The following APIs illustrate a possible standard library; the container
-design is not yet approved. They show how a container can use the
-same Basic/Advanced rules without adding another ownership model.
-
-The code in this section is HUC1-facing library source: `Vector<T>` is a
-generic family request. Before HUC0 checking, staging replaces every request
-with the name of a concrete type. HUC0 itself never parses `Vector<T>`.
-
-```huc
-module examples.vector_values;
-
-import std.collections as collections;
-
-// Point, HeapText, and Widget refer to the example types defined above.
-
-fn point_values() -> void {
-    let mut points: collections::Vector<Point> =
-        collections::Vector<Point>();
-    let point: Point = Point(3, 4);
-
-    points.push(point); // Point is Basic: copies into the vector
-    points.push(copy point); // equivalent, but redundant for Basic Point
-}
-
-fn text_values() -> void {
-    let mut texts: collections::Vector<HeapText> =
-        collections::Vector<HeapText>();
-    let mut text: HeapText = HeapText("first");
-
-    texts.push(text); // destructive relocation; text becomes inactive
-    text = HeapText("second");
-    texts.push(copy text); // copy, then relocate the copy into the vector
-}
-
-```
-
-A reallocation of `Vector<T>`:
-
-- copies elements when `T` is Basic;
-- uses fixed destructive relocation when `T` is Advanced;
-- cannot hold `[norelocate]` elements, because growth relocates them; a
-  library can reject them early with `is_relocatable<T>()`;
-- never calls a `copy` method merely to relocate elements;
-- does not drop old element places that relocation made inactive;
-- drops every element that remains active exactly once;
-- may invalidate raw pointers into its storage without a diagnostic.
+A concrete container follows the same value model as other code. It copies
+Basic elements, relocates Advanced elements without calling `copy`, and cannot
+grow by relocating non-relocatable elements. Growth can invalidate raw pointers
+without a diagnostic. Stable-address storage is needed when values cannot move.
 
 The container is responsible for its backing storage and initialized element
 range. It must ensure that old slots whose values were transferred receive
@@ -1885,82 +1837,6 @@ library operation. Direct `storage[index]` extraction has the same effect.
 There is still no user-defined relocation hook. `take storage[index]` instead
 leaves a live default replacement for an Advanced element; it is not the same
 as removing a slot from the container's live range.
-
-`Vector<T>` has a `drop`, so it gets no generated `copy` method. Its library
-can write one that copies each element. HUC checks every method of a selected
-generic body, so an unguarded `copy` method would make `Vector<File>` invalid
-when `File` doesn't support copying, even if no program copies the vector.
-Methods that default-initialize elements have the same problem. The library
-guards such members with `if1`:
-
-```huc
-struct Vector<T: auto> {
-    let mut data: mut T*;
-    let mut length: usize;
-    let mut capacity: usize;
-
-    // init, reserve, push, and drop as usual
-
-    if1 (is_copyable<T>()) {
-        fn copy(&self) -> Vector<T> {
-            let mut result: Vector<T> = Vector<T>();
-            result.reserve(self.length);
-            while (result.length < self.length) {
-                result.push(copy *(self.data + result.length));
-            }
-            return result;
-        }
-    }
-
-    if1 (is_default_initializable<T>()) {
-        fn resize(&mut self, count: usize) -> void {
-            self.reserve(count);
-            while (self.length < count) {
-                let mut fresh: T; // default initialization
-                self.push(fresh);
-            }
-            while (self.length > count) {
-                self.length -= 1;
-                destruct_at(self.data + self.length);
-            }
-        }
-    }
-}
-```
-
-`Vector<File>` is then valid and simply lacks the methods its element type
-can't support; only a use of a missing method is an error. Rust gets the same
-effect from `impl<T: Clone> Clone for Vec<T>`. C++ declares the copy
-constructor of `std::vector<T>` for every `T`, so
-`std::is_copy_constructible_v<std::vector<std::unique_ptr<int>>>` is true and
-the error appears only when a copy is instantiated.
-
-Comparable C++20 calls are:
-
-```cpp
-std::vector<Point> points;
-const Point point{3, 4};
-points.push_back(point); // copy
-
-std::vector<HeapText> texts;
-HeapText text("first");
-texts.push_back(std::move(text)); // move must be requested at the C++ call
-
-text = HeapText("second");
-texts.push_back(text); // C++ copy; HUC spells this `copy text`
-```
-
-This is the same container-level value model as C++ RAII, with two policy
-changes: HUC makes expensive logical copying explicit and makes relocation of
-an Advanced type automatic and non-overridable.
-
-A recursively embedded container must not query its incomplete element type
-during preparation. Pointer-only Links<Node> works, but a Vector<Node> whose
-selected body queries Node does not. Declare unconditional lifecycle members
-on a concrete pointer-backed NodeList, then define their bodies in impl blocks
-after Node completes. Moving a generic querying method into its generic impl
-does not defer preparation past the structure request. See the worked
-[recursive-container examples](declarations-and-preparation.md#5-recursive-containers).
 
 ## 13. A complete resource-managing value example
 
@@ -2204,14 +2080,11 @@ The compiler must reject:
   read-only pointer operand, or an invalid/incomplete pointee type;
 - `construct_at` with an incompatible initializer or ineligible Advanced source;
 - attempts to overload either lifetime intrinsic or use it as a function value;
-- incomplete/invalid array element types, zero/nonconstant counts, or layout overflow;
+- incomplete/invalid array element types, zero/nonliteral counts, or layout overflow;
 - array literal count/type mismatches, or copying an uncopyable Advanced array;
 - `[nozero]` on a non-scalar, non-scalar-array type;
 - using the `void` result of `construct_at` as a value;
-- invalid type operands or value arguments for `size_of`, `align_of`,
-  `is_basic`, `is_relocatable`, `is_copyable`, or `is_default_initializable`;
-- a type query evaluated during preparation about a structure whose body is
-  still being processed.
+- invalid type operands or value arguments for `size_of` or `align_of`.
 
 Useful warnings include:
 
@@ -2268,8 +2141,8 @@ assuming LLVM provides HUC value lifetimes:
 14. Byte arrays provide aligned object storage without constructing payloads
     or adding runtime flags. Only relocation of an enclosing Advanced value
     transfers payload lifetimes; Basic byte copies do not. The owning library
-    controls payload cleanup through its length or tag. Layout and category
-    queries are compile-time constants.
+    controls payload cleanup through its length or tag. Layout queries are
+    compile-time constants.
 15. Direct constructors, calls, Advanced copies, array literals, and selected
     conditional arms use final destination slots through nested direct returns,
     even without inlining. An existing Advanced local still relocates.

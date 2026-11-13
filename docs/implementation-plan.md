@@ -70,7 +70,7 @@ available; neither requires implementing the entire specification at once:
 
 - **End to end (recommended):** implement both translators and the LLVM backend
   for a small, coherent feature slice. Start with scalar types, functions,
-  arithmetic, branches, one fixed-signature C call, and an ordinary function
+  arithmetic, branches, one C call through a C block, and an ordinary function
   tested both through `@` and as compiled code. This exercises shared MIR, the
   entry point, foreign ABI, and linking early.
 - **Staging first:** implement a selected HUC1-to-HUC0 subset, with readable
@@ -157,22 +157,22 @@ HUC0 contains:
   import block per file, `pub import`, and `as _`;
 - `pub` declarations; other top-level declarations are private to their file;
 - runtime functions and structures;
-- type aliases and fixed-signature C declarations;
+- type aliases;
+- C blocks, and C names through `c::` ([C integration](huc0/c-integration.md));
 - `let` declarations;
 - `mut` permissions;
 - raw pointers `T*`;
-- unary `&` and `take`, `construct_at`, `destruct_at`, and the core
-  type-operand intrinsics;
-- fixed arrays `T[N]`, array literals, byte-array storage, and `size_of`,
-  `align_of`, `is_basic`, `is_relocatable`, `is_copyable`, and
-  `is_default_initializable` queries;
+- unary `&` and `take`, `construct_at`, `destruct_at`, `volatile_load`,
+  `volatile_store`, and the core type-operand intrinsics;
+- fixed arrays `T[N]`, array literals, byte-array storage, and the target
+  layout queries `size_of` and `align_of`;
 - constructors, methods, `copy` and `drop` methods, and the `drop` and
   `forget` statements;
 - the `[nocopy]` and `[norelocate]` type attributes;
 - runtime expressions and control flow;
-- local `let name: auto` inference;
-- built-in attribute lists with literal arguments (layout expressions also
-  work in `align`), such as
+- explicit local types, with no `auto`;
+- optional full-source C preprocessing, selected by `lower --full`;
+- built-in attribute lists with literal integer arguments and option names, such as
   `struct [align(64)] Slot` and `if [unlikely] (err)`.
 
 HUC0 does not contain:
@@ -182,17 +182,13 @@ HUC0 does not contain:
 - family binders or specialization requests;
 - compiler-only values or handles;
 - text-generation operations;
-- unresolved `auto` parameters or inferred function results.
+- `auto`, the four `is_*` property queries, or inferred function results.
 
-The angle operands in `as<T>`, `ptr_as<Target>`, `size_of<T>()`, `align_of<T>()`,
-`is_basic<T>()`, `is_relocatable<T>()`, `is_copyable<T>()`, and
-`is_default_initializable<T>()` are built-in type operands, not phase-family
-requests.
-These are the only angle forms accepted by HUC0. Arrays use postfix `[N]`,
-where HUC0 accepts a positive integer literal or a layout expression using
-`size_of`, `align_of`, `+`, `*`, and parentheses.
-All HUC intrinsics have unqualified names, not `std::` names; they are not
-ordinary standard-library functions.
+The angle operands in `as<T>`, `ptr_as<Target>`, `size_of<T>()`, and
+`align_of<T>()` are concrete type operands, not family requests. They are the
+only angle forms HUC0 accepts. Array counts and integer attribute arguments
+are literals. Neither language has `++` or `--`; both accept leading-zero
+octal integers. Intrinsics have unqualified names, not `std::` names.
 
 `bit_as` is deferred pending a separate design. Containers and swapping can
 be supplied by libraries. Aligned `[nozero]` byte arrays provide inline
@@ -200,7 +196,9 @@ backing storage without adding a sum type.
 
 ### 4.2 HUC1
 
-HUC1 extends HUC0 with staging. A `.huc1` module may contain
+HUC1 extends core HUC0 with staging, local inference, property queries, and
+compiler expressions in layout positions. Full-source preprocessing is not
+part of HUC1. A `.huc1` module may contain
 unnumbered runtime code plus compile-time and compiler-only constructs. HUC1 translation
 must produce one printable, flattened `.huc0` translation unit.
 
@@ -216,12 +214,12 @@ Every local, field, and global variable begins with `let`. Function parameters
 do not use `let`. Declarations use `name: Type`, with an optional `mut` before
 the name for writable storage. A `mut` inside the type still grants pointee
 mutation. For example, `let mut pointer: mut Widget*` has both a writable
-pointer slot and a writable pointee. Method `mut` stays after the parameter list.
+pointer slot and a writable pointee. A writable method receiver is `&mut self`.
 
-Local inference uses `let name: auto = expression;`; the colon and `auto` are
-required. Runtime parameters, fields, and globals require explicit types.
-HUC0 does not also accept type-first declarations, omitted type annotations,
-or destructuring.
+HUC0 locals, parameters, fields, and globals require explicit types. It accepts
+neither `auto` nor omitted type annotations, type-first declarations, or
+destructuring. HUC1 alone adds local inference with
+`let name: auto = expression;` and prints the inferred type into HUC0.
 
 HUC has no `var` keyword and no `const` keyword. Values are fixed by default,
 and `mut` grants mutation.
@@ -310,7 +308,7 @@ Relocating a named Advanced root requires binding `mut`. Extraction through
 the pointer binding itself can be fixed. Fresh unnamed
 function results, evaluated `copy` results, and other temporary Advanced
 values can transfer without it. Direct constructors, calls, and Advanced
-`copy` initializers use their final destination under specification section 6.2.
+`copy` initializers use their final destination under HUC0 specification section 6.2.
 
 ### 5.4 Basic and Advanced classification
 
@@ -379,7 +377,7 @@ Two additional checks recognize direct receiver and pointer-argument forms.
 A call is rejected if argument evaluation transfers the root of its receiver
 (`x.absorb(x)`), or transfers a root after an earlier argument took its address
 or the address of one of its inline fields (`f(&x, x)`, `f(&x.payload, x)`).
-The recognized spellings are defined in language specification section 6.12;
+The recognized spellings are defined in HUC0 specification section 6.12;
 this is not general alias tracking. Pointer extraction does not update the
 tracked state of aliased locals, and raw-pointer lifetime checks remain the
 programmer's responsibility.
@@ -522,13 +520,13 @@ own resources.
 Do not update an aliased root's drop flags, even for `&local`. A directly
 named Advanced source transferred into `construct_at` still becomes Inactive
 normally. Destination cleanup remains manual. HIR must preserve this
-distinction through inlining. See language specification section 6.7.
+distinction through inlining. See HUC0 specification section 6.7.
 
 #### Arrays, byte storage, and layout queries
 
 Intern `T[N]` by canonical element type and positive count. Suffixes wrap
-left to right, so `f32[4][3]` has three rows of four. HUC0 accepts literal or
-layout-expression counts; HUC1 resolves compile-time counts to literals.
+left to right, so `f32[4][3]` has three rows of four. HUC0 accepts literal
+counts; HUC1 resolves compile-time counts to literals.
 Require complete runtime elements and representable target layout. Size is
 `N * size_of<T>()`; alignment and Basic/Advanced category follow `T`.
 
@@ -558,16 +556,18 @@ enclosing object that carries a live `[norelocate]` payload is undefined
 behavior.
 
 `size_of<T>()` and `align_of<T>()` take no value operands and fold to target
-`usize` constants. `is_basic<T>()`, `is_relocatable<T>()`, `is_copyable<T>()`,
-and `is_default_initializable<T>()` take no value operands and fold to `bool`
-constants. A query evaluated during preparation cannot ask about a structure
+`usize` constants. HUC1 alone accepts `is_basic<T>()`, `is_relocatable<T>()`,
+`is_copyable<T>()`, and `is_default_initializable<T>()`; they take no value
+operands and print as `bool` literals. A query evaluated during preparation cannot ask about a
+structure
 whose body is still being processed.
 A copied Basic source can be reused by `construct_at` without an intervening
 `destruct_at`; an extracted Advanced source must not be destroyed again.
 One aligned region and a flag support an optional without a default payload.
 Separate regions and a tag support sum-like storage without overlapping unions.
 Dynamic allocation remains a library operation with checked size arithmetic
-and explicit alignment contracts. See specification sections 4.7 and 6.7.
+and explicit alignment contracts. See HUC0 specification section 4.7, HUC0 specification section
+6.7.
 
 ### 5.5 Construction and initialization
 
@@ -687,7 +687,7 @@ type Advanced and move-only; a written `copy` method on it is an error.
 Users cannot customize relocation initialization or relocation assignment.
 
 The complete rules, diagnostics, and side-by-side C++20 examples are in
-[Value Semantics and Special Operations](value-semantics.md).
+[Value Semantics and Special Operations](huc0/value-semantics.md).
 
 HUC has no exception unwinding. Process termination through panic need not
 run pending cleanup.
@@ -706,7 +706,7 @@ Arguments, nested calls, and short-circuit operands do not create earlier
 boundaries for the caller's temporaries. A value consumed into a by-value
 parameter instead follows the parameter lifetime and is cleaned up before
 that call returns unless transferred onward. No observer extends a source
-lifetime. Language specification section 6.5.1 defines the complete rule.
+lifetime. HUC0 specification section 6.5.1 defines the complete rule.
 
 ### 5.7 Evaluation order
 
@@ -905,7 +905,7 @@ specific and no specialization for exactly their overlap, are an error in
 that file. A specialization must also precede every request whose selection
 it would change, by being chosen or by making the choice ambiguous; declaring
 one afterwards is an error. The
-[compilation model](compilation-model.md), section 9.5, explains these rules.
+[compilation model](huc1/compilation-model.md), section 9.5, explains these rules.
 
 Any family may be requested from an importing source with a caller-defined
 type; no reverse import is required. A concrete definition keeps its family's
@@ -1045,8 +1045,9 @@ A `let1` is typed, scoped compiler storage. A module-level declaration has one
 identity with values in each importing module's compiler state. A function-local
 one has a lifetime per preparation or call. Compile-time code can assign a
 `let1 mut`, including an imported one, subject to existing phase and mutation
-rules. Ordinary evaluated functions retain section 12.1's restrictions on naming
-mutable compiler storage; they may modify objects through received pointers.
+rules. Ordinary evaluated functions retain HUC1 specification section 4.1's
+restrictions on naming mutable compiler storage; they may modify objects
+through received pointers.
 
 Each module begins from its own ordered dependencies, not its importer's state.
 Merge completed imported states by logical object identity, with the later
@@ -1085,7 +1086,7 @@ are encountered, even if never called. Names must already be declared; only
 runtime completeness checks can wait. Compiler work is not postponed until a call.
 
 A compiler evaluation can call an ordinary `fn` without another `@` when the
-call meets specification section 12.1. No marker is needed: ordinary value
+call meets HUC1 specification section 4.1. No marker is needed: ordinary value
 operations compute what they would at run time, or evaluation fails.
 Compiler-state reads or queries of generation mode or binding kind, directly
 or through callees, can select different behavior; do not require those
@@ -1093,7 +1094,7 @@ branches to be equivalent. Support the runtime language on available HUC
 bodies: every scalar type including `c8` and floats, Basic and Advanced
 structures with constructors, methods, `copy`, relocation, and `drop`, pointers
 to compile-time objects, raw storage with `construct_at` and `destruct_at`, and
-compile-time allocation (specification section 12.3).
+compile-time allocation (HUC1 specification section 4.3).
 Locals in the ordinary function retain their `let` spelling and use
 evaluator-owned storage during the call.
 
@@ -1113,7 +1114,7 @@ or expression binding; no declaration-level marker or family kind map is
 needed. `let1` values, literals, and actual evaluator-owned `let` objects supply
 values. Runtime-dependent expressions, including references to runtime globals,
 supply descriptions, not objects. Use the structural classification in
-specification section 9.7.1, before execution
+HUC1 specification section 1.7.1, before execution
 or optimization. Calls without runtime inputs are value computations; failed
 evaluation never falls back to capture. An explicit inner `@` requests compiler
 evaluation of that subexpression, whose calls can themselves bind expressions.
@@ -1161,7 +1162,7 @@ without bound-reference preservation or automatic hygiene. Capture-specific
 runtime lifetime checks, temporary bans, and lifetime extensions are not added.
 Generated bindings can own temporary containers; repeated inserted text can
 repeat side effects. Ordinary runtime calls and scalar materialization stay
-unchanged. Specification section 9.7.1 defines the full contract.
+unchanged. HUC1 specification section 1.7.1 defines the full contract.
 
 ### 6.9 The `@` operator
 
@@ -1255,7 +1256,7 @@ edges) and only `pub` declarations of other files. A later namespace section
 may reopen only the file's own namespace. Foreign specializations use the
 specialize prefix. A module saves its completed compiler state for importers
 to merge without changing it (section 6.8). The
-[compilation model](compilation-model.md) explains these rules with examples.
+[compilation model](huc1/compilation-model.md) explains these rules with examples.
 
 A root and its imports form one translation unit. Both import forms disappear
 from flattened HUC0. Repeated `module name;` sections select or reopen naming
@@ -1263,9 +1264,10 @@ scopes, preserving generated placement across namespace boundaries; canonical
 `a::b::name` references replace imported aliases. The first section names the
 root. Original and imported sources retain their own buffers and locations.
 The same namespace-section grammar is accepted by the standalone HUC0 parser;
-no `#include`, general `namespace` keyword, or private bundle format is added.
-`lower --flattened` reads such a file without the source import, `pub`, and
-ownership checks, which were made before flattening.
+no general `namespace` keyword or private bundle format is needed. `lower`
+reads that root under ordinary HUC0 rules: root namespaces are unrestricted
+and privacy is per file. Full HUC0 additionally supports textual `#include`;
+HUC1 and staged output always use core HUC0.
 
 Import cycles are rejected with the complete cycle path.
 
@@ -1277,7 +1279,7 @@ The void actions `compiler::module(text)` and `compiler::module_before(text)`
 run directly in program-mode preparation, usually at an @ item. Every user
 compiler function runs in evaluation mode and cannot call an action.
 
-Implement the normative [generation rules](declarations-and-preparation.md#34-generated-code):
+Implement the normative [generation rules](huc1/declarations-and-preparation.md#34-generated-code):
 
 - Module-after queues publish when the original top-level anchor completes.
 - Module-before names publish after the site computation, only from that
@@ -1289,7 +1291,7 @@ Implement the normative [generation rules](declarations-and-preparation.md#34-ge
 - Generated text is HUC1, including phase constructs, families, specialize,
   and impl. Process it in order and enforce limits on recursive generation.
 - Canonical module paths, site ownership, privacy, and original-block aliases
-  follow spec section 11.2. Foreign specializations cannot emit module helpers.
+  follow HUC1 specification section 3.2. Foreign specializations cannot emit module helpers.
 - Evaluation-mode actions fail; they are not silently suppressed. Pending
   declarations cannot satisfy calls. Late ordinary names remain preparation-
   local; late specializations/impls affect later requests under late checks.
@@ -1381,7 +1383,9 @@ diagnose `@this`; exact APIs and dependency semantics are a separate design.
 Both translators and the command-line driver are C++20 programs. HUC1 emits
 HUC0 source; HUC0 emits LLVM IR through LLVM's C++ APIs. Pin a supported LLVM
 version and keep LLVM-specific ownership and APIs behind the backend boundary.
-Implementation and output languages remain separate choices.
+Both translators also embed the matching Clang for C blocks
+([C integration](huc0/c-integration.md)). Implementation and output languages
+remain separate choices.
 
 Writing textual `.ll` and invoking a pinned LLVM tool such as `llc` is an
 optional bootstrap alternative if linking LLVM becomes an initial obstacle.
@@ -1435,7 +1439,7 @@ namespace huc {
 
 struct Huc0CompileRequest {
     std::string root_module;
-    bool flattened = false; // a complete flattened program
+    bool full_preprocessing = false; // --full; never used for staged output
     std::vector<std::filesystem::path> import_roots;
     std::filesystem::path output_directory;
     TargetConfig target;
@@ -1511,7 +1515,8 @@ for namespace-qualified concrete declarations; HUC1 overloads have distinct
 names. Source imports do not create object-file boundaries. The target triple
 and data layout are explicit.
 Object emission uses LLVM; linking is a separate driver step. Neither generated
-C headers nor an external C compiler is part of HUC lowering.
+C headers nor an external C compiler is part of HUC lowering. The Clang library
+embedded in the compiler compiles C blocks.
 
 ### 10.2 Increment A: project and source infrastructure
 
@@ -1530,8 +1535,9 @@ Implement:
 - namespace sections, alias binding, and restoration of importer context;
 - one import block per file, duplicate-import diagnostics, `as _`, and
   re-export edges from `pub import`;
-- source input for `lower` by default, and one complete flattened program
-  with `lower --flattened`.
+- one `lower` input model for handwritten and generated roots; imports are
+  followed when present, and only the root may open foreign namespaces;
+- full/core preprocessing mode for the entire input graph.
 
 Acceptance:
 
@@ -1539,6 +1545,14 @@ Acceptance:
 - missing modules, cycles, late imports, and duplicate imports have useful
   diagnostics;
 - repeated runs produce byte-identical dependency order.
+
+For full HUC0, first read the literal module/import block, load imports in
+isolation, and merge their macro tables. Preprocess the rest of each file with
+one table shared by HUC and C text. Preserve line markers and diagnose imports
+from `#if`, macro expansion, or `#include`. Test imported macros, private versus
+public re-exports, unchanged importer isolation, `EOF`, octal `O_CREAT`,
+macro/name collisions, and preprocessing mode across the whole graph.
+See [the normative preprocessing rules](huc0/preprocessing.md).
 
 ### 10.3 Increment B: lexer and parser
 
@@ -1550,7 +1564,9 @@ Cover:
 - `pub` before top-level declarations;
 - name-first `let name: Type` declarations and `mut name: Type` parameters;
 - type aliases;
-- fixed-signature `extern "C"` declarations;
+- C blocks, scanned as C tokens to their closing brace and kept verbatim;
+- keywords read as names after `::`, `.`, and `->`, and parenthesized pointer
+  types such as `mut (mut c8*)*`;
 - `struct`;
 - `fn`;
 - `init` and `drop`;
@@ -1562,11 +1578,12 @@ Cover:
 - expressions and precedence;
 - constructor syntax;
 - interleaved pointer and array suffixes, array literals with optional trailing
-  commas, layout-expression counts, and type operands of type queries;
-- local `let name: auto`;
+  commas, literal counts, and concrete type operands of casts/layout queries;
+- explicit local types; reject `auto`, `is_*`, `++`, and `--`;
+- leading-zero octal, including rejection of invalid digits;
 - attribute lists after `struct`, `fn`, `let`, `if`, `else`, `while`, and
   `for`, and before parameters, with integer-literal and option-name
-  arguments, plus layout expressions in `align`;
+  arguments; reject layout expressions in counts and `align`;
 - error recovery at declaration and statement boundaries.
 
 The lexer emits individual `<` and `>` tokens and indivisible numbered keyword
@@ -1595,25 +1612,23 @@ Implement:
 - module, type, function, field, parameter, and local scopes;
 - one global declaration registry with a separate lookup environment per
   file: visible modules, `pub` checks, and namespace-section ownership;
-- collect-before-check for module declarations;
-- declaration-before-use for locals;
+- declaration-before-use for HUC names, with forward declarations; C names
+  use the completed C-unit context;
 - canonical built-in, structure, and raw-pointer types;
 - canonical array types keyed by element type and count, target layout
   validation, category inference, and automatic element cleanup;
 - canonical type aliases and alias-cycle diagnostics;
-- local `auto` inference;
-- constant `size_of<T>()`, `align_of<T>()`, `is_basic<T>()`,
-  `is_relocatable<T>()`, `is_copyable<T>()`, and
-  `is_default_initializable<T>()`, rejecting invalid types and value operands;
+- explicit local-type checking;
+- constant `size_of<T>()` and `align_of<T>()`, rejecting invalid types and
+  value operands;
 - method receiver permissions;
 - constructor obligation checking;
-- `extern "C"` signatures limited to built-in scalars, `void` or `never`
-  returns, and raw pointers, including pointer chains, to built-in types,
-  with no structure, array, phase type, or variadic boundary;
+- `c::` names resolved through the embedded Clang, with C types, layouts, and
+  link names taken from Clang (section 10.8);
 - contextual numeric and array literals with default types, exact literal-only
   integer arithmetic, mixed-type widening, and value-correct signed/unsigned
   comparisons; check literal fits and candidate viability before ranking;
-- overload resolution using only specified built-in conversions;
+- constructor overload resolution using only specified built-in conversions;
 - no user-defined implicit conversions;
 - built-in attribute checks: unknown names, placement, conflicts, and
   argument ranges;
@@ -1635,7 +1650,8 @@ Acceptance:
   a zero-argument constructor, while Basic `take` needs neither;
 - pointer extraction requires `mut T*` and accepts a fixed pointer binding;
 - all constructor field obligations are checked.
-- every accepted C-linkage signature has a documented target ABI mapping.
+- every foreign signature is lowered with Clang's description of the target's
+  C ABI.
 
 ### 10.5 Increment D: typed HIR and sequenced MIR
 
@@ -1680,7 +1696,8 @@ Emit:
 - an LLVM module with deterministic symbols, target triple, and data layout;
 - concrete scalar, pointer, aggregate, function, and control-flow IR;
 - a platform entry-point adapter for the root module's HUC `fn main() -> i32`;
-- target-correct declarations and calls for the supported C ABI subset;
+- target-correct declarations and direct calls for foreign functions, lowered
+  with Clang's description of each signature;
 - explicit instruction and parameter-binding order from MIR;
 - strict floating-point lowering by default, without contraction or
   reassociation, using ordinary LLVM operations for the fixed default
@@ -1724,12 +1741,11 @@ do not silently fall back to excess-precision x87 arithmetic or relaxed math.
 
 The C boundary needs target-correct lowering even for scalars: small integers
 and booleans can need sign/zero extension and parameter/result attributes.
-Lower `never` results as C `void` results with LLVM `noreturn`; the call has
-no normal successor and ends with `unreachable`. Reject `never` parameters.
-Test calls and returns in both directions against independently compiled C
-fixtures. Clang's `CodeGenABITypes` is a possible later reuse path, not a
-standalone replacement for this work: it requires Clang AST types and a
-code-generation context. Broader Clang integration remains a separate design.
+The embedded Clang supplies this lowering ([C integration](huc0/c-integration.md),
+section 5.1); its `CodeGenABITypes` interface is one way to get it. A call to
+a non-returning C function has `noreturn`, no normal successor, and ends with
+`unreachable`. Reject `never` parameters. Test calls and returns in both
+directions against independently compiled C fixtures.
 
 Acceptance:
 
@@ -1738,7 +1754,7 @@ Acceptance:
 - execute tests match expected output and side-effect order;
 - C ABI tests cover booleans, narrow signed/unsigned integers, pointers, and
   floating-point arguments and results at unoptimized and optimized settings;
-- foreign `never` calls use `void` plus `noreturn` and `unreachable`, and have
+- calls to non-returning C functions use `noreturn` and `unreachable`, and have
   no normal fallthrough or cleanup edge; an independently compiled C fixture
   terminates in a child process with the expected status;
 - strict floating-point tests include a case that would change under fused
@@ -1758,9 +1774,9 @@ Implement:
 
 - structural Basic/Advanced classification, including a `copy` method,
   `[nocopy]`, or `[norelocate]` opting into Advanced;
-- `copy` expressions with written and generated `copy` methods, and the
-  `is_copyable` query;
-- `[norelocate]` relocation checks, propagation, and the `is_relocatable` query;
+- `copy` expressions with written and generated `copy` methods, plus the
+  internal copyability property that HUC1 queries;
+- `[norelocate]` relocation checks and property propagation;
 - `drop` and `forget` statements, including Basic operands and conditional use;
 - destroy-first Advanced assignment with a retained RHS preparation plan;
 - final result-slot forwarding through direct constructors, calls, and copies;
@@ -1786,7 +1802,7 @@ Acceptance:
 - Advanced aggregates lower to whole-value `Relocate` without recursive
   field transfers or source clearing;
 - copying fixed or writable raw pointers leaves their addresses unchanged;
-- `auto` from a raw pointer stays raw, with no cleanup of its pointee;
+- raw-pointer binding copies the pointer, with no cleanup of its pointee;
 - extraction through writable pointers is accepted without source clearing
   or alias-driven changes to automatic cleanup state;
 - direct field/element moves preserve enclosing cleanup; extraction through
@@ -1821,7 +1837,30 @@ Acceptance:
   backend double destruction;
 - optimized operation counts match equivalent explicit C resource-management code.
 
-### 10.8 HUC0 subset completion gate
+### 10.8 Increment G: C integration
+
+Implement the integration layer of [C integration](huc0/c-integration.md):
+
+- the embedded Clang, pinned with LLVM, with implicit module loading turned
+  off;
+- C blocks found before any HUC code runs, and one C unit per module, parsed in
+  import order, each starting from the C units it imports;
+- `c::` lookup in two steps, the one-meaning-per-name check at imports, and
+  `static` ownership;
+- foreign types, places, and bit-fields with Clang's layouts;
+- direct calls, including variadic calls and callbacks into HUC;
+- one intermediate LLVM module per C unit, linked into the final module;
+- the dependency record, read by `lower` and checked against the inputs that
+  Clang actually read.
+
+Acceptance:
+
+- the cases of the validation plan (C integration section 10) pass at `-O0`
+  and `-O2` on each supported target;
+- a changed header, or one that now resolves to a different path, stops
+  compilation at the HUC0 stage.
+
+### 10.9 HUC0 subset completion gate
 
 The chosen HUC0 implementation subset is complete when:
 
@@ -1859,6 +1898,8 @@ Implement:
 - module-state records separate from shared declaration identities;
 - opaque body spans;
 - pass-through of ordinary selected HUC0 syntax;
+- C units parsed before any HUC code runs, C blocks copied unchanged into
+  HUC0, and the dependency record written beside it;
 - flattened HUC0 output with namespace sections and origin maps.
 
 Acceptance:
@@ -2467,14 +2508,15 @@ target, options, and pinned LLVM version.
 
 Before a compiler feature is considered complete:
 
-- rewrite `docs/language-specification.md` to use `let`, `mut`, constructors,
+- rewrite the specification, `docs/huc0/huc0-specification.md` and
+  `docs/huc1/huc1-specification.md`, to use `let`, `mut`, constructors,
   HUC0/HUC1, and the finalized numbered semantics;
-- replace `docs/huc.ebnf` with shared productions and separate HUC0/HUC1 start
-  symbols;
+- keep the grammars, `docs/huc0/huc0.ebnf` and `docs/huc1/huc1.ebnf`, with
+  shared productions and separate HUC0/HUC1 start symbols;
 - rewrite `docs/compiler-architecture.md` around the two public libraries and
   LLVM backend and the selected implementation route;
 - update README examples;
-- maintain `docs/use-cases-and-examples.md` as executable examples become
+- maintain `docs/huc1/use-cases-and-examples.md` as executable examples become
   supported;
 - keep every example paired with its expected result or generated output.
 
@@ -2509,7 +2551,7 @@ state are not committed.
 
 ## Declaration and preparation implementation checklist
 
-Implement the normative [declaration/preparation rules](declarations-and-preparation.md)
+Implement the normative [declaration/preparation rules](huc1/declarations-and-preparation.md)
 in the shared frontend, staged parser, evaluator, and HUC0 printer:
 
 1. Declaration-before-use lookup and lexical environments for deferred bodies;
@@ -2530,9 +2572,8 @@ in the shared frontend, staged parser, evaluator, and HUC0 printer:
 
 These are compiler acceptance requirements, not claims of tests run by the
 documentation checker. Positive smoke sources live in
-[declarations-and-impl.huc1](../examples/declarations-and-impl.huc1) and its
-[standalone HUC0 form](../examples/declarations-and-impl.huc0).
-
+[declarations-and-impl.huc1](huc1/examples/declarations-and-impl.huc1) and its
+[standalone HUC0 form](huc0/examples/declarations-and-impl.huc0).
 
 - incomplete and complete types: self pointers, mutual pointer references,
   forward declarations, a never-defined opaque type used only behind

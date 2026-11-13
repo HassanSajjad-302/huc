@@ -15,9 +15,9 @@ Its two central ideas are:
   `T*` pointers observe without extending lifetimes.
 
 Compiler helpers use the same `fn` spelling, and
-[ordinary functions run in the compiler](docs/language-specification.md#121-ordinary-functions-in-compiler-execution)
+[ordinary functions run in the compiler](docs/huc1/huc1-specification.md#41-ordinary-functions-in-compiler-execution)
 without a marker. Structures, methods, pointers, floating point, and
-[compile-time allocation](docs/language-specification.md#123-compile-time-allocation)
+[compile-time allocation](docs/huc1/huc1-specification.md#43-compile-time-allocation)
 all work; runtime memory, foreign calls, and untracked external effects are
 excluded, and undefined behavior is a compile-time error. Compile-time data can
 persist in `let1` storage across calls. Ordinary `fn` definitions still appear
@@ -46,11 +46,12 @@ survive in runtime storage, signatures, or executable code.
 
 Compiler calls use the caller's active state; retained runtime definitions and
 type layouts use their defining module's state. See the
-[module-state walkthrough](docs/compilation-model.md#87-one-walkthrough-values-objects-and-pointers).
+[module-state walkthrough](docs/huc1/compilation-model.md#87-one-walkthrough-values-objects-and-pointers).
 
 Specializations are selected by structural patterns, without declaration-level
 conditions. Use `if1` inside a selected body to choose code or report an invalid
-request with [`compiler::error(message)`](docs/language-specification.md#116-explicit-compile-time-errors).
+request with
+[`compiler::error(message)`](docs/huc1/huc1-specification.md#36-explicit-compile-time-errors).
 A failed body does not cause another specialization to be tried. Patterns cover
 C++'s structural forms, including repeated binders such as `<T, T>` and family
 binders such as `<C<T>>`, so traits like `is_same` are library code.
@@ -62,8 +63,14 @@ re-export with `pub import`. Declarations are private to their file unless
 marked `pub`. A specialization lives in the file that declares its family or
 one of its types. Generics can accept caller-defined types without reverse
 imports. Staging writes one flattened HUC0 file, using `module name;` sections
-to preserve namespaces. The [compilation model](docs/compilation-model.md)
+to preserve namespaces. The [compilation model](docs/huc1/compilation-model.md)
 explains these rules.
+
+C code is used directly. A module includes C headers in an `extern "C" { ... }`
+block, and HUC code names C functions, types, and constants through `c::`, as
+in `c::puts("hello")`. A Clang library embedded in the compiler reads the C
+text, so HUC never repeats a C declaration. See
+[C integration](docs/huc0/c-integration.md).
 
 Generated code is a value. Compile-time functions return `compiler::Code`,
 built with `compiler::local`, `compiler::module`, or `compiler::around`, and
@@ -72,7 +79,7 @@ as `let x: i32 = @compute();` never inserts code into its caller. Inside an `@`
 or `#` operand, and in code already running in the compiler, compiler calls
 need no further `@`.
 
-Built-in [attributes](docs/language-specification.md#49-attributes) use one
+Built-in [attributes](docs/huc0/huc0-specification.md#49-attributes) use one
 bracket syntax right after the keyword: `struct [align(64)] Slot`,
 `struct [pack(1)] Header`, `let [bits(3)] mut mode: u32;`,
 `fn [inline] add(...)`, and `if [unlikely] (err)`. A generic `fn` or `struct`
@@ -94,9 +101,10 @@ Extracted expressions remain text, not bound syntax handles. Names resolve
 again where `#` inserts the text; generated names can shadow them. The resulting
 code receives ordinary checks and lifetime rules, with no capture-specific
 ownership or lifetime extension. See the
-[typed loop builder](docs/use-cases-and-examples.md#74-a-generated-loop-around-an-original-block).
+[typed loop builder](docs/huc1/use-cases-and-examples.md#74-a-generated-loop-around-an-original-block).
 
-Text generation has two [generation modes](docs/language-specification.md#111-program-mode-and-evaluation-mode):
+Text generation has two
+[generation modes](docs/huc1/huc1-specification.md#31-program-mode-and-evaluation-mode):
 **program mode** prepares the HUC0 program; **evaluation mode** prepares a private
 body for the compiler to execute. Inserted local code is parsed and checked
 in both. `compiler::module(text)` and `compiler::module_before(text)` are
@@ -105,13 +113,13 @@ Builders return text and their callers choose the action. Local `Code` values
 still insert with `#`, including `around` blocks. Generated text is HUC1 and
 is prepared at its insertion point. All names must be declared before use.
 
-[Declarations and preparation](docs/declarations-and-preparation.md) define
+[Declarations and preparation](docs/huc1/declarations-and-preparation.md) define
 forward declarations, incomplete types, `impl` blocks, explicit receivers,
 static functions, and `specialize` for another module's family. HUC1 resolves
 overloads once and prints distinct names in HUC0. Compiler execution permits
 at most 512 active HUC calls.
 
-[Every compile-time call runs again](docs/language-specification.md#122-repeated-compiler-calls),
+[Every compile-time call runs again](docs/huc1/huc1-specification.md#42-repeated-compiler-calls),
 even with identical arguments; only an explicit `let1` keeps a result. The
 compiler still tracks definition identity and publishes each program definition
 once; repeated runtime references do not repeat generation.
@@ -144,7 +152,7 @@ cleanup. Either makes the name unusable until it is assigned again.
 Unconsumed temporaries live until their full expression finishes, usually at
 the semicolon. A temporary used by `print(make_text().view())` stays alive
 through the call; saving only its view does not extend its lifetime. See
-[temporary lifetimes](docs/value-semantics.md#91-when-temporary-values-are-destroyed).
+[temporary lifetimes](docs/huc0/value-semantics.md#91-when-temporary-values-are-destroyed).
 
 Declarations use `name: Type`, with `mut` before a writable name. Conditions
 stay parenthesized, control-flow bodies require braces, and returning a value
@@ -258,13 +266,13 @@ leaving it active. The pointee must be live and accessible in either case.
 - Raw observers do not keep objects alive. They become dangling when the
   object is destroyed and may be invalidated when inline storage relocates.
 
-See [value semantics](docs/value-semantics.md) for the full lifetime rules and
-[the resource-transfer example](examples/ownership.huc0) for working through
+See [value semantics](docs/huc0/value-semantics.md) for the full lifetime rules and
+[the resource-transfer example](docs/huc0/examples/ownership.huc0) for working through
 transfers.
 
-The [assignment-order example](examples/assignment-order.huc0) checks
+The [assignment-order example](docs/huc0/examples/assignment-order.huc0) checks
 destroy-first sequencing and final result addresses without a library dependency.
-The [field extraction and take example](examples/take-and-extraction.huc0)
+The [field extraction and take example](docs/huc0/examples/take-and-extraction.huc0)
 checks slot reconstruction, source cleanup, Basic copies, and assignment order.
 
 ### Manually managed storage
@@ -276,7 +284,8 @@ without freeing the slot's storage.
 
 Both infer the type from `mut T*`. Neither changes automatic cleanup state
 through aliases. The programmer supplies valid storage and tracks which
-slots are live. See [manual storage lifetimes](docs/value-semantics.md#92-constructing-and-destroying-values-in-manual-storage).
+slots are live. See
+[manual storage lifetimes](docs/huc0/value-semantics.md#92-constructing-and-destroying-values-in-manual-storage).
 
 Fixed arrays use `T[N]` and literals such as `[1, 2, 3]`. They do not decay
 to pointers: `&a` addresses the array, and `&a[0]` addresses its first element.
@@ -285,9 +294,9 @@ initializing the bytes. Use `ptr_as` to obtain a typed pointer and
 `construct_at` to start a payload's lifetime. The containing Advanced value
 transfers those payloads when relocated; its `drop` must clean them up.
 `size_of<T>()` and `align_of<T>()` provide target layout constants.
-See [byte-array storage](docs/value-semantics.md#93-reserving-raw-inline-storage)
-and the [standalone array example](examples/arrays.huc0).
-The [inference example](examples/array-inference.huc1) also covers generated
+See [byte-array storage](docs/huc0/value-semantics.md#93-reserving-raw-inline-storage)
+and the [standalone array example](docs/huc0/examples/arrays.huc0).
+The [inference example](docs/huc1/examples/array-inference.huc1) also covers generated
 inits, numeric literals, overloads, and array-parameter deduction.
 
 Conditional expressions produce values. With Advanced operands,
@@ -302,7 +311,8 @@ HUC is for programmers who want the C/C++ cost model but do not want several
 overlapping languages hiding inside one compiler. Runtime code, specialization,
 and compile-time execution share one staging model. Values manage
 resources through `drop`; `T*` observes. Mutation is explicit. Transferring
-an Advanced value means one thing: destructive relocation. Expensive duplication happens only when the source
+an Advanced value means one thing: destructive relocation. Expensive duplication happens only
+when the source
 says `copy`.
 
 The staging pipeline produces readable HUC0 that can be inspected,
@@ -319,23 +329,36 @@ it is not a prerequisite for the first implementation slice.
 
 ## Documents
 
-- [Declarations and preparation](docs/declarations-and-preparation.md): normative
-  rules for incomplete types, impls, receivers, lookup, and generated output.
-- [Declaration/receiver smoke example](examples/declarations-and-impl.huc1)
-  and [standalone runtime counterpart](examples/declarations-and-impl.huc0).
+The [documentation map](docs/README.md) describes every document. The design is
+in two directories, one for each language:
 
-- [Controlling implementation plan](docs/implementation-plan.md)
-- [Value semantics and special operations](docs/value-semantics.md)
-- [Detailed use cases and examples](docs/use-cases-and-examples.md)
-- [HUC language specification](docs/language-specification.md)
-- [Compilation model: modules, visibility, and packages](docs/compilation-model.md)
-- [Compiler architecture](docs/compiler-architecture.md)
-- [Language grammar](docs/huc.ebnf)
-- [Default formatting guide](docs/formatting.md)
-- [Resource-transfer example](examples/ownership.huc0)
-- [Value-semantics example](examples/value-semantics.huc0)
-- [Staging and generics example](examples/phases.huc1)
-- [Expression arguments and text insertion](examples/expression-arguments.huc1)
+- **HUC0, the runtime language** ([start here](docs/huc0/README.md)): the
+  [specification](docs/huc0/huc0-specification.md),
+  [value semantics](docs/huc0/value-semantics.md),
+  [C integration](docs/huc0/c-integration.md),
+  [core/full preprocessing](docs/huc0/preprocessing.md), and the
+  [HUC0 grammar](docs/huc0/huc0.ebnf).
+- **HUC1, staging** ([docs/huc1](docs/huc1)): the
+  [specification](docs/huc1/huc1-specification.md),
+  [declarations and preparation](docs/huc1/declarations-and-preparation.md),
+  [C staging rules](docs/huc1/c-integration-staging.md),
+  [generic value examples](docs/huc1/value-semantics-staging.md),
+  the [compilation model](docs/huc1/compilation-model.md),
+  [use cases and examples](docs/huc1/use-cases-and-examples.md), and the
+  [HUC1 grammar](docs/huc1/huc1.ebnf).
+- **The compiler**: the [implementation plan](docs/implementation-plan.md),
+  which controls scope, the
+  [compiler architecture](docs/compiler-architecture.md), and the
+  [formatting guide](docs/formatting.md).
+
+Examples:
+
+- [Resource transfer](docs/huc0/examples/ownership.huc0)
+- [Value semantics](docs/huc0/examples/value-semantics.huc0)
+- [Staging and generics](docs/huc1/examples/phases.huc1)
+- [Expression arguments and text insertion](docs/huc1/examples/expression-arguments.huc1)
+- [Declarations and receivers](docs/huc1/examples/declarations-and-impl.huc1), with its
+  [standalone runtime counterpart](docs/huc0/examples/declarations-and-impl.huc0)
 
 ## Status
 

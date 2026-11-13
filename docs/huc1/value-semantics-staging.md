@@ -1,0 +1,199 @@
+# Value Semantics in Generic Libraries
+
+The runtime rules are in the [HUC0 value-semantics guide](../huc0/value-semantics.md).
+This companion preserves the generic examples. Container APIs here are
+illustrative library designs, not additional language features. `Point`,
+`HeapText`, and `File` refer to the types in that guide.
+
+## 1. Containers and element value semantics
+
+The following APIs illustrate a possible standard library; the container
+design is not yet approved. They show how a container can use the
+same Basic/Advanced rules without adding another ownership model.
+
+The code in this section is HUC1-facing library source: `Vector<T>` is a
+generic family request. Before HUC0 checking, staging replaces every request
+with the name of a concrete type. HUC0 itself never parses `Vector<T>`.
+
+```huc
+module examples.vector_values;
+
+import std.collections as collections;
+
+// Point and HeapText refer to the types in the runtime value-semantics guide.
+
+fn point_values() -> void {
+    let mut points: collections::Vector<Point> =
+        collections::Vector<Point>();
+    let point: Point = Point(3, 4);
+
+    points.push(point); // Point is Basic: copies into the vector
+    points.push(copy point); // equivalent, but redundant for Basic Point
+}
+
+fn text_values() -> void {
+    let mut texts: collections::Vector<HeapText> =
+        collections::Vector<HeapText>();
+    let mut text: HeapText = HeapText("first");
+
+    texts.push(text); // destructive relocation; text becomes inactive
+    text = HeapText("second");
+    texts.push(copy text); // copy, then relocate the copy into the vector
+}
+
+```
+
+A reallocation of `Vector<T>`:
+
+- copies elements when `T` is Basic;
+- uses fixed destructive relocation when `T` is Advanced;
+- cannot hold `[norelocate]` elements, because growth relocates them; a
+  library can reject them early with `is_relocatable<T>()`;
+- never calls a `copy` method merely to relocate elements;
+- does not drop old element places that relocation made inactive;
+- drops every element that remains active exactly once;
+- may invalidate raw pointers into its storage without a diagnostic.
+
+The container is responsible for its backing storage and initialized element
+range. It must ensure that old slots whose values were transferred receive
+no element cleanup. Extraction through a writable pointer provides the
+transfer itself. For example, with the runtime guide's `File` type:
+
+```huc
+// Preconditions: storage holds *length live Files, *length > 0,
+// and length points to separate writable container bookkeeping.
+// The container, not automatic element cleanup, manages these slots.
+fn pop_file(storage: mut File*, length: mut usize*) -> File {
+    let last: usize = *length - 1;
+    let mut result: File = *(storage + last);
+    *length = last; // exclude the inactive slot from later element cleanup
+    return result; // direct local transfer; result's cleanup is suppressed
+}
+```
+
+The returned `File` is responsible for closing the handle. The old slot has
+no live `File` and receives no destructor call; neither its bytes nor the
+source pointer need clearing. The backing allocation stays allocated.
+The container must construct a new value before including that slot in its
+initialized range again. No copy, replacement value, or per-element flag
+is needed to pop.
+
+`construct_at` and `destruct_at` complete the element-lifetime operations.
+Extraction needs no separate intrinsic. For example, alongside `pop_file`:
+
+```huc
+// The live prefix has *length elements; storage has spare capacity for one more.
+// length points to separate bookkeeping, not into the element storage.
+fn push_file(storage: mut File*, length: mut usize*, mut file: File) -> void {
+    construct_at(storage + *length, file);
+    *length += 1; // publish the slot only after construction succeeds
+}
+
+// The container owns cleanup of exactly the live prefix.
+fn clear_files(storage: mut File*, length: mut usize*) -> void {
+    while (*length > 0) {
+        *length -= 1;
+        destruct_at(storage + *length);
+    }
+}
+```
+
+Relocation into a different inactive slot can be written
+`construct_at(destination, *source)` through writable pointers. For an
+Advanced element the old slot then needs no destruction; container bookkeeping
+must exclude it from later cleanup. Deallocating backing storage is a separate
+library operation. Direct `storage[index]` extraction has the same effect.
+There is still no user-defined relocation hook. `take storage[index]` instead
+leaves a live default replacement for an Advanced element; it is not the same
+as removing a slot from the container's live range.
+
+`Vector<T>` has a `drop`, so it gets no generated `copy` method. Its library
+can write one that copies each element. HUC checks every method of a selected
+generic body, so an unguarded `copy` method would make `Vector<File>` invalid
+when `File` doesn't support copying, even if no program copies the vector.
+Methods that default-initialize elements have the same problem. The library
+guards such members with `if1`:
+
+```huc
+struct Vector<T: auto> {
+    let mut data: mut T*;
+    let mut length: usize;
+    let mut capacity: usize;
+
+    // init, reserve, push, and drop as usual
+
+    if1 (is_copyable<T>()) {
+        fn copy(&self) -> Vector<T> {
+            let mut result: Vector<T> = Vector<T>();
+            result.reserve(self.length);
+            while (result.length < self.length) {
+                result.push(copy *(self.data + result.length));
+            }
+            return result;
+        }
+    }
+
+    if1 (is_default_initializable<T>()) {
+        fn resize(&mut self, count: usize) -> void {
+            self.reserve(count);
+            while (self.length < count) {
+                let mut fresh: T; // default initialization
+                self.push(fresh);
+            }
+            while (self.length > count) {
+                self.length -= 1;
+                destruct_at(self.data + self.length);
+            }
+        }
+    }
+}
+```
+
+`Vector<File>` is then valid and simply lacks the methods its element type
+can't support; only a use of a missing method is an error. Rust gets the same
+effect from `impl<T: Clone> Clone for Vec<T>`. C++ declares the copy
+constructor of `std::vector<T>` for every `T`, so
+`std::is_copy_constructible_v<std::vector<std::unique_ptr<int>>>` is true and
+the error appears only when a copy is instantiated.
+
+Comparable C++20 calls are:
+
+```cpp
+std::vector<Point> points;
+const Point point{3, 4};
+points.push_back(point); // copy
+
+std::vector<HeapText> texts;
+HeapText text("first");
+texts.push_back(std::move(text)); // move must be requested at the C++ call
+
+text = HeapText("second");
+texts.push_back(text); // C++ copy; HUC spells this `copy text`
+```
+
+This is the same container-level value model as C++ RAII, with two policy
+changes: HUC makes expensive logical copying explicit and makes relocation of
+an Advanced type automatic and non-overridable.
+
+A recursively embedded container must not query its incomplete element type
+during preparation. Pointer-only Links<Node> works, but a Vector<Node> whose
+selected body queries Node does not. Declare unconditional lifecycle members
+on a concrete pointer-backed NodeList, then define their bodies in impl blocks
+after Node completes. Moving a generic querying method into its generic impl
+does not defer preparation past the structure request. See the worked
+[recursive-container examples](../huc1/declarations-and-preparation.md#5-recursive-containers).
+
+## 2. Ending a local early
+
+A generic function may use `drop value;` for any mutable owned `T`. Basic
+values end without a user cleanup call; Advanced values run their cleanup.
+
+```huc
+fn dispose<T: auto>(mut value: T) -> void {
+    drop value;
+}
+```
+
+During compiler execution these statements also apply to function-local
+`let1 mut` with scoped cleanup, not module-level `let1` or expression bindings.
+`forget` does not relax allocation leak checks.

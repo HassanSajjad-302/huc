@@ -1,9 +1,13 @@
-(* HUC design-draft grammar. Implementation release 0.1 may support only a
+(* HUC1 design-draft grammar. Implementation release 0.1 may support only a
    documented subset; unsupported syntax must be diagnosed explicitly.
 
-   HUC0 and HUC1 have separate start symbols. Productions whose names end in
-   "-0" are accepted by the standalone HUC0 parser. Productions whose names
-   end in "-1" are accepted only by the HUC1 staging parser.
+   This is the grammar of HUC1, the staged language. Its start symbol is
+   huc1-compilation-unit, and only the HUC1 staging parser accepts the
+   productions whose names end in "-1". Productions used here but not defined
+   here are shared with standalone HUC0 and are defined in ../huc0/huc0.ebnf:
+   module-decl, runtime-import, qualified-module-name, symbol-path, name,
+   c-block, builtin-type, receiver, end-statement, assignment-op, binary-op,
+   literal, and the lexical tokens.
 
    During indexing, a deferred-body is scanned only to find its matching outer
    brace. The scanner accounts for nested braces, literals, and comments; it
@@ -15,113 +19,31 @@
    HUC1 parses inserted text using the applicable HUC1 productions, including
    deferred definitions and compile-time constructs. When an insertion-item's
    code has a hole, the next original block-1 fills it; parse the text around
-   the hole and that block together as complete items. The language
-   specification section 11 defines local insertion in both generation modes
+   the hole and that block together as complete items. The HUC1 specification section 3 defines local insertion in both generation modes
    and program-only module actions with before/after anchor placement.
 
-   Semantic restrictions such as phase availability, fixed-global
-   initialization, family partial ordering, and address-taking permissions are
-   defined by the language specification, not by this grammar alone. *)
-
-huc0-compilation-unit
-                  = module-decl, { runtime-import }, { module-item-0 },
-                    { module-section-0 } ;
+   Semantic restrictions such as phase availability, family partial ordering,
+   and address-taking permissions are defined by the language specification,
+   not by this grammar alone. *)
 
 huc1-compilation-unit
                   = module-decl, { import-decl-1 }, { module-item-1 },
                     { module-section-1 } ;
 
-module-section-0 = module-decl, { module-item-0 } ;
 module-section-1 = module-decl, { module-item-1 } ;
 
-(* All imports form one block directly after the file's first module
-   declaration; later sections have none. Imports process source once in the
-   same translation unit, preserving lexical namespaces. A later module
-   declaration reopens only the file's own namespace. Foreign specializations
-   use specialize. It creates no
-   compilation boundary. Flattened HUC0 has no imports: namespace sections and
-   canonical qualified names preserve source order. *)
+(* Imports use the shared spelling. In HUC1 every file, including the root,
+   may reopen only its own namespace. Foreign specializations use specialize.
+   Neither construct creates a compilation boundary. *)
 
-module-decl       = "module", qualified-module-name, ";" ;
-runtime-import    = [ "pub" ], "import", qualified-module-name,
-                    [ "as", identifier ], ";" ;
 compiler-import   = "import1", qualified-module-name,
                     [ "as", identifier ], ";" ;
 import-decl-1     = runtime-import | compiler-import ;
 
-(* "pub import" also re-exports the module; there is no "pub import1".
-   "as _" binds no alias. Importing one module twice in a file, by any import
-   form or alias, is a semantic error. *)
+(* There is no "pub import1". Importing one module twice in a file, by any
+   import form or alias, is a semantic error. *)
 
-qualified-module-name
-                  = identifier, { ".", identifier } ;
-symbol-path       = identifier, { "::", identifier } ;
-
-(* ---------- HUC0 module and type declarations ---------- *)
-
-module-item-0     = [ "pub" ], runtime-declaration-0 | impl-decl-0 ;
-
-(* A top-level declaration is private to its file unless marked "pub".
-   Structure members are always public and take no "pub". Specializations
-   take no "pub"; that is a semantic error, not a grammar rule. *)
-
-runtime-declaration-0
-                  = function-decl-0
-                  | struct-decl-0
-                  | global-let-decl-0
-                  | type-alias-decl-0
-                  | extern-function-decl-0 ;
-
-(* impl is a module item, not an ordinary declaration with optional pub. *)
-impl-decl-0       = "impl", identifier, "{", { impl-member-0 }, "}" ;
-impl-member-0     = function-decl-0 | constructor-decl-0
-                  | lifecycle-method-decl-0 ;
-
-function-decl-0   = function-signature-0, ( block-0 | ";" ) ;
-function-signature-0
-                  = "fn", [ attribute-list-0 ], identifier, parameter-list-0,
-                    "->", type-0 ;
-
-constructor-decl-0
-                  = "fn", [ attribute-list-0 ], "init", parameter-list-0,
-                    ( [ constructor-initializer-list-0 ], block-0 | ";" ) ;
-
-constructor-initializer-list-0
-                  = ":", field-initializer-0,
-                    { ",", field-initializer-0 }, [ "," ] ;
-field-initializer-0
-                  = identifier, "=", conditional-expression-0 ;
-
-struct-decl-0     = "struct", [ attribute-list-0 ], identifier,
-                    ( "{", { struct-member-0 }, "}", [ ";" ] | ";" ) ;
-struct-member-0   = field-decl-0
-                  | function-decl-0
-                  | constructor-decl-0
-                  | lifecycle-method-decl-0 ;
-
-lifecycle-method-decl-0
-                  = "fn", [ attribute-list-0 ], ( "copy" | "drop" ),
-                    parameter-list-0, "->", type-0, ( block-0 | ";" ) ;
-
-(* copy and drop are reserved words, so the lifecycle methods use this form,
-   like fn init. The language specification fixes their signatures:
-   fn copy(&self) -> T and fn drop(&mut self) -> void. init takes &mut self.
-   Forward structures have no attributes; forward functions have only callconv.
-   impl members require bodies; lifecycle declarations must exist in the struct.
-   HUC0 has no ordinary overloads. Constructors are the sole exception. *)
-
-field-decl-0      = "let", [ attribute-list-0 ], [ "mut" ], identifier,
-                    ":", type-0,
-                    [ "=", expression-0 ], ";" ;
-global-let-decl-0 = field-decl-0 ;
-
-type-alias-decl-0 = "type", identifier, "=", type-0, ";" ;
-
-extern-function-decl-0
-                  = "extern", string-literal,
-                    function-signature-0, ";" ;
-
-(* ---------- HUC1 module and type declarations ---------- *)
+(* ---------- Module and type declarations ---------- *)
 
 module-item-1     = [ "pub" ], ( runtime-declaration-1
                                | generic-family-decl
@@ -131,14 +53,19 @@ module-item-1     = [ "pub" ], ( runtime-declaration-1
                   | compiler-assignment-item
                   | impl-decl-1
                   | specialize-decl
-                  | insertion-item ;
+                  | insertion-item
+                  | c-block ;
+
+(* "pub" works as in HUC0. Specializations take no "pub"; that is a semantic
+   error, not a grammar rule. A c-block is a top-level module item only. At
+   first it cannot appear in a body selected by if1, for1, or while1, or in
+   inserted text; those are semantic errors too. *)
 
 runtime-declaration-1
                   = function-decl-1
                   | struct-decl-1
                   | global-let-decl-1
-                  | type-alias-decl-1
-                  | extern-function-decl-1 ;
+                  | type-alias-decl-1 ;
 
 function-decl-1   = function-signature-1, ( block-1 | ";" ) ;
 function-signature-1
@@ -193,10 +120,6 @@ field-decl-1      = "let", [ attribute-list-1 ], [ "mut" ], identifier,
 global-let-decl-1 = field-decl-1 ;
 type-alias-decl-1 = "type", identifier, "=", type-1, ";" ;
 
-extern-function-decl-1
-                  = "extern", string-literal,
-                    function-signature-1, ";" ;
-
 (* ---------- Generic families ---------- *)
 
 generic-family-decl
@@ -226,7 +149,7 @@ generic-let-decl  = "let", identifier, generic-header,
    partial/full specializations. Its outer header has no attributes, binding
    mut, type, or initializer. The selected body must produce exactly one
    ordinary let with the family's name; that inner declaration supplies its
-   attributes, mutability, type, and initializer (specification 9.4).
+   attributes, mutability, type, and initializer (HUC1 specification section 1.4).
    There is no direct-declaration or implicit-name shorthand. *)
 
 generic-header   = phase-binder-list, [ phase-pattern-list ] ;
@@ -258,7 +181,8 @@ type-pattern      = [ "mut" ], type-pattern-primary,
                     { "*" | "[", phase-argument, "]" } ;
 type-pattern-primary
                   = builtin-type
-                  | symbol-path, [ phase-argument-list ] ;
+                  | symbol-path, [ phase-argument-list ]
+                  | "(", type-pattern, ")" ;
 
 (* A binder may appear more than once in one pattern; it then matches only
    identical arguments. A binder followed by a phase-argument-list in a
@@ -322,7 +246,7 @@ insertion-item    = "#", expression-1, ";" ;
    and in other compiler-only clauses, nested value calls need no further @.
    At compiler-call argument boundaries, runtime-dependent expressions instead
    bind as descriptions; an explicit inner @ requests evaluation of that
-   subexpression under specification 9.7.1. These are semantic checks on the AST. *)
+   subexpression under HUC1 specification section 1.7.1. These are semantic checks on the AST. *)
 
 deferred-body     = "{", ? scanner-delimited opaque source span ?, "}" ;
 
@@ -367,38 +291,16 @@ compiler-for-statement-1
 
 (* ---------- Types ---------- *)
 
-type-0            = [ "mut" ], type-primary-0, { type-suffix-0 } ;
-type-primary-0    = builtin-type | symbol-path ;
-type-suffix-0     = "*" | "[", layout-expression-0, "]" ;
-layout-expression-0
-                  = layout-term-0, { "+", layout-term-0 } ;
-layout-term-0     = layout-atom-0, { "*", layout-atom-0 } ;
-layout-atom-0     = integer-literal
-                  | ( "size_of" | "align_of" ), "<", type-0, ">", "(", ")"
-                  | "(", layout-expression-0, ")" ;
-
 type-1            = [ "mut" ], type-primary-1, { type-suffix-1 } ;
-type-primary-1    = builtin-type | symbol-path, [ phase-argument-list ] ;
+type-primary-1    = builtin-type | symbol-path, [ phase-argument-list ]
+                  | "(", type-1, ")" ;
 type-suffix-1     = "*" | "[", expression-1, "]" ;
 
-builtin-type      = "bool" | "c8"
-                  | "i8" | "i16" | "i32" | "i64" | "isize"
-                  | "u8" | "u16" | "u32" | "u64" | "usize"
-                  | "f32" | "f64" | "void" | "never" ;
-
-(* Pointer and array suffixes wrap the preceding type left to right.
-   T[4][3] is an array of three arrays of four T values. mut qualifies the
-   pointee of the last *; & remains an expression operator. HUC0 array counts
-   are literals or layout expressions; HUC1 resolves counts to literals.
-   Counts must be positive and layouts must fit the target. *)
+(* Pointer and array suffixes, mut, and parenthesized pointer types work as
+   in the HUC0 grammar. A count may be any compiler expression; HUC1 resolves
+   counts to literals. *)
 
 (* ---------- Attributes ---------- *)
-
-attribute-list-0  = "[", attribute-0, { ",", attribute-0 }, [ "," ], "]" ;
-attribute-0       = identifier, [ "(", [ attribute-argument-0,
-                    { ",", attribute-argument-0 }, [ "," ] ], ")" ] ;
-attribute-argument-0
-                  = layout-expression-0 | identifier ;
 
 attribute-list-1  = "[", attribute-entry-1, { ",", attribute-entry-1 },
                     [ "," ], "]" ;
@@ -410,15 +312,9 @@ attribute-1       = identifier, [ "(", [ expression-1,
 deferred-attribute-list
                   = "[", ? scanner-delimited opaque source span ?, "]" ;
 
-(* An attribute list directly follows its keyword: struct, fn (including
-   init and foreign declarations), let, if, else, while, or for. A parameter's
-   list precedes the parameter. Attribute names are recognized only inside a
-   list and are not reserved words. Each built-in attribute defines whether an
-   argument is an integer or an option name; an identifier argument in HUC0 is
-   an option name, never a variable. Only align accepts a non-literal HUC0
-   layout expression; other integer attributes still require literals.
-   In HUC1 an integer argument may be any
-   compiler expression; expansion writes a literal.
+(* Attribute lists appear where the HUC0 grammar allows them. In HUC1 an
+   integer argument may be any compiler expression; expansion writes a
+   literal.
 
    A "#" entry is one complete expression-1 of type compiler::Code; the token
    after it must be "," or "]". Commas and brackets inside the expression do
@@ -431,28 +327,17 @@ deferred-attribute-list
    name. Such a family keeps its list as a deferred-attribute-list. A generic
    let header accepts no list; attributes belong to its inner ordinary let.
    Unknown names, placement, conflicts, and argument ranges are semantic
-   checks (specification 4.9). *)
+   checks (HUC0 specification section 4.9). *)
 
 (* ---------- Parameters and blocks ---------- *)
-
-parameter-list-0  = "(", [ ( receiver, { ",", parameter-0 }
-                          | parameter-0, { ",", parameter-0 } ),
-                          [ "," ] ], ")" ;
-parameter-0       = [ attribute-list-0 ], [ "mut" ], identifier, ":", type-0 ;
 
 parameter-list-1  = "(", [ ( receiver, { ",", parameter-1 }
                           | parameter-1, { ",", parameter-1 } ),
                           [ "," ] ], ")" ;
 parameter-1       = [ attribute-list-1 ], [ "mut" ], identifier, ":", type-1 ;
-receiver          = [ "&" ], [ "mut" ], "self" ;
-
-(* Receivers occur only on member functions, first, without a type.
-   No receiver means static. self and this are reserved; this is rejected
-   with a migration hint, except for separately reserved future @this.
-   drop/forget self require an owned mut self. Receiver-only overloads fail. *)
 
 (* No parameter marker distinguishes values from expressions. In compiler
-   calls, arguments determine the binding kind under specification 9.7.1.
+   calls, arguments determine the binding kind under HUC1 specification section 1.7.1.
    A plain let in an executing compiler function holds an actual value.
    An expression binding has no value slot even if its parameter spells mut.
    compiler::is_expr_param(parameter) queries the per-call binding metadata;
@@ -461,54 +346,6 @@ receiver          = [ "&" ], [ "mut" ], "self" ;
    compiler::Text from an expression binding during compiler execution.
    Both accept a parameter name, optionally parenthesized; neither is a
    first-class function. HUC0 has neither expression bindings nor these queries. *)
-
-(* A slot's mut precedes its name; a pointee's mut stays inside the type.
-   Variables and parameters always spell name: type. Inference uses : auto
-   only where the language specification permits it, not an omitted type.
-   Comma-separated lists allow one optional final comma after an item.
-   An empty list has no comma. Conditions, grouped expressions, subscripts,
-   and the single type operand of as/ptr_as/size_of/align_of/is_basic/
-   is_relocatable/is_copyable/is_default_initializable are not such lists.
-   Array literals permit an optional trailing comma but cannot be empty
-   because zero-length arrays are not provided. *)
-
-block-0           = "{", { statement-0 }, "}" ;
-statement-0       = block-0
-                  | local-let-decl-0
-                  | if-statement-0
-                  | while-statement-0
-                  | for-statement-0
-                  | return-statement-0
-                  | "break", ";"
-                  | "continue", ";"
-                  | end-statement
-                  | expression-statement-0 ;
-
-local-let-binding-0
-                  = "let", [ attribute-list-0 ], [ "mut" ], identifier,
-                    ":", ( type-0 | "auto" ),
-                    [ "=", expression-0 ] ;
-local-let-decl-0  = local-let-binding-0, ";" ;
-if-statement-0    = "if", [ attribute-list-0 ], "(", expression-0, ")",
-                    block-0,
-                    [ "else", [ attribute-list-0 ],
-                      ( block-0 | if-statement-0 ) ] ;
-while-statement-0 = "while", [ attribute-list-0 ], "(", expression-0, ")",
-                    block-0 ;
-for-header-0      = "for", [ attribute-list-0 ], "(", [ for-init-0 ], ";",
-                    [ expression-0 ], ";", [ for-updates-0 ], ")" ;
-for-init-0        = local-let-binding-0 | expression-0 ;
-for-updates-0     = expression-0, { ",", expression-0 }, [ "," ] ;
-for-statement-0   = for-header-0, block-0 ;
-return-statement-0
-                  = "return", [ expression-0 ], ";" ;
-end-statement     = ( "drop" | "forget" ), ( identifier | "self" ), ";" ;
-
-(* drop and forget are reserved statement keywords. The operand names one
-   local or by-value parameter; language specification section 7.6 gives the
-   remaining rules. *)
-expression-statement-0
-                  = expression-0, ";" ;
 
 block-1           = "{", { statement-1 }, "}" ;
 statement-1       = block-1
@@ -557,49 +394,6 @@ expression-statement-1
 
 (* ---------- Expressions ---------- *)
 
-expression-0      = assignment-expression-0 ;
-assignment-expression-0
-                  = conditional-expression-0,
-                    [ assignment-op, assignment-expression-0 ] ;
-conditional-expression-0
-                  = binary-expression-0,
-                    [ "?", expression-0, ":", conditional-expression-0 ] ;
-binary-expression-0
-                  = unary-expression-0,
-                    { binary-op, unary-expression-0 } ;
-unary-expression-0
-                  = postfix-expression-0
-                  | ( "+" | "-" | "!" | "~" | "*" | "&" ),
-                    unary-expression-0
-                  | ( "copy" | "take" ), unary-expression-0 ;
-postfix-expression-0
-                  = primary-expression-0,
-                    { argument-list-0
-                    | "[", expression-0, "]"
-                    | ".", identifier
-                    | "->", identifier
-                    | "++"
-                    | "--" } ;
-argument-list-0   = "(", [ expression-0,
-                    { ",", expression-0 }, [ "," ] ], ")" ;
-primary-expression-0
-                  = symbol-path
-                  | builtin-type
-                  | array-literal-0
-                  | literal
-                  | "self"
-                  | "null"
-                  | "(", expression-0, ")"
-                  | type-intrinsic-call-0 ;
-
-array-literal-0   = "[", expression-0, { ",", expression-0 }, [ "," ], "]" ;
-
-type-intrinsic-call-0
-                  = ( "as" | "ptr_as" | "size_of" | "align_of" | "is_basic"
-                    | "is_relocatable" | "is_copyable"
-                    | "is_default_initializable" ),
-                    "<", type-0, ">", argument-list-0 ;
-
 expression-1      = assignment-expression-1 ;
 assignment-expression-1
                   = conditional-expression-1,
@@ -620,11 +414,9 @@ postfix-expression-1
                     { argument-list-1
                     | phase-argument-list
                     | "[", expression-1, "]"
-                    | "::", identifier
-                    | ".", identifier
-                    | "->", identifier
-                    | "++"
-                    | "--" } ;
+                    | "::", name
+                    | ".", name
+                    | "->", name } ;
 argument-list-1   = "(", [ expression-1,
                     { ",", expression-1 }, [ "," ] ], ")" ;
 primary-expression-1
@@ -644,59 +436,3 @@ type-intrinsic-call-1
                     | "is_relocatable" | "is_copyable"
                     | "is_default_initializable" ),
                     "<", type-1, ">", argument-list-1 ;
-
-assignment-op     = "=" | "+=" | "-=" | "*=" | "/=" | "%="
-                  | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
-
-binary-op         = "||" | "&&"
-                  | "|" | "^" | "&"
-                  | "==" | "!="
-                  | "<" | ">" | "<=" | ">="
-                  | "<<" | ">>"
-                  | "+" | "-"
-                  | "*" | "/" | "%" ;
-
-(* binary-op is written compactly here. The binding powers and left/right
-   associativity are those specified by the Pratt-parser table in the
-   implementation and language specification. Unary & takes an eligible
-   data place's typed address, including pointer slots; binary & remains bitwise AND.
-   "take" is a reserved unary keyword. Its operand must be a place. For Basic
-   types it is an ordinary read; for Advanced types it requires writable access
-   and T(), extracts the old value, then constructs T() in the source slot.
-   Direct Advanced field and element sources use unchecked extraction, with
-   the same permissions as *(&place) and no automatic cleanup-state changes.
-   construct_at(pointer, value) and destruct_at(pointer)
-   are compiler-known, non-overloadable ordinary call forms with unqualified
-   names. Semantic analysis checks their arity and operands. construct_at
-   infers T from mut T*, treats value as an initializer for that slot rather
-   than a by-value parameter, and returns void. destruct_at requires mut T*
-   and returns void. They have no angle-delimited type operand.
-   ptr_as has exactly one value operand. It permits raw-pointer to raw-pointer,
-   raw-pointer to usize, and usize to raw-pointer casts; other pairs are rejected.
-   size_of/align_of take no value operands and return target usize
-   constants. is_basic/is_relocatable/is_copyable/is_default_initializable
-   take no value operands and return bool constants.
-   construct_at can end an old lifetime without cleanup; destruct_at still
-   requires a live pointee. Array literals have contextual or inferred types. *)
-
-literal           = integer-literal
-                  | float-literal
-                  | string-sequence
-                  | character-literal
-                  | "true"
-                  | "false" ;
-string-sequence   = string-literal, { string-literal } ;
-
-identifier        = ? ASCII identifier token ? ;
-integer-literal   = ? integer literal token ? ;
-float-literal     = ? floating-point literal token ? ;
-string-literal    = ? UTF-8 string literal token ? ;
-character-literal = ? character or byte literal token ? ;
-
-(* Numeric tokens allow an optional single underscore between adjacent digits
-   valid for that digit sequence's base. This applies to integer, fractional,
-   and exponent digit sequences, but not across a base prefix, decimal point,
-   exponent marker or sign, or type suffix. Separators do not change the value
-   or type. Repeated or trailing separators are errors. See specification 3.2.
-   Whitespace separates tokens but does not select operator roles or blocks;
-   formatting recommendations are not additional grammar rules. *)

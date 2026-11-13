@@ -74,6 +74,11 @@ fn extract_field(holder: mut Holder*) -> Probe {
 }
 
 fn main() -> i32 {
+    // The literal byte buffer below assumes this target layout.
+    if (size_of<Probe>() != 4 || align_of<Probe>() != 4) {
+        return 100;
+    }
+
     // Basic take only reads, even from fixed bindings and non-addressable fields.
     let number: i32 = 7;
     let copied: i32 = take number;
@@ -136,7 +141,7 @@ fn main() -> i32 {
     }
 
     {
-        let [align(align_of<Probe>()), nozero] mut storage: u8[2 * size_of<Probe>()];
+        let [align(4), nozero] mut storage: u8[8]; // Two i32-sized Probes on this target.
         let items: mut Probe* = ptr_as<mut Probe*>(&storage[0]);
         construct_at(items, Probe());
         construct_at(items + 1, Probe());

@@ -4,7 +4,7 @@ Status: design guide
 
 Applies to: the current HUC design; release 0.1 may implement only a subset
 
-Related: [Implementation plan](implementation-plan.md)
+Related: [Implementation plan](../implementation-plan.md)
 
 This guide explains what HUC is useful for and how its runtime and staging
 features work together. It includes small examples of individual rules and
@@ -14,6 +14,13 @@ The compiler does not exist yet. These examples describe the intended design.
 As features are implemented, each example must become either an executable
 test or a generation test that compares generated HUC0 with expected output
 (a golden test).
+
+Separate source files live in [examples/](examples/):
+
+- [Staging and generics](examples/phases.huc1)
+- [Expression arguments and insertion](examples/expression-arguments.huc1)
+- [Array inference](examples/array-inference.huc1)
+- [Declarations, `impl`, and receivers](examples/declarations-and-impl.huc1)
 
 ## 1. Reading the examples
 
@@ -657,7 +664,7 @@ HUC makes the potentially expensive copy explicit and fixes relocation
 behavior instead of selecting user code through C++ value categories. The
 detailed comparison, including parameters, returns, resource-managing values,
 assignment, unchecked self-aliasing, and a complete image type, is in
-[Value Semantics and Special Operations](value-semantics.md).
+[Value Semantics and Special Operations](../huc0/value-semantics.md).
 
 ### 3.9 Address stability, self-pointers, and containers
 
@@ -755,7 +762,7 @@ let address: Packet* = take pointer; // Basic: pointer is unchanged
 A direct field or element move does not refill the source. Use
 `construct_at` to restore it, or adjust the container's live range before
 cleanup. Ordinary assignment would destroy the inactive slot first.
-See [the standalone extraction and take example](../examples/take-and-extraction.huc0).
+See [the standalone extraction and take example](../huc0/examples/take-and-extraction.huc0).
 
 A future custom relocation hook should be considered only if real
 address-repair cases justify changing the fixed-transfer model.
@@ -834,8 +841,9 @@ For compiler evaluation, `compiler::deallocate` requires every slot to be
 inactive. Containers using that API must explicitly end copied Basic source
 lifetimes too; the runtime reuse example above does not do that bookkeeping.
 
-See [the complete raw-storage contract](language-specification.md#675-byte-arrays-as-object-storage)
-and the [standalone inline-buffer example](../examples/arrays.huc0).
+See
+[the complete raw-storage contract](../huc0/huc0-specification.md#675-byte-arrays-as-object-storage)
+and the [standalone inline-buffer example](../huc0/examples/arrays.huc0).
 
 ### 3.9b Conditional observation
 
@@ -1009,7 +1017,7 @@ boundary for its unconsumed temporaries. A condition's temporaries are instead
 destroyed before its branch or loop body starts. Transferred values follow
 their destination lifetimes; the caller does not destroy a transferred
 temporary again at the semicolon. See
-[temporary lifetime rules](value-semantics.md#91-when-temporary-values-are-destroyed).
+[temporary lifetime rules](../huc0/value-semantics.md#91-when-temporary-values-are-destroyed).
 
 ### 3.13 Probable file-processing application
 
@@ -1768,13 +1776,12 @@ that reaches it is rejected. Both branches still undergo normal parsing and
 type checking. Every undefined operation, including signed overflow, division
 by zero, invalid shifts, and null, dangling, or out-of-bounds access, is a
 compile-time diagnostic, as are exceeded evaluation limits, with no runtime
-fallback. The full rules are in specification section 12.1.
+fallback. The full rules are in HUC1 specification section 4.1.
 
 ### 6.4 Compile-time data that persists across calls
 
 This example assumes a probable library `Vector<T>` whose allocator selects
-`compiler::allocate` while code runs in the compiler (specification section
-12.3).
+`compiler::allocate` while code runs in the compiler (HUC1 specification section 4.3).
 
 ```huc
 module examples.compile_time_data;
@@ -1851,7 +1858,7 @@ fn diagonal(side: f64) -> f64 {
 
 `newton_sqrt` is ordinary code. In the compiler it uses IEEE binary64
 arithmetic, rounding each operation to nearest and fusing nothing. The
-LLVM lowering preserves the same strict operations (specification section 5.2), so calling
+LLVM lowering preserves the same strict operations (HUC0 specification section 5.2), so calling
 `newton_sqrt(2.0)` at run time returns the same bits. The literal is what this
 function computes, one unit in the last place below the correctly rounded
 square root of 2; the compiler never substitutes a host `sqrt`.
@@ -1931,11 +1938,13 @@ module examples.compile_time_checks;
 
 import1 compiler;
 
-extern "C" fn report_error(code: i32) -> void;
+extern "C" {
+    void report_error(int code);
+}
 
 fn checked_div(a: i32, b: i32) -> i32 {
     if (b == 0) {
-        report_error(1);
+        c::report_error(1);
         return 0;
     }
     return a / b;
@@ -2326,7 +2335,7 @@ can share a text-building helper using `compiler::expr(items)`; the loop body
 need not be duplicated. An expression-bound pointer cannot be cast in executing
 compiler code. Permission-dropping conversion during forwarding would be a
 different rule from the current exact-type match, not an automatic consequence
-of the ordinary value conversion in specification section 7.5.
+of the ordinary value conversion in HUC1 specification section 5.7.
 
 A wrapper can forward the expression without replacing it with the wrapper's
 parameter name:
@@ -2387,7 +2396,7 @@ expression-bound object may not. A plain `let` local inside an executing
 compiler function is an actual object too, and forwarding it keeps a value
 binding. In a retained runtime definition, the query is false for all ordinary
 parameters; it does not change runtime calls or make their values readable by
-the compiler. The [standalone example](../examples/expression-arguments.huc1)
+the compiler. The [standalone example](examples/expression-arguments.huc1)
 tests both binding kinds with the same parameter type as well.
 
 That example deliberately uses an ordinary `increase(value: i32)` to test both
@@ -2857,6 +2866,8 @@ This illustrates the design; it is not a finished, safety-checked container:
 ## 9. Large case study: embedded register map
 
 A hardware description often needs many nearly identical volatile accessors.
+They use `volatile_load` and `volatile_store`, so the optimizer keeps every
+access ([C integration](../huc0/c-integration.md), section 4.2).
 The bootstrap reflection library is not available yet, so HUC1 text generation
 can serve as the initial mechanism.
 
@@ -2886,13 +2897,13 @@ struct RegisterSpec<> {
 
 fn register_text<>(spec: RegisterSpec<>) -> compiler::Text {
     let read: compiler::Text = compiler::format(
-        "fn read_{0}(base: u32*) -> u32 { return base[{1}]; }",
+        "fn read_{0}(base: u32*) -> u32 { return volatile_load(&base[{1}]); }",
         spec.name,
         spec.offset / 4,
     );
     if (spec.writable) {
         return compiler::format(
-            "fn write_{0}(base: mut u32*, value: u32) -> void { base[{1}] = value; }",
+            "fn write_{0}(base: mut u32*, value: u32) -> void { volatile_store(&base[{1}], value); }",
             spec.name,
             spec.offset / 4,
         ) + read;
@@ -2915,23 +2926,23 @@ Expected generated declarations conceptually include:
 
 ```huc
 fn read_status(base: u32*) -> u32 {
-    return base[0];
+    return volatile_load(&base[0]);
 }
 
 fn write_control(base: mut u32*, value: u32) -> void {
-    base[1] = value;
+    volatile_store(&base[1], value);
 }
 
 fn read_control(base: u32*) -> u32 {
-    return base[1];
+    return volatile_load(&base[1]);
 }
 
 fn write_baud(base: mut u32*, value: u32) -> void {
-    base[2] = value;
+    volatile_store(&base[2], value);
 }
 
 fn read_baud(base: u32*) -> u32 {
-    return base[2];
+    return volatile_load(&base[2]);
 }
 ```
 
@@ -2940,7 +2951,8 @@ Usefulness:
 - offsets are computed once;
 - read-only registers receive no writer;
 - the HUC0 output is inspectable;
-- the runtime operations remain unchecked and compile to raw loads/stores;
+- the runtime operations remain unchecked and compile to volatile loads and
+  stores;
 - future structured generation can replace raw formatting without changing the
   two-stage architecture.
 
@@ -3103,8 +3115,8 @@ fn dispatcher_text<>() -> compiler::Text {
 
 The generated text spells `std::text::Text` and `std::io::error_line` in
 full. Module paths in generated text are canonical names; the file's import
-aliases `text` and `io` are not consulted for them (specification
-section 11.2). The handwritten functions above still use the aliases.
+aliases `text` and `io` are not consulted for them (HUC1 specification section 3.2). The
+handwritten functions above still use the aliases.
 
 Usefulness:
 

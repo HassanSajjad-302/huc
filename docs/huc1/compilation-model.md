@@ -4,10 +4,11 @@ Status: adopted; not implemented
 
 This document describes how HUC builds a program: how its files are loaded,
 what each file can name, where specializations may live, and who may change
-compile-time values. The [language specification](language-specification.md),
-the [grammar](huc.ebnf), the
-[compiler architecture](compiler-architecture.md), and the
-[implementation plan](implementation-plan.md) follow it. The specification
+compile-time values. The language specification
+([HUC0](../huc0/huc0-specification.md) and [HUC1](huc1-specification.md)),
+the grammars ([HUC0](../huc0/huc0.ebnf) and [HUC1](huc1.ebnf)), the
+[compiler architecture](../compiler-architecture.md), and the
+[implementation plan](../implementation-plan.md) follow it. The specification
 states the rules; this document explains them with examples and reasons.
 
 The aim is to keep the first implementation simple without closing the door
@@ -118,7 +119,7 @@ diagnostics. These are design examples, not compiler-verified programs.
 | Runtime definitions | Shared identities and once-only program preparation | Keep and make duplicate checks explicit |
 | Build reuse | The architecture and plan prohibit build-artifact caches | Keep that policy for 0.1; section 12 is a later option |
 | HUC0 boundary | Printable, independently compilable text | Keep |
-| HUC0 input kind | Source imports and flattened sections are supported without an explicit selector | Default to source input; add `lower --flattened` for a complete program |
+| HUC0 input | Handwritten and generated source | One `lower` model; root namespaces are unrestricted, privacy remains per file; `--full` enables preprocessing |
 | Separate HUC libraries | Not specified | Packages after 0.1, under the rules in section 13 |
 | Build tool | Separate commands only | After 0.1, a package manifest and a package tool built into `huc` |
 | Text generation | Plain text, checked where inserted | Keep plain text; check generated module paths without import aliases |
@@ -141,7 +142,7 @@ This model adds or changes these spellings:
 - `pub` marks a declaration that other files may use (section 6.6).
 - `pub import` re-exports a module (section 6.2). Earlier drafts wrote
   `export import`. The word `export` stays free for exporting HUC functions to
-  C ([C interoperability](c-interop.md), section 6.2).
+  C ([C integration](../huc0/c-integration.md), section 6.2).
 - `mut` replaced `mod` as the mutability keyword.
 
 | Meaning | Earlier HUC | HUC now | Rust |
@@ -182,17 +183,16 @@ object output and linking
 
 The user can also invoke the staging and lowering commands separately. The
 HUC0 text is still written when the driver performs both stages. `build`
-passes that file to `lower --flattened` (section 11). An in-memory shortcut
+passes that file to core `lower` (section 11). An in-memory shortcut
 must not replace that public boundary.
 
 Initially, one HUC program can produce one LLVM module and one object file.
 That is an implementation starting point, not a promise that backend work
 must always use one thread or one output object.
 
-If the separate C-interoperability proposal is adopted, its C units may
-remain separate input files while their relevant IR is combined with this
-program's HUC IR. Its per-module LLVM wording would need reconciliation;
-this model does not silently change the C design.
+Each module's C blocks form one C unit
+([C integration](../huc0/c-integration.md)). Clang compiles each C unit
+separately, and its IR joins this program's LLVM module.
 
 No hand-maintained declaration header is required. No external build system
 is required for a plain HUC program. The compiler driver still performs build
@@ -475,7 +475,8 @@ reopen that same namespace but do not reload it. A foreign specialization uses
 `specialize canonical.module` before one fn, struct, or let specialization,
 or its same-file impl. The module must be visible and the family public; the
 owning-file rules still apply. No ordinary declaration can use this prefix.
-See [Declarations and Preparation §7](declarations-and-preparation.md#7-specializing-another-modules-family).
+See
+[Declarations and Preparation §7](declarations-and-preparation.md#7-specializing-another-modules-family).
 
 An arbitrary namespace with no visible module owner is not allowed. Owning
 `app.common` does not also mean owning `app.common.detail`:
@@ -632,7 +633,12 @@ reverse of C++: you opt in to sharing, not to hiding.
 The rule covers every top-level declaration: functions, generic families,
 structures, type aliases, `let`, and `let1`. It has these consequences:
 
-- **Structure members stay public.** Specification section 4.6 makes all
+- **C blocks take no `pub`.** C names live in one program-wide namespace,
+  `c::`, and a `static` C function or global belongs to its module
+  ([C integration](../huc0/c-integration.md), sections 3.1 and 3.3).
+  `pub import` passes on a module's C declarations and macros, and a private
+  import passes on neither (C integration section 2.2).
+- **Structure members stay public.** HUC0 specification section 4.6 makes all
   members public. Member privacy is a separate decision.
 - **Specializations have no `pub` of their own.** They apply wherever their
   family is used. To specialize a family from another file (section 9.5),
@@ -649,8 +655,8 @@ structures, type aliases, `let`, and `let1`. It has these consequences:
 - **Generated declarations are private by default.** A declaration inserted by
   `#` belongs to the file of that `#`. It is private unless the generated text
   includes `pub`.
-- **Flattened HUC0 does not check `pub`**, just as it does not check imports
-  or ownership (section 11).
+- **Flattened HUC0 keeps file privacy.** All its namespace sections share
+  one file, so private declarations remain accessible there (section 11).
 - **`pub` controls HUC names, not link names.** Only `main` and functions
   exported to C need link names that are visible outside the program
   (section 15).
@@ -851,8 +857,10 @@ then `app.point`, changing a shared `let1` in `enable_fast` cannot affect how
 own import order.
 
 A module's result therefore depends on its own source, its ordered dependencies,
-and the build settings. Independent modules can be processed in parallel; merge
-their results in source import order, never worker completion order.
+and the build settings. The program's C blocks count as a build setting, because
+any module can read C names from the whole program (C integration section 2.1).
+Independent modules can be processed in parallel; merge their results in source
+import order, never worker completion order.
 
 The rules apply to pointers, structures, and allocations, not just scalars.
 Ordinary mutation permissions and lifetime checks still apply. Merging does not
@@ -860,7 +868,7 @@ run a `copy` method or `drop`; actual HUC assignment and destruction still
 do. At the end of translation, each module state's live values are cleaned
 up in a private view of that state. Cleanup never changes another module's
 saved result.
-[Specification section 9.8.1](language-specification.md#981-isolated-compiler-state-and-ordered-imports)
+[Specification section 1.8.1](huc1-specification.md#181-isolated-compiler-state-and-ordered-imports)
 defines object identity, lifetime records, and cleanup.
 
 A finished module's names are still fixed. A late-generated declaration has
@@ -1211,8 +1219,8 @@ fn identity<><i32>(value: i32) -> i32 { // Error: would change the earlier reque
 }
 ```
 
-The specification's ordering and ambiguity rules apply (specification
-section 9.3). One shared registry lets the compiler diagnose conflicts within
+The specification's ordering and ambiguity rules apply (HUC1 specification section 1.3). One
+shared registry lets the compiler diagnose conflicts within
 this program. That handles duplicate definitions, but not all dependency
 surprises; the placement rules in section 9.5 remove the rest.
 
@@ -1258,7 +1266,7 @@ Types nested inside the pattern count too, such as `Point` in
 `hash<><Vector<Point>>`. Built-in types such as `i32` belong to no file, so
 only the family's file can specialize for them. Binders and values in a
 pattern give no ownership. Type aliases give no ownership either: an alias is
-another name for the same type (specification section 4.8). So
+another name for the same type (HUC0 specification section 4.8). So
 `type MyInt = i32;` does not let a file specialize `hash<MyInt>`, which is
 just `hash<i32>`.
 
@@ -1357,7 +1365,7 @@ Every package that uses `hash<Point>` depends on the package that declares
 #### Two files cannot clash unseen
 
 Two specializations clash when both match one request and neither is more
-specific. Specification section 9.3 makes such a request an error. Without
+specific. HUC1 specification section 1.3 makes such a request an error. Without
 the left-to-right condition, two files that do not know about each other
 could clash. Suppose `library.pick` declares
 `pub fn pick<T: auto, U: auto>() -> i32`, and two other files reopen its
@@ -1709,8 +1717,8 @@ An evaluation rejects module actions, so it cannot use a late-generated
 helper either. Otherwise `@read::read_value<T>(&item)` would work or fail
 depending on whether another module had requested `read_value<T>` at run
 time first. A body that needs such a helper at compile time takes its own
-path with `compiler::emitting()`, as the `area` example in specification
-section 11.1 does. Helpers generated while their module was being processed
+path with `compiler::emitting()`, as the `area` example in HUC1 specification section 3.1 does.
+Helpers generated while their module was being processed
 are part of its names, so later evaluations may use them.
 
 The [use cases](use-cases-and-examples.md), section 7.7, follow this rule:
@@ -1728,66 +1736,41 @@ not promise order independence for such generated declarations.
 
 ## 11. Flattened HUC0 remains a real source boundary
 
-The driver selects the input kind explicitly; a `.huc0` extension, absence
-of imports, or source map does not identify a flattened program.
+HUC1 checks source import, privacy, and owning-file rules before printing.
+It writes canonical names, concrete declarations, and namespace sections.
+Original imports disappear; C-unit imports remain in the explicit C dependency
+record. The first section names the configured root.
 
-| Command | Input rules |
-|---|---|
-| `huc stage app/main.huc1` or `huc build app/main.huc1` | Source files use the import and ownership rules above |
-| `huc lower app/main.huc0` | Handwritten HUC0 source uses those same source rules and may import other HUC0 sources |
-| `huc lower --flattened build/program.huc0` | One complete HUC0 program; imports are rejected, and source-file ownership and `pub` rules do not apply |
-
-`--flattened` selects the second input kind. Keeping source input as the
-default preserves the path for handwritten HUC0 with imports. The two kinds
-use the same runtime language; the difference is source loading and
-namespace access.
-`build` uses the explicit flattened input kind for the HUC0 file it writes.
-
-For example, this handwritten file is rejected by default `lower`, because
-it adds an ordinary function to a namespace it does not own. With
-`--flattened`, it is a complete program returning `42`:
+`huc lower program.huc0` reads both handwritten and generated roots. There is
+no flattened flag or exemption from privacy. The root may open any namespace;
+imported files may reopen only their own. Privacy is per file, so private
+declarations in different sections of one root are accessible within it.
+Imports, when present, are followed normally.
 
 ```huc
 module app.main;
 
-fn main() -> i32 { return library::math::answer(); }
-
 module library.math;
-
 fn answer() -> i32 { return 42; }
+
+module app.main;
+fn main() -> i32 { return library::math::answer(); }
 ```
 
-Source-module dependency permissions are checked before flattening. The
-printer then writes canonical names and ordinary concrete declarations.
-Source imports and re-exports disappear. Checks on aliases in generated
-pieces have already happened; the resulting HUC0 uses canonical module names.
+This handwritten root is valid: `answer` is declared before use and belongs to
+the same file. The equivalent foreign namespace reopening in an imported
+file is an error. HUC1 keeps its stricter source ownership, including for its
+root; generated fragments cannot bypass it by emitting module lines.
 
-For the generic example, the printed concrete function may have a parameter
-whose type is spelled `app::main::Point*`. That is the printed form of an
-already supplied type identity, not a new lookup by the original library
-source.
+HUC0 independently checks syntax, concrete types, lifetimes, and duplicate
+definitions. It needs no hidden HUC1 state. Source maps improve diagnostics,
+not meaning. C blocks additionally require recorded headers, settings, source
+directories, and C imports ([C integration](../huc0/c-integration.md), section 8).
 
-Already-flattened HUC0 is one explicit runtime compilation unit. Its
-namespace sections do not reconstruct the original file import boundaries.
-The first section names the root, but does not claim ownership of every
-namespace in that file. The printer may open and reopen all namespaces needed
-by the program. The source-file ownership rules in section 6.4, the `pub`
-rule in section 6.6, and the specialization placement rule in section 9.5 do
-not apply to this import-free output; they have already been checked before
-flattening.
-
-The standalone HUC0 reader checks runtime syntax, types, lifetimes, duplicate
-definitions, and references within that unit. It does not need hidden HUC1
-state or an origin sidecar to recover erased source-import permissions.
-
-Anyone may write a flattened program and select `--flattened`; no compiler
-stamp or hidden sidecar is required. This is a source-organization boundary,
-not a security boundary. Generated fragments inside a source build still
-follow their insertion site's source rules; they cannot select a different
-input kind by containing a `module` line.
-
-Source maps remain useful for diagnostics and debugging, but they are not
-required to give the flattened program its runtime meaning.
+HUC1 may import core HUC0, never full HUC0; HUC0 cannot import HUC1. `stage`
+and `build` produce core output. `build` never passes `--full`. That option
+belongs to handwritten full HUC0 and applies to its entire import graph
+([Preprocessing](../huc0/preprocessing.md)).
 
 ## 12. After 0.1: reuse finished builds, not compiler-call results
 
@@ -1854,9 +1837,9 @@ Reuse must account for at least:
 - Required generated inputs and any future tracked external-input API.
 - The presence and integrity of the expected outputs.
 
-If the C-interoperability proposal is adopted, this also includes each C
-unit's contents, included headers, macro definitions, include paths, sysroot,
-C options, target, and Clang/LLVM version. Link-stage reuse must account for
+This also includes each C unit's contents, included headers, macro
+definitions, include paths, sysroot, C options, target, and Clang/LLVM version,
+as listed in the dependency record of C integration section 8. Link-stage reuse must account for
 the selected object files, libraries, linker, and linker options too.
 
 A root source timestamp alone is insufficient. Changes in the module search
@@ -1888,7 +1871,7 @@ its timestamp.
 
 Enabling any of this later would require changing the architecture's and
 implementation plan's no-artifact-caching policy, and the equivalent rule in
-the C-interoperability proposal if adopted. Those rules stay in force for
+C integration section 8. Those rules stay in force for
 0.1. This model does not add compiler-call caching or a cacheability
 analysis.
 
@@ -1930,7 +1913,7 @@ hand-set module search paths for dependencies. The tool should not be called
 Later, a package may also describe its build in HUC itself, as Zig does with
 `build.zig`. HUC's compile-time code already runs inside the compiler, so this
 needs no second language. Unlike Zig's build code, it cannot read files or run
-programs (specification section 9.11). That keeps builds repeatable, but it
+programs (HUC1 specification section 1.11). That keeps builds repeatable, but it
 limits what a build description can do. The dependency list should stay plain
 data, as in Zig's `build.zig.zon`, so that other tools can read it without
 running code.
@@ -2086,7 +2069,8 @@ A PCM-like artifact saves a compiler representation for later imports. It
 does not, by itself, decide variable ownership or prevent conflicting
 definitions. Clang also distinguishes header-unit PCMs from named-module
 artifacts: a header-unit PCM cannot simply be compiled into its own object
-file. See [Clang's header-unit documentation](https://clang.llvm.org/docs/StandardCPlusPlusModules.html#header-units).
+file. See
+[Clang's header-unit documentation](https://clang.llvm.org/docs/StandardCPlusPlusModules.html#header-units).
 
 For HUC, a fully prepared module artifact would need rules for:
 
@@ -2144,9 +2128,10 @@ forever on an input whose producer waits on the requesting compilation.
 One checked runtime entity must have one definition owner. Initially that
 owner is the program's one HUC output object.
 
-Only `main` and functions exported to C ([C interoperability](c-interop.md),
-section 6.2) need link names that are visible outside the program. Every other
-HUC symbol can stay internal to it, which is what C++ `static` gives one file.
+Only `main` and functions exported to C
+([C integration](../huc0/c-integration.md), section 6.2) need link
+names that are visible outside the program. Every other HUC symbol can stay
+internal to it, which is what C++ `static` gives one file.
 
 If the backend later splits output across several objects, choose one owner
 for every function and global and emit references from other objects. Do not
@@ -2161,12 +2146,10 @@ proposal. This model does not promise that two separately compiled copies
 of a HUC source library can be linked together as if they were one shared
 instance.
 
-The existing supported C boundary remains available. The separate
-[C interoperability proposal](c-interop.md) is not adopted by this document;
-neither its header-import pipeline nor its choice of C compilation units is
-changed here. If that proposal is adopted, reconcile the LLVM output unit
-as noted in section 4. One program-level LLVM module does not require one
-combined C source unit or a shared C preprocessor environment.
+[C integration](../huc0/c-integration.md) joins each module's C unit to this
+program's LLVM module (its section 7.2). One program-level LLVM module does not
+require one combined C source unit or a shared C preprocessor environment: each
+module keeps its own C unit.
 
 ## 16. Implementation sequence and limits
 
@@ -2299,8 +2282,8 @@ The implementation must pass these tests. None has run yet.
 | After 0.1: a package used a dependency's compile-time result, and the dependency changed with no signature or layout change | Fingerprint diagnostic; the package must be rebuilt |
 | Two roots are compiled by one long-running process | Separate compilation state and globals |
 | Default lower receives the two-namespace source example from section 11 | Source ownership diagnostic, even with no imports |
-| lower --flattened receives the same example | Accepted without source ownership checks or hidden HUC1 state |
-| lower --flattened receives an import | Diagnostic; the input must already be one complete program |
+| lower receives a multi-namespace root | Accepted; file privacy and normal declaration checking remain active |
+| lower receives an import | Follow it; an imported file cannot reopen a foreign namespace |
 
 ## 18. Open questions
 
@@ -2317,9 +2300,7 @@ implementation or later design work:
    Keep it separate from ordinary variable redefinition.
 4. **Root-file specializations.** Decide later whether the program's root file
    may specialize any family for any type (section 9.5).
-5. **C output units.** Reconcile the per-module LLVM wording if the separate
-   C-interoperability proposal is adopted.
-6. **Package design.** Choose the manifest format, versioning, a
+5. **Package design.** Choose the manifest format, versioning, a
    package-only visibility level, and how completed compiler states are
    saved (section 13). Also consider a small prelude: a few standard names
    that every file can use without an import, like Rust's `Vec` and `Option`
@@ -2375,8 +2356,8 @@ A few names really are global:
 
 Module-level variables are global variables with namespaced names, like
 `namespace app::log { int count; }` in C++. Today they are limited to plain
-scalars and pointers with constant starting values (specification
-section 2.2), so C++'s static-initialization-order problem cannot happen.
+scalars and pointers with constant starting values (HUC0 specification section 2.2), so C++'s
+static-initialization-order problem cannot happen.
 
 Rust works the same way: each crate's items live under the crate's name. Rust
 adds a prelude, a few standard names such as `Vec` and `Option` that every
@@ -2430,11 +2411,11 @@ headers again.
 
 Within one build, HUC already avoids this. Each module is parsed once per
 program, however many files import it, much like a C++ unity build. C headers
-follow the same rule if each C library is wrapped in one HUC module. Under the
-C interoperability proposal, all C blocks of one module form one C file. So a
-header that twenty modules include is parsed twenty times, like twenty `.cpp`
-files, but a header in one wrapper module that the others import is parsed
-once.
+follow the same rule if each C library is wrapped in one HUC module. Under
+[C integration](../huc0/c-integration.md), all C blocks of one module form one C
+unit. So a header that twenty modules include is parsed twenty times, like
+twenty `.cpp` files, but a header in one wrapper module that the others import
+is parsed once.
 
 Across builds, release 0.1 starts fresh every time. Later steps, from easiest
 to hardest, are whole-build reuse (section 12), package reuse (section 13),
