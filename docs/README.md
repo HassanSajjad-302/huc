@@ -21,7 +21,7 @@ Start with the [HUC0 README](huc0/README.md).
 |---|---|
 | [Specification](huc0/huc0-specification.md) | Runtime language, including modules, incomplete types, forwards, `impl`, and receivers |
 | [Value semantics](huc0/value-semantics.md) | Construction, copying, relocation, assignment, and cleanup |
-| [C integration](huc0/c-integration.md) | C blocks, foreign names, types, calls, and ABI |
+| [C integration](huc0/c-integration.md) | C blocks, foreign names, types, calls, C-ABI functions, and exports |
 | [Preprocessing](huc0/preprocessing.md) | Core/full modes, macros, includes, and import order |
 | [Grammar](huc0/huc0.ebnf) | Core syntax and the post-preprocessing grammar |
 

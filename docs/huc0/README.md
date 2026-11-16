@@ -57,8 +57,8 @@ and linking require a configured target toolchain and the relevant C libraries.
 
 - Basic values copy on ordinary binding.
 - Advanced values relocate: ownership transfers and the source becomes inactive.
-- `copy value` requests a logical copy; `take place` leaves a default replacement
-  for an Advanced source.
+- `copy value` requests a logical copy; `take place` leaves a default
+  replacement for an Advanced source.
 - `T*` observes; `mut T*` permits writes. Neither tracks the pointee's lifetime.
 - `init`, `copy`, and `drop` customize construction, copying, and cleanup.
   Relocation itself is fixed and cannot be overloaded.
@@ -85,6 +85,7 @@ Source examples live in [examples/](examples/):
 - [Arrays and raw storage](examples/arrays.huc0)
 - [Extraction and `take`](examples/take-and-extraction.huc0)
 - [Declarations, `impl`, and receivers](examples/declarations-and-impl.huc0)
+- [C declaration order and forward declarations](examples/c-declaration-order.huc0)
 
 These are design examples, not compiled test results. Some use illustrative
 standard-library APIs whose implementation is still pending.

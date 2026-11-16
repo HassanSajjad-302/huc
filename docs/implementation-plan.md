@@ -80,6 +80,14 @@ available; neither requires implementing the entire specification at once:
   semantic work. A pass-through-only demonstration can start with less, but
   does not demonstrate ordinary-function evaluation.
 
+Before either route, build the small Clang-library prototype described in
+[architecture section 19](compiler-architecture.md#19-first-implementation-subset).
+It must exercise one parse of a C unit with facts filed by block, the end of
+the unit, module imports that emit no second definition, emission of
+HUC-referenced static helpers, explicit ABI lowering, and a backend error
+traced to its C line. Keep it as a regression test when the pinned toolchain
+changes.
+
 Sections 10 and 11 describe workstreams with shared dependencies, not independent
 implementations or an enforced order. The interpreter in section 11.3 depends
 on the frontend and HIR/MIR in sections 10.2 through 10.5 for its supported
@@ -1394,94 +1402,45 @@ HUC's ABI or semantic responsibilities. The planned path remains in-process
 LLVM through its C++ APIs, which can also print `.ll` for inspection and golden
 tests. Keep either transport behind the same backend boundary.
 
-The repository will contain:
+The [architecture's repository and library layout](compiler-architecture.md#4-proposed-repository-layout)
+is the single maintained description of the directories, libraries, and their
+dependency direction. Establish those boundaries in the initial project
+infrastructure, before implementing translator-specific work.
 
-```text
-CMakeLists.txt
-include/
-  huc/common/
-  huc/huc0/
-  huc/huc1/
-src/
-  common/
-  huc0/
-  huc1/
-  driver/
-runtime/
-  support/
-tests/
-  unit/
-  golden/
-  negative/
-  execute/
-```
+Both translators use the same parser, forward-reading checker, HIR, MIR,
+lifetime passes, and MIR checker in `huc_front`. `huc_interp` interprets final
+MIR, independently of LLVM emission. `huc_clang` owns the Clang-facing
+implementation and exposes HUC IDs and records. Keep LLVM/Clang headers out
+of the shared frontend and interpreter.
 
-Logical libraries:
-
-- `huc_common`: sources, diagnostics, tokens, module graph, canonical IDs,
-  target information, arenas, and common parser facilities;
-- `huc0`: standalone HUC0 frontend, semantic analysis, HIR, MIR, ownership
-  lowering, and LLVM IR generation, verification, and object emission;
-- `huc1`: HUC1 indexing, deferred-body spans, phase checking, interpreter,
-  specialization, and HUC0 residualization;
-- `huc`: thin command-line driver.
-
-`huc1` may reuse HUC0 parsing and type-resolution facilities for selected
-runtime code and generic `fn` deduction. It must not bypass the textual HUC0 boundary
-when chaining the translators.
+HUC1 uses these shared libraries, not the HUC0 backend. Both public
+translators remain independently usable, and chaining them still goes through
+written HUC0 source rather than a private AST handoff.
 
 ## 9. Public compiler interfaces
 
-The architecture document will define value-oriented C++20 APIs equivalent to:
+Implement the value-oriented C++20 request/result interfaces in
+[architecture section 4.2](compiler-architecture.md#42-public-translator-interfaces).
+That section owns the struct definitions; do not maintain a second copy here.
+The implementation must preserve explicit inputs, RAII-managed results,
+structured diagnostics, and the written artifact boundary.
 
-```cpp
-namespace huc {
+Acceptance:
 
-struct Huc0CompileRequest {
-    std::string root_module;
-    bool full_preprocessing = false; // --full; never used for staged output
-    std::vector<std::filesystem::path> import_roots;
-    std::filesystem::path output_directory;
-    TargetConfig target;
-    bool write_source_maps = true;
-};
-
-struct Huc0CompileResult {
-    std::vector<Artifact> artifacts;
-    std::vector<Diagnostic> diagnostics;
-    DependencyGraph dependencies;
-    bool succeeded = false;
-};
-
-[[nodiscard]] Huc0CompileResult
-huc0_compile(const Huc0CompileRequest& request);
-
-struct Huc1ExpandRequest {
-    std::string root_module;
-    std::vector<std::filesystem::path> import_roots;
-    std::filesystem::path output_directory;
-    TargetConfig target;
-    PhaseLimits limits;
-    bool write_source_maps = true;
-};
-
-struct Huc1ExpandResult {
-    std::optional<Artifact> source;
-    std::vector<Artifact> sidecars;
-    std::vector<Diagnostic> diagnostics;
-    DependencyGraph dependencies;
-    bool succeeded = false;
-};
-
-[[nodiscard]] Huc1ExpandResult
-huc1_expand(const Huc1ExpandRequest& request);
-
-} // namespace huc
-```
-
-Exact container choices may change, but ownership, inputs, outputs, and
-RAII-managed results are fixed. Ordinary user-program errors are returned as
-diagnostics rather than thrown as exceptions.
+- Staging receives target settings, C settings, and phase limits, and returns
+  source plus origin/dependency sidecars.
+- Lowering receives handwritten inputs or staged source with its dependency
+  record, plus backend optimization and emission options.
+- One optimization level serves C and HUC code. Staging records it with the
+  complete C configuration. Lowering accepts another level only when C code
+  sees no difference: levels 1 to 3 replace each other, and a change between
+  level 0 and a higher level is a diagnostic.
+- Conflicting explicit C settings, a changed C configuration, or changed
+  dependencies are diagnostics.
+- Linking stays in the driver, with explicit libraries, extra objects, and
+  target startup files; it is not part of `huc0_compile`.
+- Ordinary source and toolchain failures are diagnostics. Compiler bugs use
+  the separate internal-error path described in section 12.
 
 The driver commands are:
 
@@ -1526,7 +1485,11 @@ Implement:
 - source buffers and stable source IDs;
 - UTF-8 byte-position tracking with ASCII identifiers initially;
 - line/column lookup;
-- structured diagnostics with primary and secondary spans;
+- structured diagnostics with stable codes, named arguments, and primary and
+  secondary spans;
+- strong typed IDs across pass boundaries;
+- a separate internal-error reporter with pass/item/origin context;
+- host nesting guards for recursive compiler operations;
 - module-name to path resolution;
 - import search paths;
 - acyclic import graph validation;
@@ -1556,7 +1519,9 @@ See [the normative preprocessing rules](huc0/preprocessing.md).
 
 ### 10.3 Increment B: lexer and parser
 
-Implement a hand-written lexer and recursive-descent/Pratt parser.
+Implement one hand-written lexer and recursive-descent/Pratt parser, shared
+by both translators. An explicit language switch admits staged syntax only
+in HUC1 mode. Reuse literal/comment scanning in the deferred-body scanner.
 
 Cover:
 
@@ -1607,13 +1572,21 @@ Acceptance:
 
 ### 10.4 Increment C: names and types
 
+Implement the shared forward-reading checker of
+[architecture section 6](compiler-architecture.md#6-semantic-analysis).
+HUC0 feeds source items; HUC1 feeds selected or inserted items in their
+source environments. Name lookup never waits for later declarations. Runtime
+checks that need a complete HUC type may wait, under the specification. A
+question about a C type never waits: it is answered for the position of the
+operation that asks, never from a later state.
+
 Implement:
 
 - module, type, function, field, parameter, and local scopes;
 - one global declaration registry with a separate lookup environment per
   file: visible modules, `pub` checks, and namespace-section ownership;
-- declaration-before-use for HUC names, with forward declarations; C names
-  use the completed C-unit context;
+- declaration-before-use for HUC and C names, with forward declarations;
+  each C entity as C knows it at the point of use;
 - canonical built-in, structure, and raw-pointer types;
 - canonical array types keyed by element type and count, target layout
   validation, category inference, and automatic element cleanup;
@@ -1679,6 +1652,24 @@ MIR records:
 - whole-source deactivation without clearing source bytes;
 - tracked-root versus programmer-managed indirect source cleanup.
 
+Use the three MIR stages and two profiles defined in
+[architecture section 11](compiler-architecture.md#11-concrete-hir-and-mir):
+
+- Built MIR makes ordering and places explicit, with `DropIfActive` at every
+  required cleanup point.
+- Place-state analysis produces checked MIR and reports invalid tracked-root
+  uses before runtime constant folding.
+- Drop elaboration produces final MIR by removing, making unconditional, or
+  guarding each cleanup. Only final MIR reaches the interpreter or backend.
+- Runtime-profile MIR contains no compiler-only operations or values.
+  Evaluation-profile MIR permits concrete compiler values and registered
+  intrinsics, without adding a second lifetime model.
+
+Implement the stage-aware MIR checker alongside these passes. Run it after
+every stage in tests and debug builds; expose it as a release-build option.
+Its final cleanup check independently reconstructs tracked-root states and
+checks guards and normal exits, without reusing drop elaboration's answers.
+
 No HUC semantic decision is deferred to LLVM. Foreign ABI lowering is an
 explicit part of the backend, separate from HUC lifetime decisions.
 
@@ -1686,6 +1677,8 @@ Acceptance:
 
 - HIR/MIR dumps expose every relocation and observation;
 - argument and operand sequencing is explicit;
+- stage and profile violations are detected as internal errors;
+- malformed-MIR fixtures exercise the checker independently of the builder;
 - tracked-root cleanup is exactly once on every normal exit when user code
   respects indirect extraction and other unchecked lifetime contracts.
 
@@ -1711,6 +1704,13 @@ Emit:
 - source-origin sidecars and LLVM debug information as support is added.
 
 HUC permissions, ownership, and lifetime checks happen before LLVM emission.
+The type model's layout record is authoritative. Start with aligned byte
+storage and byte-offset access for aggregates, and route memory operations
+through the alignment/volatile-aware helper of
+[architecture section 13.1](compiler-architecture.md#131-runtime-representation).
+Later LLVM aggregate representations must preserve and be checked against
+the same sizes, alignments, offsets, and strides.
+
 Do not attach LLVM alias, overflow, lifetime, or pointer attributes merely
 because a source binding is fixed or Advanced. Each assertion must follow
 from HUC semantics. Verify generated IR before optimization and verify
@@ -1741,8 +1741,12 @@ do not silently fall back to excess-precision x87 arithmetic or relaxed math.
 
 The C boundary needs target-correct lowering even for scalars: small integers
 and booleans can need sign/zero extension and parameter/result attributes.
-The embedded Clang supplies this lowering ([C integration](huc0/c-integration.md),
-section 5.1); its `CodeGenABITypes` interface is one way to get it. A call to
+Clang classifies each signature through its `CodeGenABITypes` interface; HUC
+applies the classification to calls, incoming parameters, and results
+([architecture section 13.3](compiler-architecture.md#133-sequencing-and-calling-conventions)).
+Implement ignore, direct, extend, and indirect classifications first on the
+validation targets. Diagnose other kinds; do not generate fallback C wrappers
+or depend on inlining to obtain a direct call. A call to
 a non-returning C function has `noreturn`, no normal successor, and ends with
 `unreachable`. Reject `never` parameters. Test calls and returns in both
 directions against independently compiled C fixtures.
@@ -1842,23 +1846,69 @@ Acceptance:
 Implement the integration layer of [C integration](huc0/c-integration.md):
 
 - the embedded Clang, pinned with LLVM, with implicit module loading turned
-  off;
-- C blocks found before any HUC code runs, and one C unit per module, parsed in
-  import order, each starting from the C units it imports;
-- `c::` lookup in two steps, the one-meaning-per-name check at imports, and
-  `static` ownership;
+  off, configured through Clang's own driver logic, and shipped with its
+  matching builtin headers;
+- one C unit per module, starting from the C units it imports, parsed once as
+  one ordinary translation unit with each C block as its own file; Clang's
+  incremental mode is not used;
+- a declaration or preprocessor conditional split over two C blocks rejected;
+- `__FILE__` and `__LINE__` in C blocks as HUC source positions;
+- `c::` lookup only in the module's C context, with an earlier or imported
+  declaration required; each entity as C knows it at that position, so a
+  structure is complete only when its definition is above;
+- immutable fact history captured from Clang callbacks and filed by block,
+  not just saved pointers to mutable Clang declarations; completeness asked
+  by each operation for its own position;
+- separate end-of-unit facts for importers, including tentative definitions,
+  without changing earlier recorded facts;
+- the one-meaning-per-name check at imports, and `static` ownership; a used
+  `static` function with no definition in its unit rejected;
 - foreign types, places, and bit-fields with Clang's layouts;
-- direct calls, including variadic calls and callbacks into HUC;
-- one intermediate LLVM module per C unit, linked into the final module;
-- the dependency record, read by `lower` and checked against the inputs that
-  Clang actually read.
+- direct calls, including variadic calls;
+- `callconv(c)` functions lowered with the C ABI, used as callbacks, and
+  exported by name with `export`;
+- one intermediate LLVM module per C unit, linked into the final module, with
+  one target description from Clang and Clang's default attributes on HUC
+  functions;
+- external C definitions emitted only by the unit that wrote them, not again
+  by importers, including externally defining inline functions; use Clang's
+  semantic emission classification, not just the `inline` specifier;
+- code generators kept open until all HUC references have requested their C
+  symbols, including static helpers; then finish C emission and link modules;
+- LLVM diagnostics handled as errors and traced to their C block and line;
+- the dependency record, read by `lower` and checked against what Clang
+  actually read: files, `#embed` files, file tests with their answers, and
+  the complete C configuration with the optimization level.
 
 Acceptance:
 
 - the cases of the validation plan (C integration section 10) pass at `-O0`
   and `-O2` on each supported target;
+- earlier prototypes and forward-declared C records work with later definitions;
+  later-only names and names from unrelated modules fail;
+- historical facts match a C probe compiled at the same boundary; a tentative
+  array remains incomplete there but is complete for an importer after the
+  end of the unit, when C requires it;
+- `int values[];` in one block and `int values[4];` in a later one is
+  accepted, as in one C file;
+- `__OPTIMIZE__`-dependent declarations agree between staging and lowering:
+  levels 1 to 3 replace each other, and a change between level 0 and a
+  higher level is rejected;
+- a function, an initialized global, and a tentative definition from an
+  imported module are each defined once in the final module; include
+  `extern inline` and an inline body with a redeclaration requiring external
+  emission, and compare function addresses across owner and importer;
+- optimization-only inline bodies add no external definition, while
+  `static inline` functions retain their per-unit copies; test at `-O0` and
+  `-O2` so correctness does not rely on inlining;
+- deferred bodies retain their declaration environment; generated text uses
+  its insertion point; printed C blocks precede concrete HUC uses without
+  changing each C unit's block order;
 - a changed header, or one that now resolves to a different path, stops
-  compilation at the HUC0 stage.
+  compilation at the HUC0 stage;
+- a C code-generation error remains a C diagnostic, not a HUC internal error,
+  even if the same block passed staging's syntax and semantic checks; it
+  stops the build and names its C block and line.
 
 ### 10.9 HUC0 subset completion gate
 
@@ -1884,8 +1934,10 @@ The generated HUC0 is checked using the shared HUC0 frontend for the supported
 subset. Ordinary-function evaluation also requires that frontend's HIR and MIR;
 section 11.3 depends on sections 10.2 through 10.5, not on LLVM emission. This
 workstream can precede native code generation. Once the backend is available,
-the same output must compile through the public HUC0-to-LLVM translator without
-a private compatibility mode.
+the same output goes through the public HUC0-to-LLVM translator without a
+private compatibility mode. Staging guarantees the shared HUC frontend checks,
+not successful C code generation or linking; those later failures retain their
+ordinary diagnostics (section 11.7).
 
 ### 11.2 Increment A: staged indexing and pass-through
 
@@ -1898,8 +1950,10 @@ Implement:
 - module-state records separate from shared declaration identities;
 - opaque body spans;
 - pass-through of ordinary selected HUC0 syntax;
-- C units parsed before any HUC code runs, C blocks copied unchanged into
-  HUC0, and the dependency record written beside it;
+- each module's C unit parsed once, C facts filed by block and retained
+  during preparation, C blocks printed unchanged below a `#line` directive
+  and before concrete declarations in HUC0, and the dependency record written
+  beside it;
 - flattened HUC0 output with namespace sections and origin maps.
 
 Acceptance:
@@ -1913,11 +1967,18 @@ Acceptance:
 - skipped bodies, including unrequested zero-binder bodies, are never sent to the lexer/parser;
 - ordinary `fn` bodies are prepared when encountered, even if uncalled.
 
+Before printing, run the shared HUC semantic and flow checks on every retained
+body, using MIR even when that body is never interpreted. The standalone HUC0
+frontend then independently checks the written result; no HIR is handed across
+that boundary.
+
 ### 11.3 Increment B: compile-time interpreter
 
-Interpret typed IR in process. Lower ordinary bodies to the sequenced MIR of
-section 10.5, extended with compiler-only values, so evaluation order,
-relocation, and cleanup match the LLVM backend.
+Interpret final MIR in process. Use the evaluation profile of section 10.5,
+so evaluation order, relocation, and cleanup share the backend's semantics.
+Preparation is a source-order rewrite: it executes phase work, checks and
+retains ordinary code, and lowers the prepared body before execution. It does
+not execute runtime expressions with unknown values.
 
 Values include:
 
@@ -1928,7 +1989,12 @@ Values include:
 - pointers as a block ID plus a path to a slot or subobject, never a host
   address;
 - canonical type and stable semantic IDs as implementation values;
-- symbolic runtime expressions for generic `fn`.
+- expression-argument records describing unevaluated code, not symbolic
+  values on which the interpreter performs arithmetic or method calls.
+
+Runtime parameters in retained generic code are typed HIR names. They are
+not interpreter values. During a compiler call, concrete ordinary arguments
+become available only when its prepared body executes.
 
 Every compile-time object lives in a block: a frame slot, a `let1` object, a
 string literal, or an allocation. Each block records its type, which slots
@@ -1940,6 +2006,13 @@ active module's block map. Save completed states and merge them in source import
 order, replacing conflicting whole-block entries with the later values,
 including unchanged ones. Direct and aliased writes change only the active
 version.
+
+Enforce saved-state immutability through the implementation types. Saved maps
+hold frozen block versions; the active view alone owns mutable working
+versions and copies a frozen block on first write. Freezing or merging cannot
+leave a mutable alias into a saved version. Keep the object-ID and cleanup
+rules unchanged; see architecture section 8.6 for the representation.
+
 Structures, pointers, and allocations use the same rules; no configuration
 keyword or scalar-only subset is introduced. Sharing unchanged representations
 is an implementation choice, not language-level cloning.
@@ -2028,6 +2101,12 @@ Implement:
 - generic `let`;
 - `auto` and typed binders;
 - type/value deduction;
+- separate definition and completeness contexts: outside names and free-call
+  candidates stay lexical, while dependent members and type queries use the
+  supplied type views, preserved through nested forwarding;
+- per-request checks of a prepared body's dependent member and completeness
+  requirements, including nested requests, without changing specialization
+  keys or rerunning compiler effects and overload selection;
 - primary, partial, and full patterns;
 - pattern forms: pointers with `mut`, family applications, array suffixes,
   repeated binders, and family binders;
@@ -2217,6 +2296,10 @@ The chosen staging subset is complete when:
   declared subset, with no private extensions;
 - each included staging feature has golden and negative tests.
 
+This gate guarantees shared frontend validity with unchanged inputs and the
+same supported subset. It does not promise that every C body will pass machine
+code generation or that linking and the target toolchain will succeed.
+
 End-to-end completion additionally requires the full driver to compile and run
 representative HUC1 programs through HUC0 and LLVM. A staging-first milestone
 may finish before that integration gate; it must not claim native execution
@@ -2237,6 +2320,14 @@ LLVM instruction/debug location
 Diagnostics should lead with the user-facing origin and show generated layers
 as notes. Opaque skipped bodies have no diagnostic origin because their
 contents are never parsed.
+
+Use stable diagnostic codes and named arguments. Keep compiler bugs separate
+from source and toolchain failures, following
+[architecture section 4.3](compiler-architecture.md#43-internal-errors-limits-and-diagnostic-codes).
+A repeated shared HUC frontend failure on unchanged staged output is an
+internal error. C code-generation, unsupported-feature, changed-input, and
+toolchain failures retain their ordinary diagnostics; do not classify them
+only by whether they occurred after staging.
 
 Original and generated text use separate immutable buffers. Insertion changes
 logical parse order, not earlier source offsets. A node can have multiple
@@ -2272,8 +2363,11 @@ Check exact:
 - AST, HIR, and MIR dumps;
 - HUC1-to-HUC0 flattened translation units;
 - HUC0-to-LLVM unoptimized textual IR and selected optimized IR;
-- diagnostic text and source spans;
 - stable generated names.
+
+Negative tests match diagnostic codes, named arguments, and source spans,
+not complete messages. Keep a small, separate set of rendering goldens for
+exact diagnostic text.
 
 Include generic variables with attributes on the inner declaration, using
 family binders and earlier compiler locals. Cover zero-binder primaries,
@@ -2503,6 +2597,29 @@ Fuzz:
 Compile the same input repeatedly with different allocator and hash seeds and
 require byte-identical HUC0 and normalized LLVM IR artifacts for the same
 target, options, and pinned LLVM version.
+
+Implement the independent consistency tests of
+[architecture section 17.6](compiler-architecture.md#176-tests-that-check-the-compiler-against-itself):
+
+- scanner/lexer delimiter agreement, and parser/grammar syntax agreement;
+- parse/print/parse round trips;
+- HUC1/HUC0 semantic agreement after the textual boundary;
+- definition versus completeness contexts for HUC and foreign type arguments,
+  including nested forwarding, early aliases, pointer-only use, and reuse of
+  a body prepared with a more complete view; no caller-side free-function
+  candidate may enter lookup;
+- C fact history compared with C probes at each block boundary, plus separate
+  end-of-unit and imported views;
+- identical C preprocessing during staging and lowering, including
+  `__LINE__`, `__FILE__`, and the accepted and rejected optimization levels;
+- MIR verification after each stage;
+- cleanup execution in the interpreter and through LLVM at multiple
+  optimization levels, on defined programs with independent expected results.
+
+Test diagnostic classification separately: invalid generated HUC syntax
+indicates a compiler bug, while invalid C inline assembly discovered only
+during code generation remains a user diagnostic. Run the compiler itself
+under ASan and UBSan; generated-program sanitizer support is a separate feature.
 
 ## 14. Documentation work
 

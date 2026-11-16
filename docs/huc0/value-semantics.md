@@ -15,7 +15,8 @@ A few terms used throughout:
 - **Inline value**: a `T` stored directly, rather than a `T*` holding
   its address.
 - **Pointee**: the object a pointer points to.
-- **Binding**: giving a value to a destination, such as a new local or parameter.
+- **Binding**: giving a value to a destination, such as a new local or
+  parameter.
 - **Active**: the slot contains a live value. An **inactive** slot must be
   reinitialized before it can be used as a value again. It must not be
   destroyed; section 7.3 explains who prevents that cleanup.
@@ -103,8 +104,8 @@ Every complete runtime type is either **Basic** or **Advanced**.
 
 The short rule is: **Basic values are copied; Advanced values are transferred.**
 Ordinary binding leaves a Basic source usable. Transferring an inline Advanced
-value makes its source inactive. Explicit `copy` requests a separate logical value
-when the type supports it.
+value makes its source inactive. Explicit `copy` requests a separate logical
+value when the type supports it.
 
 Basic types are:
 
@@ -375,7 +376,8 @@ Rules:
 - it has no ordinary parameters besides its explicit receiver;
 - its receiver is explicitly read-only (`&self`);
 - it returns the same structure type in which it is declared;
-- it must not modify the source object's own storage or leave the source invalid;
+- it must not modify the source object's own storage or leave the source
+  invalid;
 - it cannot be called directly or have its address taken;
 - ordinary binding, assignment, argument passing, and return never call it;
 - `copy source` calls it when `source` is an Advanced structure;
@@ -397,8 +399,8 @@ the value and writes the necessary `copy` operations inside its `copy`
 method. The compiler cannot prove that the method follows these rules.
 
 Allocation and updates to external bookkeeping are allowed. For example, a
-reference-counted owner could implement `copy rc` by increasing a shared reference
-count through an explicitly writable observer. The source handle's own
+reference-counted owner could implement `copy rc` by increasing a shared
+reference count through an explicitly writable observer. The source handle's own
 storage must remain unchanged, and it must still refer to the same resource.
 
 A type that needs to report a copying failure should provide an ordinary
@@ -845,9 +847,9 @@ struct [norelocate, nocopy] Mutex {
 ```
 
 A container of `SelfIndexed` cannot grow by relocating elements; use
-stable-address storage instead. A byte array hides its payloads from the type system, so relocating
-an enclosing object that carries a live non-relocatable payload is undefined
-behavior (section 9.3).
+stable-address storage instead. A byte array hides its payloads from the type
+system, so relocating an enclosing object that carries a live non-relocatable
+payload is undefined behavior (section 9.3).
 
 Without the attribute, HUC does not find or repair self-pointers. Relocating
 such a value leaves its stored address stale, and relying on it is undefined
@@ -864,11 +866,11 @@ An Advanced value can be transferred from these sources:
 | Writable `value.field`, `p->field`, or `items[i]` | The programmer, exactly as for `*(&place)`; enclosing cleanup is unchanged. |
 
 All these forms transfer the whole value, including its fields. The source
-becomes inactive, the destination takes responsibility for cleanup, and no source
-destructor, nulling, or replacement initialization occurs. The old bytes are
-not a usable second value. The pointer expression is evaluated once; extraction
-does not change the pointer's address value. Its binding can be fixed, but its
-pointee must be writable, live, and correctly aligned.
+becomes inactive, the destination takes responsibility for cleanup, and no
+source destructor, nulling, or replacement initialization occurs. The old bytes
+are not a usable second value. The pointer expression is evaluated once;
+extraction does not change the pointer's address value. Its binding can be
+fixed, but its pointee must be writable, live, and correctly aligned.
 
 ```huc
 // file_pointer has type mut File* and points to a live, manually managed File.
@@ -1132,9 +1134,9 @@ document.absorb(document); // error: relocates the call's own receiver
 attach(&document, document); // error: earlier argument points at document
 ```
 
-For a borrowed absorb receiver, that observer or the pointer argument would refer to storage
-whose value has already moved. The same holds when the transfer happens
-inside a nested argument, as in `document.absorb(wrap(document))`.
+For a borrowed absorb receiver, that observer or the pointer argument would
+refer to storage whose value has already moved. The same holds when the transfer
+happens inside a nested argument, as in `document.absorb(wrap(document))`.
 
 These additional checks recognize a limited set of receiver and pointer
 argument forms; they do not follow pointers through arbitrary functions.
@@ -1265,10 +1267,10 @@ Assignment is also allowed when the destination is MaybeActive. The compiler
 uses a drop flag to destroy the old value only on paths where it is still
 live. The destination is Active afterward.
 
-In `x = wrap(x)`, binding the parameter transfers the old `x` before destruction,
-so there is nothing left to drop. A conditional that transfers `x` also uses
-its post-preparation state. Existing containing-root checks still reject
-`packet.field = make_field(packet)` and `*(&x) = wrap(x)`.
+In `x = wrap(x)`, binding the parameter transfers the old `x` before
+destruction, so there is nothing left to drop. A conditional that transfers `x`
+also uses its post-preparation state. Existing containing-root checks still
+reject `packet.field = make_field(packet)` and `*(&x) = wrap(x)`.
 
 A direct constructor, call, Advanced `copy`, array literal, or selected `?:`
 result uses its final destination for initialization as well as assignment.
@@ -1504,8 +1506,9 @@ be accessed and cleaned up through manual-storage operations. The same rule
 applies to fields: these operations do not disable automatic field cleanup.
 
 Both intrinsics require a writable typed pointer. They can directly address
-raw-pointer slots when given the corresponding pointer-chain type. Their names are unqualified,
-cannot be overloaded, and cannot be used as function values. See
+raw-pointer slots when given the corresponding pointer-chain type. Their names
+are unqualified, cannot be overloaded, and cannot be used as function values.
+See
 [language specification section 6.7](huc0-specification.md#67-manually-managed-storage)
 for the full contract.
 
@@ -1628,12 +1631,12 @@ by-value helper would relocate with undefined behavior. Rust's `mem::drop` and
 
 ## 10. Parameters and argument order
 
-Methods declare their receiver explicitly. `&self` and `&mut self` borrow
-caller storage; `self` and `mut self` bind an owned first parameter before
-ordinary arguments. Owned self is fixed unless marked mut. Both get automatic
-cleanup, but only mut self supports onward Advanced relocation, drop, or forget.
-The expression self is an object place; &self has writable pointee permission
-only for the two mutable receiver forms. Bare names never implicitly find fields.
+Methods declare their receiver explicitly. `&self` and `&mut self` borrow caller
+storage; `self` and `mut self` bind an owned first parameter before ordinary
+arguments. Owned self is fixed unless marked mut. Both get automatic cleanup,
+but only mut self supports onward Advanced relocation, drop, or forget. The
+expression self is an object place; &self has writable pointee permission only
+for the two mutable receiver forms. Bare names never implicitly find fields.
 
 An owned call on a named Advanced root transfers it and updates its tracked
 state. Pointer calls `p->finish()` and `(*p).finish()` both use unchecked
@@ -1708,13 +1711,14 @@ may reorder pure computation when the program still behaves the same.
 
 ### 10.1 Selecting a value or observing one
 
-The conditional operator produces a value. For live, writable Advanced
-locals, `(condition ? first : second).size()` transfers the selected value to
-a temporary, calls its method, and destroys the temporary at the semicolon.
-Both original locals are then MaybeActive, so later named use is rejected.
-Compilers are encouraged to warn about this form (HUC0 specification section 8.4).
+The conditional operator produces a value. For live, writable Advanced locals,
+`(condition ? first : second).size()` transfers the selected value to a
+temporary, calls its method, and destroys the temporary at the semicolon. Both
+original locals are then MaybeActive, so later named use is rejected. Compilers
+are encouraged to warn about this form (HUC0 specification section 8.4).
 
-For a borrowed `size` receiver, observe one without transferring it using either form:
+For a borrowed `size` receiver, observe one without transferring it using either
+form:
 
 ```huc
 (condition ? &first : &second)->size();
@@ -2080,7 +2084,8 @@ The compiler must reject:
   read-only pointer operand, or an invalid/incomplete pointee type;
 - `construct_at` with an incompatible initializer or ineligible Advanced source;
 - attempts to overload either lifetime intrinsic or use it as a function value;
-- incomplete/invalid array element types, zero/nonliteral counts, or layout overflow;
+- incomplete/invalid array element types, zero/nonliteral counts, or layout
+  overflow;
 - array literal count/type mismatches, or copying an uncopyable Advanced array;
 - `[nozero]` on a non-scalar, non-scalar-array type;
 - using the `void` result of `construct_at` as a value;

@@ -1,0 +1,38 @@
+// Intended conformance case: C blocks are read in order.
+// HUC code sees a C entity as C code at the same position would.
+module examples.c_declaration_order;
+
+extern "C" {
+    int read_value(void);
+    struct node;
+}
+
+fn read() -> i32 {
+    // Valid: read_value is declared above. Its definition comes later.
+    return c::read_value();
+}
+
+fn node_address(node: c::struct_node*) -> usize {
+    // Valid: a pointer needs only the declaration above.
+    return ptr_as<usize>(node);
+}
+
+extern "C" {
+    struct node { int value; };
+    int read_value(void) { return 7; }
+}
+
+fn node_size() -> usize {
+    // Valid: the definition of struct node is above.
+    return size_of<c::struct_node>();
+}
+
+fn main() -> i32 {
+    return read() == 7 && node_size() > 0 ? 0 : 1;
+}
+
+// Negative variants. Each must fail to compile:
+// 1. Move node_size above the second C block. struct node is not complete
+//    there, even though a later block completes it.
+// 2. Remove the first C block. read_value and struct_node then have no
+//    declaration before their HUC uses.

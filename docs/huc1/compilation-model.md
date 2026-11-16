@@ -141,8 +141,8 @@ This model adds or changes these spellings:
 
 - `pub` marks a declaration that other files may use (section 6.6).
 - `pub import` re-exports a module (section 6.2). Earlier drafts wrote
-  `export import`. The word `export` stays free for exporting HUC functions to
-  C ([C integration](../huc0/c-integration.md), section 6.2).
+  `export import`. `export` is now the attribute that gives a `callconv(c)`
+  function a C name ([C integration](../huc0/c-integration.md), section 6.4).
 - `mut` replaced `mod` as the mutability keyword.
 
 | Meaning | Earlier HUC | HUC now | Rust |
@@ -633,8 +633,8 @@ reverse of C++: you opt in to sharing, not to hiding.
 The rule covers every top-level declaration: functions, generic families,
 structures, type aliases, `let`, and `let1`. It has these consequences:
 
-- **C blocks take no `pub`.** C names live in one program-wide namespace,
-  `c::`, and a `static` C function or global belongs to its module
+- **C blocks take no `pub`.** `c::` uses the module's C context and requires
+  an earlier or imported declaration. A `static` C function or global belongs to its module
   ([C integration](../huc0/c-integration.md), sections 3.1 and 3.3).
   `pub import` passes on a module's C declarations and macros, and a private
   import passes on neither (C integration section 2.2).
@@ -857,8 +857,10 @@ then `app.point`, changing a shared `let1` in `enable_fast` cannot affect how
 own import order.
 
 A module's result therefore depends on its own source, its ordered dependencies,
-and the build settings. The program's C blocks count as a build setting, because
-any module can read C names from the whole program (C integration section 2.1).
+and the build settings. C lookup likewise uses that module's C blocks and
+imports, not unrelated modules (C integration section 2.1).
+The existing cross-unit C type-identity checks still make loaded C units build
+inputs (C integration section 4.3); they do not introduce names into this module.
 Independent modules can be processed in parallel; merge their results in source
 import order, never worker completion order.
 
@@ -2129,7 +2131,7 @@ One checked runtime entity must have one definition owner. Initially that
 owner is the program's one HUC output object.
 
 Only `main` and functions exported to C
-([C integration](../huc0/c-integration.md), section 6.2) need link
+([C integration](../huc0/c-integration.md), section 6.4) need link
 names that are visible outside the program. Every other HUC symbol can stay
 internal to it, which is what C++ `static` gives one file.
 

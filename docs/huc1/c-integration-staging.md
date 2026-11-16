@@ -6,11 +6,75 @@ This document adds only staging and printing rules.
 
 ## 1. Inputs and staging
 
-Before preparing HUC code, find all C blocks and parse each module's C unit
-with embedded Clang, in import order. C blocks are allowed only at module
-scope, never inside `if1`, `for1`, or `while1`, or in generated text. They
-cannot depend on HUC compile-time values; use C preprocessing inside a block.
-The scanner balances raw C braces without evaluating `#if`.
+A module's C blocks form one C unit, as in HUC0 (C integration section 2.1).
+Embedded Clang parses that unit once, and HUC code sees only the C blocks above
+it. C blocks are allowed only at module scope, never inside `if1`, `for1`,
+or `while1`, or in generated text. So the whole unit is known before any HUC
+code is prepared. C blocks cannot depend on HUC compile-time values; use C
+preprocessing inside a block. The scanner balances raw C braces without
+evaluating `#if`.
+
+A written `c::` name sees C as C code at that position would. It needs a
+declaration in a C block above it or in the module's imports, and a C structure
+is complete only when its definition is above. This includes C type queries
+evaluated during staging. A deferred body uses the C context of its own
+definition, not of its point of call, like its other outside names. None of
+this changes the separate completion rules for HUC structures.
+
+Ordinary and deferred bodies retain the C-name availability of their source
+definition. Requesting a generic later cannot make a later C declaration visible
+to that body. Generated text uses its insertion site's availability; module
+actions use the chosen before/after anchor. Passed foreign type identities
+remain usable without spelling a new `c::` name, as other type arguments do.
+
+**Completeness of a foreign type argument.** Apply the
+[definition and completeness contexts](declarations-and-preparation.md#definition-and-completeness-contexts)
+rule. A foreign type supplied to a generic carries the C context of the
+request that supplies it: the module and its source position, including its
+imported declarations. This view determines whether the type is complete;
+it grants no new C names to the generic. Aliases preserve identity. A fresh
+request through an ordinary source alias takes the view at that request,
+not at the alias's declaration. An alias of a bound type parameter instead
+preserves its supplied view, as does forwarding that parameter through
+another generic; neither substitutes the helper's C context.
+
+```huc
+fn bytes<T: auto>() -> usize {
+    let1 result: usize = size_of<T>();
+    return result;
+}
+
+fn forwarded_bytes<T: auto>() -> usize {
+    return bytes<T>(); // Keeps the caller-supplied view of T.
+}
+
+extern "C" { struct node; }
+type Node = c::struct_node;
+
+fn too_early() -> usize {
+    return forwarded_bytes<Node>(); // Error: node is incomplete here.
+}
+
+extern "C" { struct node { int value; }; }
+
+fn ready() -> usize {
+    return forwarded_bytes<Node>(); // Valid: node is complete here.
+}
+```
+
+The example's invalid function must be removed for the program to compile.
+The same rule works when the generic is in another module with no declaration
+of `node`. A written `size_of<c::struct_node>()` in its body is different:
+that name and its completeness use the body's definition context. The request
+does not supply them merely because it supplies some other type argument.
+
+A pointer-only generic may accept an incomplete pointee. Check only facts
+that the selected body needs. If a prepared body needs a complete foreign
+type, every request must supply that fact, including requests that reuse the
+body after another module prepared it with a complete view of the same type.
+No request is upgraded from Clang's final AST. The emitted type and function
+identities remain shared, and printing uses the foreign-type aliases of
+section 4.
 
 HUC1 imports only core `.huc0` modules, never full HUC0. Its own `#` is code
 insertion, not preprocessing. `stage` prints core HUC0, and `build` lowers it
@@ -18,10 +82,12 @@ without `--full`. Applying `--full` to generated core output can rewrite names
 that staging already checked; the shared `.huc0` extension cannot detect this
 misuse.
 
-C blocks from the whole program count as build inputs to module-state isolation,
-including the static-ownership exception. A later package sees only its own C
-blocks and those of its dependencies. Mark used C declarations as foreign so
-future reflection can inspect them; the reflection API is not yet designed.
+C-name availability depends on the module's own C blocks and imported contexts.
+The existing cross-unit type-identity checks still consider loaded C units
+(C integration section 4.3), so their inputs remain build settings for state
+isolation. They grant no additional name visibility. A later package sees
+only its own C blocks and those of its dependencies. Mark used C declarations
+as foreign so future reflection can inspect them; that API is not yet designed.
 
 C types belong to no HUC file, like built-in types. Only a family's own file
 may specialize for a foreign type. Wrap it in a HUC structure to supply an
@@ -33,9 +99,11 @@ A specialization of another module's family, or its `impl` (HUC1 specification s
 is written in one module but printed in the family's module section in HUC0. Its
 HUC names are printed in full, so they keep their meaning. Its `c::` names would
 be looked up again in the family's module. So a specialization may use a `c::`
-name only if it means the same thing in both modules; otherwise it is a
-compile-time error. A `static` function or global never does, because it belongs
-to one module. Wrap the C name in a HUC function in your own file instead:
+name only if it is available at its source use and denotes the same entity in
+the family's C context for printing; otherwise it is a compile-time error.
+There is no program-wide fallback in either context. A `static` function or
+global cannot satisfy that rule across modules, because it belongs to one
+module. Wrap the C name in a HUC function in your own file instead:
 
 ```huc
 module app.main;
@@ -107,9 +175,22 @@ to the evaluator. This preserves the ordinary compile-time effect restrictions.
 
 ## 4. Printing and independent lowering
 
-HUC1 copies each C block into HUC0 unchanged, and HUC code keeps its `c::`
-names. So HUC0 reads like the source. Flattened HUC0 keeps each block in its
-module's section, and the blocks of one module form its C unit:
+HUC1 copies each C block into HUC0 unchanged, preserving the block order within
+each module's C unit. It emits these blocks in module sections before concrete
+HUC declarations, including generated foreign-type aliases. HUC code keeps its
+checked `c::` names. Earlier printed C declarations do not excuse an invalid
+source use: HUC1 checks availability at the original definition or insertion
+site before printing.
+
+**File and line.** The copied block stands in another file, at another line.
+Without help, `enum { ID = __LINE__ };` would have one value at staging and
+another at lowering. So HUC1 prints a `#line` directive above the copied text.
+It names the block's source file and the line where that text starts (C
+integration section 2). `__LINE__` and `__FILE__` then have the same values at
+both stages, and a C diagnostic at lowering points at the source.
+
+In this example, the source `app.main` imports `app.io`. The flattened text
+erases that source import; its explicit C dependency record retains it:
 
 ```huc
 module app.main;
@@ -117,6 +198,7 @@ module app.main;
 module app.io;
 
 extern "C" {
+#line 4 "app/io.huc1"
     #include <stdio.h>
 }
 
@@ -196,18 +278,34 @@ inner permissions: `mut T*` with `T = mut c8*` prints as `mut (mut c8*)*`.
 
 ## 5. Reproducibility and callbacks
 
-Copy C blocks unchanged into the output, preserving their module sections.
-Write the explicit dependency record described in C integration section 8,
-including original C imports and source directories. Both stages use the same
-fixed time for `__DATE__`, `__TIME__`, and `__TIMESTAMP__`. Lowering reparses C
-and validates the record. Changed hashes or header resolution are errors,
-including when a C constant was used only by compile-time control flow.
-No Clang pointer or hidden compiler state crosses this boundary.
+Copy C blocks unchanged into the output, each below its `#line` directive
+(section 4), preserving their module sections. Write the explicit dependency
+record described in C integration section 8, including original C imports and
+source directories. Both stages use the same fixed time for `__DATE__`,
+`__TIME__`, and `__TIMESTAMP__`. Lowering reparses C and validates the record.
 
-A function family used as a C callback must name a concrete specialization.
-The callback then follows the ordinary runtime entry-point rules. An illustrative
-future `Owned<c::FILE*, c::fclose>` wrapper would need function-valued generic
-arguments, which are not added by C integration. Concrete wrappers work today.
+Staging takes the program's optimization level as an input, because C code can
+see it through `__OPTIMIZE__`. It records the level with the complete C
+configuration. Lowering at level 1, 2, or 3 accepts a record made at any of
+those levels. A change between level 0 and a higher level is an error: stage
+again at the new level. Conflicting explicit C settings, changed hashes,
+changed header resolution, and changed file tests are errors too, including
+when a C constant was used only by compile-time control flow. No Clang pointer
+or hidden compiler state crosses this boundary.
+
+A generic function may carry `callconv(c)` (C integration section 6.2). Each
+specialization is then its own C-ABI function, and the signature rules are
+checked for each one. A function family used as a C callback must name a
+concrete specialization. `export` is an error on a generic family and on an
+overloaded name, because each exported function needs one C name. The printer
+keeps an exported function's declared name and prints both attributes; it may
+choose the name of any other `callconv(c)` function as usual. Compile-time
+execution may call a `callconv(c)` function like any HUC function, but it
+cannot bind one to a C function pointer or call through one.
+
+An illustrative future `Owned<c::FILE*, c::fclose>` wrapper would need
+function-valued generic arguments, which are not added by C integration.
+Concrete wrappers work today.
 
 ## 6. Validation and open questions
 
@@ -218,10 +316,30 @@ arguments, which are not added by C integration. Concrete wrappers work today.
   never proves identity.
 - Reject static C names that would be printed outside their owning module.
 - Reject C blocks selected by phase control or generated code.
+- Accept an earlier C forward declaration with a later definition. Reject a
+  deferred body's later-only C name even when requested after its declaration.
+- A generic in a module with no C declaration accepts a complete foreign type
+  from its caller. Its type queries and dependent field access use that view;
+  a written `c::` name still uses the generic's definition context.
+- Reject a completeness-requiring request before the C definition and accept
+  it below, including through an earlier alias and nested generic forwarding.
+  Pointer-only requests remain valid before the pointee completes.
+- Reusing a body prepared with a complete foreign type must reject another
+  request that supplies only an incomplete view of the same canonical type.
+  A rejected or incomplete view never creates a second specialization.
+- Check generated text at its insertion point, not its builder's location.
+  Hoisting C blocks in printed HUC0 must not make invalid source code valid.
+- Preserve per-C-unit block order and recorded imports while placing C blocks
+  before concrete declarations and generated aliases in the output.
 - Test contextual enumeration constants, including array counts and values
   that do not fit their destination; counts print as literals.
 - Test a C-header change affecting only a compile-time branch, and rejection
   of full HUC0 imports.
+- A C block's `__LINE__` and `__FILE__` must have the same values at both
+  stages, including an enumeration constant set from `__LINE__` and used in
+  phase control. A C diagnostic at lowering must name the source file.
+- Stage at level 0 and lower at level 2: an error. Stage at level 2 and lower
+  at level 3: accepted, with the same C declarations.
 
 Allowing generated or phase-selected C blocks would need a separate decision
 about when their names become visible and how their text joins the C unit and

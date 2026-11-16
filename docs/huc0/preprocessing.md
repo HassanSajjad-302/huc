@@ -69,8 +69,8 @@ applies to its output, and a top-level `#if` can select a C block.
 
 Imported macros must be known before the rest of the file is preprocessed.
 Otherwise a later `#if` silently picks the wrong branch. HUC already requires
-imports directly after a file's first `module` declaration (HUC0 specification section 2.1),
-so full HUC0 keeps that rule strictly:
+imports directly after a file's first `module` declaration (HUC0 specification
+section 2.1), so full HUC0 keeps that rule strictly:
 
 1. The compiler reads the `module` line and the import block as plain text,
    before preprocessing.

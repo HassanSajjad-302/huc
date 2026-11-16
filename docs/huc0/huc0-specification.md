@@ -185,8 +185,8 @@ fn main() -> i32;
 
 `main` needs no `pub`: the driver finds it in the root module.
 
-Program arguments will be exposed through an opaque standard-library value,
-not through a C-style pointer representation. Its API and any alternate entry-point
+Program arguments will be exposed through an opaque standard-library value, not
+through a C-style pointer representation. Its API and any alternate entry-point
 signature belong to the separate standard-library design.
 
 #### 2.1.1 Load each source once
@@ -277,13 +277,16 @@ declarations. An inline method sees members declared above it. Code after
 the structure body sees all members that body declares. A method added only
 by an `impl` is visible from its header onward.
 
-C names are the exception. A `c::` name means what it means at the end of its C
-unit, so it does not follow declaration order (section 9).
+A `c::` name must likewise have an earlier declaration in a C block, or one
+supplied by this module's imports. HUC code sees a C entity as C code at that
+position would. A function needs only an earlier declaration, but a C structure
+is complete only when its definition is above the use (section 9).
 
 Structure and function forwards permit mutual recursion. Definitions must
 follow in the same file; an undefined structure may remain opaque. Forward
-declarations carry no attributes except function `callconv`; visibility and
-signatures must agree. Sections 2.2.1 and 4.6.2 give the complete rules.
+declarations carry no attributes except function `callconv` and `export`;
+visibility and signatures must agree. Sections 2.2.1 and 4.6.2 give the
+complete rules.
 
 HUC0 runtime globals are
 restricted to drop-free Basic scalars and raw pointers. A fixed global requires
@@ -311,9 +314,10 @@ Its definition must follow in the same file with the same signature. A forward
 may repeat; every declaration has the same visibility. Missing definitions are
 errors. Foreign functions are declared in C blocks, not with a body-less `fn`.
 
-Function and parameter attributes go on the definition. The exception is
-`callconv`, which is part of the signature and must appear on every declaration.
-Callers need it before the definition; a `gpu_kernel` cannot be called directly.
+Function and parameter attributes go on the definition. The exceptions are
+`callconv` and `export`, which are part of the signature and must appear on
+every declaration. Callers need `callconv` before the definition; a
+`gpu_kernel` cannot be called directly.
 
 ## 3. Lexical structure
 
@@ -447,8 +451,8 @@ accesses through any pointer ([C integration](c-integration.md), section 4.2).
 They infer `T` from the pointer and take scalars at first. They cannot be
 overloaded or used as function values.
 
-Address-taking uses unary `&`, not a named intrinsic call. Section 6.7
-specifies the manual-storage lifetime operations `construct_at` and `destruct_at`.
+Address-taking uses unary `&`, not a named intrinsic call. Section 6.7 specifies
+the manual-storage lifetime operations `construct_at` and `destruct_at`.
 
 ## 4. Type system
 
@@ -566,9 +570,8 @@ does not allocate or create a temporary, or change activation or cleanup state.
 Literals, non-place results, types, and function symbols are not valid operands.
 
 Forming a place through an invalid pointer is not made valid by taking its
-address.
-Binary `&` remains bitwise AND; `&&` remains logical AND. The parser distinguishes
-prefix and binary `&` by expression position, not by whitespace.
+address. Binary `&` remains bitwise AND; `&&` remains logical AND. The parser
+distinguishes prefix and binary `&` by expression position, not by whitespace.
 
 ```huc
 let value: Widget = Widget(7);
@@ -689,8 +692,8 @@ over `[nozero]`. Unnamed padding fields are not parameters. Fixed-field
 initialization requirements still apply. A memberwise init is not generated
 when it would relocate a `[norelocate]` field (section 6.13).
 
-It also gets a generated default init, with no arguments, if every named
-field has a declaration initializer or is mutable and can be default-initialized.
+It also gets a generated default init, with no arguments, if every named field
+has a declaration initializer or is mutable and can be default-initialized.
 Fields with declaration initializers use them; other fields use their defaults.
 The two generated inits overload by arity. If the memberwise init has no
 parameters, they are one function. Declaring any `init` suppresses both.
@@ -723,12 +726,12 @@ fn drop(&mut self) -> void {
 ```
 
 `drop` must be an ordinary method with receiver `&mut self`, no ordinary
-parameters, and result `void`. It cannot be
-called directly; the compiler invokes it during destruction. Its explicit
-receiver is borrowed writable storage. The body runs before fields are destroyed in reverse
-order. HUC has no user-defined move constructor, relocation constructor,
-assignment operator, or C++-style destructor overload. Explicit logical copying
-is customized only by the `copy` method (section 6.6).
+parameters, and result `void`. It cannot be called directly; the compiler
+invokes it during destruction. Its explicit receiver is borrowed writable
+storage. The body runs before fields are destroyed in reverse order. HUC has no
+user-defined move constructor, relocation constructor, assignment operator, or
+C++-style destructor overload. Explicit logical copying is customized only by
+the `copy` method (section 6.6).
 
 Declaring `drop` makes the structure Advanced. The `drop` statement
 (section 7.6) runs this cleanup early for a local; it is not a call to the
@@ -757,13 +760,13 @@ struct Node {
 
 Before completion, pointers, pointer chains, aliases, and function declarations
 taking or returning the type are allowed. A containing inline field or array
-waits for its element type to complete. A type containing itself inline, directly
-or through arrays or other structures, never completes and is an error.
+waits for its element type to complete. A type containing itself inline,
+directly or through arrays or other structures, never completes and is an error.
 
 Names still follow declaration order. Facts needing a complete type can be
 checked later: layout, construction, copying, relocation, destruction, pointer
-arithmetic, `size_of`, and `align_of`. They are errors if the required type never
-completes. An inline method can therefore construct or copy its own type.
+arithmetic, `size_of`, and `align_of`. They are errors if the required type
+never completes. An inline method can therefore construct or copy its own type.
 A pointer's size and alignment do not depend on the pointee's completeness.
 
 A structure forward declaration may repeat. It has no attributes, and every
@@ -806,15 +809,15 @@ lifecycle member. Ordinary methods and static functions may instead be both
 declared and defined in an `impl`.
 
 A body-less member declaration needs exactly one definition in an `impl`, with
-the same signature. `impl` blocks contain definitions, not body-less declarations,
-fields, or type attributes. Constructor entries and function attributes go on
-the definition; the declaration repeats only `callconv`.
+the same signature. `impl` blocks contain definitions, not body-less
+declarations, fields, or type attributes. Constructor entries and function
+attributes go on the definition; the declaration repeats only `callconv`.
 
-Items are read sequentially. To call a later method, declare it in the structure.
-The compiler does not scan ahead for `impl` blocks. Changing a method's location
-does not change its runtime semantics. Parameter-to-field forwarding is not
-part of this design: passing an Advanced value into an ordinary by-value
-parameter and then into a field still relocates it.
+Items are read sequentially. To call a later method, declare it in the
+structure. The compiler does not scan ahead for `impl` blocks. Changing a
+method's location does not change its runtime semantics. Parameter-to-field
+forwarding is not part of this design: passing an Advanced value into an
+ordinary by-value parameter and then into a field still relocates it.
 
 #### 4.6.4 Receivers and static functions
 
@@ -827,17 +830,18 @@ A method declares its receiver first, without a type:
 | `self` | Own a fixed value | `value: T` |
 | `mut self` | Own a mutable value | `mut value: T` |
 
-In every form, `self` names the object, not a pointer. `&self` takes its address;
-it gives `mut T*` only with a mutable receiver. `copy self` requests a copy.
-Calls such as `object.method()` and `pointer->method()` bind this receiver.
+In every form, `self` names the object, not a pointer. `&self` takes its
+address; it gives `mut T*` only with a mutable receiver. `copy self` requests a
+copy. Calls such as `object.method()` and `pointer->method()` bind this
+receiver.
 
 Borrowed receivers transfer nothing and receive no cleanup on return. They are
-not tracked locals. Extracting an Advanced field through `&mut self` is unchecked
-pointer extraction; the method must restore the slot or otherwise arrange valid
-later use and cleanup. `drop self;` and `forget self;` are errors for borrowed
-receivers. Read-only access covers the object's fields, not objects reached
-through a writable pointer field: `*self.target = 5` may be valid even when
-`self.target = null` is not.
+not tracked locals. Extracting an Advanced field through `&mut self` is
+unchecked pointer extraction; the method must restore the slot or otherwise
+arrange valid later use and cleanup. `drop self;` and `forget self;` are errors
+for borrowed receivers. Read-only access covers the object's fields, not objects
+reached through a writable pointer field: `*self.target = 5` may be valid even
+when `self.target = null` is not.
 
 Owned receivers copy Basic values and relocate Advanced values. A named Advanced
 source needs binding `mut`. Inside the method, the owned parameter has ordinary
@@ -899,7 +903,8 @@ whole layout must fit the target. Layout queries remain ordinary expressions;
 they are not allowed in an array count or an attribute argument.
 
 The [grammar](huc0.ebnf) defines array suffixes and array literals. Attribute
-lists start after keywords, so an array literal starting with `[` is unambiguous.
+lists start after keywords, so an array literal starting with `[` is
+unambiguous.
 
 #### 4.7.2 Layout
 
@@ -1107,8 +1112,9 @@ the range is a diagnostic:
 - **Conflicts are checked.** `fn [inline, noinline]` is a diagnostic, and so is
   the same attribute given twice.
 - **Hints are hints.** `cold`, `likely`, `unlikely`, and `unroll` never change
-  what a program means. `align`, `pack`, `bits`, `callconv`, `nocopy`, and
-  `norelocate` do, so they are part of the declaration's type or signature.
+  what a program means. `align`, `pack`, `bits`, `callconv`, `export`,
+  `nocopy`, and `norelocate` do, so they are part of the declaration's type or
+  signature.
 
 #### 4.9.4 Built-in attributes
 
@@ -1126,7 +1132,8 @@ the range is a diagnostic:
 | `likely`, `unlikely` | `if`, `else`, `while`, `for` | Branch probability | `llvm.expect` or branch weights |
 | `unroll(N)` | `while`, `for` | Unroll the loop `N` times | `llvm.loop.unroll.count` |
 | `noalias` | Pointer parameter | Memory reached through the pointer is not reached through other pointers during the call (section 4.9.7) | `noalias` |
-| `callconv(option)` | `fn` | Calling convention; the only option is `gpu_kernel` (section 4.9.7) | `ptx_kernel` or `amdgpu_kernel` |
+| `callconv(option)` | `fn` | Calling convention: `c` or `gpu_kernel` (section 4.9.7) | The target's C ABI; `ptx_kernel` or `amdgpu_kernel` |
+| `export` | `fn` with `callconv(c)` | Give the function its declared name as a C name (section 4.9.7) | External linkage under the C symbol |
 | `launch_bounds(N)`, `launch_bounds(N, M)`, `launch_bounds(N, M, K)` | `fn` with `callconv(gpu_kernel)` | As in CUDA's `__launch_bounds__` (section 4.9.7) | NVPTX `maxntid`, `minctasm`, `maxclusterrank`; AMDGPU `amdgpu-flat-work-group-size` of `1,N` |
 
 `if [likely] (c)` means `c` is expected to be true, and `if [unlikely] (c)`
@@ -1134,11 +1141,10 @@ means it is expected to be false. A hint on the other branch is written on
 `else`: `else [likely] { ... }`. For `while` and `for`, the hint applies to the
 loop condition.
 
-There is no `callconv(c)`. A HUC function needs the C convention only when C
-code calls it, through a callback or an exported name. The integration layer
-generates a C-convention entry point for each callback and export
-([C integration](c-integration.md), sections 6.2 and 6.3), so the HUC function
-keeps HUC's convention.
+A function without `callconv` uses HUC's own convention. `callconv(c)` gives a
+function the target's C ABI, so that C can call it through a function pointer.
+`export` also gives it a C name. The compiler generates no adapters
+([C integration](c-integration.md), sections 6.2 to 6.4).
 
 #### 4.9.5 Alignment and packing
 
@@ -1313,6 +1319,17 @@ that nothing modifies may be read through any pointer. Breaking the rule is
 undefined behavior. This is LLVM's `noalias` rule, and it is close to C's
 `restrict`.
 
+**`callconv(c)`.** The function uses the target's C ABI. C can call it through
+a matching function pointer, and HUC code calls it directly. It applies to a
+module-scope free function other than `main`, with the small signature set of
+[C integration](c-integration.md), section 6.2. Naming an unmarked function
+where C expects a function pointer is a diagnostic.
+
+**`export`.** Gives a `callconv(c)` function external linkage under its
+declared name, as a C name, so that C can call it by name. The name must be
+unique in the whole program and must not be a C keyword. Without `export`, a
+`callconv(c)` function has no C name (C integration section 6.4).
+
 **`callconv(gpu_kernel)`.** A function without `callconv` uses HUC's own calling
 convention. `gpu_kernel` marks a GPU entry point. It lowers to `ptx_kernel` on
 NVPTX and `amdgpu_kernel` on AMDGPU, and it is a diagnostic on any other
@@ -1479,9 +1496,10 @@ unsuffixed literals.
    `construct_at` value, or array element. The destination never changes the
    type of an expression that has a typed operand. That result is converted
    to the destination by the ordinary rules: lossless promotion, or an error.
-3. **Default.** When nothing fixes the type, the defaults apply: the first
-   of `i32`, `i64`, or `u64` that holds an integer literal, and `f64` for a
-   floating literal. This covers operands of `as<T>`, array indices, and pointer offsets.
+3. **Default.** When nothing fixes the type, the defaults apply: the first of
+   `i32`, `i64`, or `u64` that holds an integer literal, and `f64` for a
+   floating literal. This covers operands of `as<T>`, array indices, and pointer
+   offsets.
 
 ```huc
 let mut i: usize = 0;          // 0 is usize (rule 2)
@@ -1507,19 +1525,18 @@ let sum: u64 = as<u64>(byte) + 1; // 256
   floating literal rounds to the nearest value of its type, as a suffixed
   literal does today.
 - **Literal-only arithmetic is exact.** The largest literal-only subexpression
-  is evaluated as a whole at compile time, and only its result is
-  checked against the inferred type. Integer `+`, `-`, `*`, `/`, `%`, and
-  unary `-` are computed exactly, with no width limit; `/` and `%` truncate
-  toward zero as at runtime. Intermediate values are never checked. Suffixed
-  literals use ordinary typed arithmetic instead: `255u8 + 1u8` is `u8`
-  arithmetic and wraps to `0`. So
-  `let x: u8 = 200 + 100 - 50;` is `250` and valid, and `let y: i8 = -128;`
+  is evaluated as a whole at compile time, and only its result is checked
+  against the inferred type. Integer `+`, `-`, `*`, `/`, `%`, and unary `-` are
+  computed exactly, with no width limit; `/` and `%` truncate toward zero as at
+  runtime. Intermediate values are never checked. Suffixed literals use ordinary
+  typed arithmetic instead: `255u8 + 1u8` is `u8` arithmetic and wraps to `0`.
+  So `let x: u8 = 200 + 100 - 50;` is `250` and valid, and `let y: i8 = -128;`
   is valid because `-128` is computed exactly before the fit check. The bit
   operators `~`, `&`, `|`, `^`, `<<`, and `>>` depend on a width, so they
   operate on the bits of the inferred type, and their operands must fit it.
-  Division by zero, a negative shift amount, or a shift amount not less than
-  the type's width is a compile error. Floating literal arithmetic is
-  evaluated in the inferred floating type under the strict rules of section 5.2, even when a
+  Division by zero, a negative shift amount, or a shift amount not less than the
+  type's width is a compile error. Floating literal arithmetic is evaluated in
+  the inferred floating type under the strict rules of section 5.2, even when a
   compilation mode permits relaxed math.
 
 **Mixed typed operands.**
@@ -1613,8 +1630,9 @@ Advanced value is supplied to a destination that stores that value:
 A value of a `[norelocate]` type is never relocated; only direct results can
 supply it to these destinations (section 6.13).
 
-Taking an address or calling a borrowed-receiver method does not transfer it. To observe
-an inline value through a raw-pointer parameter, pass `&value` explicitly.
+Taking an address or calling a borrowed-receiver method does not transfer it. To
+observe an inline value through a raw-pointer parameter, pass `&value`
+explicitly.
 
 Whenever relocation from a named root is otherwise permitted, its source
 storage must be writable, expressed by `mut` before the binding name.
@@ -1884,8 +1902,8 @@ Unused bytes in byte-array backing storage are not inactive ordinary fields.
 Relocating an Advanced enclosing value may carry those bytes and any live
 payload objects under section 6.7.5.
 
-`copy place` remains valid for a live value that supports copying and leaves
-it active. Basic fields, elements, and pointees are copied rather than extracted;
+`copy place` remains valid for a live value that supports copying and leaves it
+active. Basic fields, elements, and pointees are copied rather than extracted;
 their source lifetimes and cleanup are unchanged.
 
 Any eligible source may replace a valid indirect destination. Source
@@ -2017,8 +2035,8 @@ materialize a temporary or make `&make_text()` valid.
 
 - For a Basic type, it performs the ordinary copy.
 - For an Advanced structure, it calls the type's `copy` method, with the
-  effective signature `fn copy(&self) -> T`. The method is written by the user or
-  generated (below).
+  effective signature `fn copy(&self) -> T`. The method is written by the user
+  or generated (below).
 - For an Advanced array, it copies each element directly into the matching
   destination slot, in increasing index order; every element must support
   `copy` (section 4.7.7). The array needs no `copy` method.
@@ -2125,17 +2143,18 @@ public type's copying contract, as changing its category does.
 Its result is a value, not an alias to the source place.
 
 For a Basic type, evaluate and read the place once using ordinary copy rules.
-The source is unchanged. No constructor, destruction, address-taking, or mutation
-permission is required beyond that needed to read the place. This includes
-fixed Basic values, raw pointers (which are not nulled), bit-fields, and
-under-aligned Basic fields. A Basic structure needs no zero-argument constructor.
+The source is unchanged. No constructor, destruction, address-taking, or
+mutation permission is required beyond that needed to read the place. This
+includes fixed Basic values, raw pointers (which are not nulled), bit-fields,
+and under-aligned Basic fields. A Basic structure needs no zero-argument
+constructor.
 
 For an Advanced type `T`, require a writable, addressable place and a valid
 zero-argument constructor expression `T()`. A named local or parameter needs
 binding `mut`; fields and indirect places need the same writable access as
 extraction in section 6.4. Existing named-root state checks apply. The source
-must actually be live, valid, and suitably aligned; indirect lifetime and pointer
-validity remain unchecked. Perform these steps in order:
+must actually be live, valid, and suitably aligned; indirect lifetime and
+pointer validity remain unchecked. Perform these steps in order:
 
 1. Evaluate the source place once and retain its address.
 2. Relocate its old value into a separate result, ending the old slot's lifetime
@@ -2155,12 +2174,12 @@ let address: Buffer* = take pointer;     // Basic: pointer is unchanged
 ```
 
 `take` is not a direct result initializer. In Advanced
-`destination = take source`, finish extraction and source reconstruction
-before destroying the old destination, then relocate the prepared result into
-it. Thus `x = take x` can be valid: it drops the freshly constructed replacement,
-not the extracted result. This does not create a same-storage exception for
-ordinary `x = x`. A discarded Advanced `take` result is destroyed at the end
-of its full expression.
+`destination = take source`, finish extraction and source reconstruction before
+destroying the old destination, then relocate the prepared result into it. Thus
+`x = take x` can be valid: it drops the freshly constructed replacement, not the
+extracted result. This does not create a same-storage exception for ordinary
+`x = x`. A discarded Advanced `take` result is destroyed at the end of its full
+expression.
 
 The Advanced type's `T()` must leave a usable replacement for this operation;
 it need not be cheap or empty. `take` preserves the slot's lifetime but does not
@@ -2208,7 +2227,8 @@ pointer expression once, then initializes the designated slot from the value
 expression, evaluated once. The second operand is an **initializer**, not an
 ordinary by-value parameter that would first receive its own `T`.
 
-Type checking and initialization follow the same rules as `let local: T = value`:
+Type checking and initialization follow the same rules as
+`let local: T = value`:
 
 - a Basic value is copied and its source remains active;
 - an eligible Advanced source is relocated, with the usual `mut` and source
@@ -2660,12 +2680,12 @@ and parameters, plus the limited source forms listed above. It is conservative:
 it can reject code whose unsafe path never runs, because it does not prove
 runtime condition results or relationships between conditions.
 
-Raw-pointer access is still unchecked. Accessing an inactive value through a
-raw pointer, including one reconstructed from an integer address, is undefined
-behavior (section 8.1, section 10). Pointer extraction (section 6.4) does not update an
-aliased local's tracked state, so even a later use of that local by name can
-escape this check and have undefined behavior. The check is not a borrow
-checker and does not make HUC memory-safe.
+Raw-pointer access is still unchecked. Accessing an inactive value through a raw
+pointer, including one reconstructed from an integer address, is undefined
+behavior (section 8.1, section 10). Pointer extraction (section 6.4) does not
+update an aliased local's tracked state, so even a later use of that local by
+name can escape this check and have undefined behavior. The check is not a
+borrow checker and does not make HUC memory-safe.
 
 ### 6.13 Non-relocatable types
 
@@ -3116,13 +3136,17 @@ fn main() -> i32 {
   blocks of one module form one C translation unit, in strict C23. Importing a
   module brings its macros and C declarations into the importer's C blocks.
 - **C names.** HUC code names C functions, types, globals, and enumeration
-  constants through one program-wide namespace, `c::`. Lookup tries the
-  module's own C blocks and imports first, then the whole program. A `c::` name
-  does not follow declaration order (section 2.2). A macro is not a C entity,
-  so HUC code cannot read one. A `static` function or global belongs to the
-  module whose C blocks contain it. C blocks take no `pub`. `c` is reserved as
-  a namespace name. After `::`, `.`, or `->`, a keyword is read as a name, so a
-  C name such as `c::copy` can be written.
+  constants through `c::`, in the current module's C context. There is no
+  program-wide lookup. A macro is not a C entity, so HUC code cannot read one
+  through `c::`. A `static` function or global belongs to the module whose C
+  blocks contain it. C blocks take no `pub`. `c` is reserved as a namespace
+  name. After `::`, `.`, or `->`, a keyword is read as a name, so a C name such
+  as `c::copy` can be written.
+- **Order.** C blocks are read in order. A `c::` name needs a declaration in a
+  C block above the use, or in an import (section 2.2). HUC code sees each C
+  entity as C code at that position would: a function needs only a
+  declaration, but a structure is complete only when its definition is above
+  the use.
 - **Types.** Clang supplies every C type, layout, and calling convention. C
   integer types map to HUC's exact-width types for the target, `char` maps to
   `c8`, and a pointer maps to `T*` or `mut T*`, following `const`. C types are
@@ -3136,11 +3160,13 @@ fn main() -> i32 {
   Advanced HUC value reaches C only by pointer, or through an export designed
   for it. Resources cross as raw pointers or handles; copying or passing a raw
   pointer does not itself establish or release any cleanup obligation.
-- **C calling HUC.** A HUC function can be passed by name where C expects a
-  function pointer. Other HUC functions are callable from C only when exported.
-  `pub` controls which HUC files may name a declaration, not its link name.
-  Only `main` and exported functions need link names visible outside the
-  program; other HUC definitions may stay internal to it.
+- **C calling HUC.** A function marked `callconv(c)` uses the C ABI. Its name
+  can be passed where C expects a matching function pointer; an unmarked
+  function there is a diagnostic. Adding `export` gives it a C name, so that C
+  can also call it by name. `pub` controls which HUC files may name a
+  declaration, not its link name. Only `main` and exported functions need link
+  names visible outside the program; other HUC definitions may stay internal
+  to it.
 
 **Non-returning functions.** A C function that C declares non-returning, such as
 `abort`, is a foreign function returning `never`. A call to it has no normal
@@ -3155,9 +3181,8 @@ behavior. HUC code cannot call a C function that returns twice, such as
 `setjmp`.
 
 **Not supported at first.** `_Atomic` types, `volatile` bit-fields, and C
-pointers to under-aligned data. The export syntax is still to be decided. C++
-interoperability is out of scope; it may be added through C ABI adapters or a
-separate binding design.
+pointers to under-aligned data. C++ interoperability is out of scope; it may
+be added through C ABI adapters or a separate binding design.
 
 The HUC0 compiler lowers directly to LLVM IR, with explicit HUC construction,
 relocation, and cleanup. This does not define a stable HUC binary ABI. The
@@ -3182,13 +3207,15 @@ The following list is representative rather than exhaustive:
   including automatic local or enclosing-object cleanup that extraction did
   not cancel;
 - reading or ordinarily assigning to an extracted field/element before
-  reconstruction, or transferring an enclosing inline object with inactive fields;
+  reconstruction, or transferring an enclosing inline object with inactive
+  fields;
 - violation of an external function's contract;
 - out-of-range unchecked indexing;
 - signed overflow, invalid shifts, and integer division by zero;
 - data races;
 - accessing a value through an incompatible pointer type;
-- writing actually fixed storage through a cast pointer or integer-address round trip;
+- writing actually fixed storage through a cast pointer or integer-address round
+  trip;
 - raw slot manipulation that violates ownership or cleanup obligations;
 - `destruct_at` on an inactive slot;
 - relocating an enclosing object that carries a live payload of a
@@ -3207,7 +3234,8 @@ optimize on the assumption that it does not occur.
 ## 11. Current design boundaries
 
 The following require separate proposals. This list describes the current
-design, not the complete set of features that release 0.1 might leave unimplemented:
+design, not the complete set of features that release 0.1 might leave
+unimplemented:
 
 - checked references or lifetime analysis;
 - fill/repeat array literals and dedicated multidimensional views;
@@ -3264,6 +3292,7 @@ The closest C++ equivalents are conceptual, not the backend representation:
 | `if [likely] (c)` | `if (c) [[likely]]` |
 | `fn [inline]` / `fn [noinline]` | `[[gnu::always_inline]]` / `[[gnu::noinline]]` |
 | `[noalias]` parameter | `restrict` in C |
+| `fn [callconv(c)] f`, with `export` for a C name | A function in `extern "C"`; `static` when it has no `export` |
 | A C block, with its names under `c::` | `extern "C" { #include ... }`, with its names in the global namespace |
 | A declaration without `pub` | `static`, or an unnamed namespace, in a `.cpp` file |
 | `pub fn` | `export` on a declaration in a C++20 module |
@@ -3271,11 +3300,11 @@ The closest C++ equivalents are conceptual, not the backend representation:
 
 This comparison is explanatory, not definitional. In C++, `std::move` merely
 selects operations such as a possibly user-defined move constructor; the source
-object remains alive and is destroyed later. A HUC Advanced transfer is
-instead fixed destructive relocation: the source lifetime ends immediately,
-without source `drop` or field cleanup. HUC does not inherit C++ value categories,
-overload-selected moves, reference collapsing, template substitution rules,
-or unspecified operand order. Only full HUC0 has preprocessor macros.
+object remains alive and is destroyed later. A HUC Advanced transfer is instead
+fixed destructive relocation: the source lifetime ends immediately, without
+source `drop` or field cleanup. HUC does not inherit C++ value categories,
+overload-selected moves, reference collapsing, template substitution rules, or
+unspecified operand order. Only full HUC0 has preprocessor macros.
 
 ## 13. Conformance and evolution
 

@@ -245,6 +245,50 @@ Without the first `g`, the call in `describe` would be an error, even though
 declaration and suggest a forward declaration. Generic functions that call
 each other need a forward declaration (section 3.3).
 
+#### Definition and completeness contexts
+
+A generic has two contexts. Neither is a new scope or a new generic argument:
+
+- **Definition context:** the source environment where the selected body is
+  defined. It determines outside names, imports, aliases, and the candidates
+  for free-function calls. Argument types may select among those candidates,
+  but do not add functions from the caller. There is no ADL.
+- **Completeness context:** the view of a supplied type at the request that
+  supplies it. It determines which of that type's members and completion
+  facts are available to operations that depend on the argument. This covers
+  field access, method and static-member lookup, construction, and type
+  queries such as `size_of<T>()` and `align_of<T>()`, for HUC and foreign types.
+
+For example, `value->measure()` on a parameter of type `T*` uses `T`'s
+completeness context. A free call `measure(value)` still looks up `measure`
+in the definition context, even though its argument has type `T*`. After a
+callee is selected, its own body follows its own definition context; a method
+call does not import the caller's outside names into the method.
+
+This is not a requirement that a whole type be complete for every member
+call. A method needs its declaration; a layout query needs a complete type.
+The stage rules of section 2 still apply: runtime checks on HUC types may
+wait where specified, but preparation-time queries may not. Foreign-type
+operations never wait for a later C block (C staging section 1).
+
+Each supplied type keeps its view when forwarded through another generic.
+Pointers, arrays, aliases, and dependent types preserve the relevant views
+of their constituent types. A nested request cannot gain a later definition
+just because its helper was declared later or is prepared later. A fresh
+request written after a type completes can supply the completed view.
+Types and members declared by the selected body become available in the
+body's own processing order. Names that do not depend on an argument keep
+the ordinary declaration-order rules; the caller does not make a later
+outside member or `c::` declaration visible to the body.
+
+These views do not change type identity, specialization keys, or emitted
+names. A program-mode specialization still has one prepared body. Record
+the argument-dependent member and completeness requirements of that body,
+including requirements of nested requests. Every request must satisfy them
+under its own supplied views and the stage rules, even when the body was
+prepared earlier. Reuse does not rerun overload selection or compiler effects,
+and it cannot make an unavailable member or incomplete foreign type usable.
+
 ### 3.2 Structure forward declarations
 
 A module-scope forward declaration lets code name a non-generic structure
@@ -307,8 +351,9 @@ fn compute() -> i32 {
   compile-time call still needs the definition first.
 - A function may be forward-declared more than once, with the same
   signature. Function and parameter attributes go only on the definition.
-  The exception is `callconv`, which is part of the signature (HUC0 specification section
-  4.9.3), so every declaration repeats it. Callers above the
+  The exceptions are `callconv` and `export`, which are part of the signature
+  (HUC0 specification section 4.9.3), so every declaration repeats them. Callers
+  above the
   definition need it, because a `gpu_kernel` function cannot be called
   directly (HUC0 specification section 4.9.7). All declarations of one function have
   the same visibility.
@@ -346,7 +391,7 @@ so that generic structures can point to each other.
   carries the binder defaults. Later forward declarations and the
   definition repeat the header without them, as an `impl` header does
   (section 4.2). Attributes go on the definition too, apart from a
-  function's `callconv`, which every declaration repeats.
+  function's `callconv` and `export`, which every declaration repeats.
 - A family may be forward-declared more than once. All its declarations
   have the same visibility. A forward declaration with no definition in the
   file is an error.

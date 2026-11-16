@@ -87,7 +87,8 @@ lifecycle-method-decl-0
 (* copy and drop are reserved words, so the lifecycle methods use this form,
    like fn init. The language specification fixes their signatures:
    fn copy(&self) -> T and fn drop(&mut self) -> void. init takes &mut self.
-   Forward structures have no attributes; forward functions have only callconv.
+   Forward structures have no attributes; forward functions have only callconv
+   and export.
    impl members require bodies; lifecycle declarations must exist in the struct.
    HUC0 has no ordinary overloads. Constructors are the sole exception. *)
 
@@ -141,8 +142,9 @@ attribute-argument-0
    list and are not reserved words. Each built-in attribute defines whether an
    argument is an integer or an option name; an identifier argument in HUC0 is
    an option name, never a variable. Integer attributes require literals.
-   Unknown names, placement, conflicts, and argument ranges are semantic
-   checks (HUC0 specification section 4.9). *)
+   callconv takes the option c or gpu_kernel. export takes no argument and
+   needs callconv(c). Unknown names, placement, conflicts, and argument ranges
+   are semantic checks (HUC0 specification section 4.9). *)
 
 (* ---------- Parameters and blocks ---------- *)
 

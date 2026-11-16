@@ -6,10 +6,10 @@ complete language design; release 0.1 may implement a documented subset. This
 is not a pending proposal.
 
 This document defines how HUC code uses C libraries and how C code calls HUC.
-[Specification section 9](huc0-specification.md#9-foreign-interfaces)
-gives the short form of these rules. The design builds on the LLVM-first
-backend of the [implementation plan](../implementation-plan.md) and adds a Clang
-library embedded in the HUC compiler. C++ interoperability is out of scope.
+[Specification section 9](huc0-specification.md#9-foreign-interfaces) gives the
+short form. The design builds on the LLVM-first backend of the
+[implementation plan](../implementation-plan.md) and adds a Clang library
+embedded in the HUC compiler. C++ interoperability is out of scope.
 
 Core HUC0 keeps preprocessing inside C blocks. [Full HUC0](preprocessing.md)
 adds preprocessing across the source file. Both use the same C integration.
@@ -36,6 +36,9 @@ Key terms:
 - **C block**: an `extern "C"` block whose body is C text.
 - **C unit**: the C translation unit formed by one module's C blocks, in source
   order.
+- **C context**: what a module's HUC code can name through `c::` at some point.
+  It is the C declarations in the module's C blocks above that point, plus the
+  C declarations of the module's imports.
 - **Foreign name**: a C function, type, global, or enumeration constant that
   HUC code reaches through `c::`. A macro is not a foreign name.
 - **Integration layer**: the compiler component that turns uses of foreign
@@ -59,11 +62,13 @@ Key terms:
 4. Only C-representable values cross the boundary by value: scalars, pointers,
    and C types. HUC ownership never crosses implicitly.
 5. HUC's internal calling convention stays private and unfrozen. Only foreign
-   calls and explicit exports follow the C calling convention.
+   calls and functions marked `callconv(c)` follow the C calling convention.
 6. Correctness never depends on inlining.
-7. A program has one C namespace, `c::`, as C has one global namespace at link
-   time.
+7. C names use `c::`, resolved in the current module's C context. External
+   linkage does not make a declaration visible in another module.
 8. A macro is not a C entity, so HUC code cannot read one through `c::`.
+9. HUC code sees C as C code at the same position would. A later C block never
+   changes the meaning of the HUC code above it.
 
 ## 2. C blocks
 
@@ -82,10 +87,15 @@ fn main() -> i32 {
 }
 ```
 
-A C block has no name. Its declarations are reached through `c::`, from any
-module in the program, except `static` ones, which belong to their module
-(section 3.3). A macro is not a C entity (section 5.2); only full HUC0 expands macros in
-HUC text. A single foreign function is a block with one declaration.
+A C block has no name. HUC code below the block reaches its declarations
+through `c::`, and so does a module that imports this one (section 2.2). A
+single foreign function is simply a block with one declaration. Two kinds of C
+name are limited:
+
+- A `static` function or global can be named only in its own module
+  (section 3.3).
+- A macro is not a C entity (section 5.2). Only full HUC0 expands macros in HUC
+  text.
 
 A C block may contain:
 
@@ -94,26 +104,35 @@ A C block may contain:
 - small C helper definitions, for C constructs that HUC cannot use directly
   (section 5.3).
 
-A C block may not contain `#import` or `#pragma clang module import`. Only
-`#include` brings in other C text, and only HUC's own `import` brings in
-modules. Clang accepts both forms, so HUC rejects them itself, during
-preprocessing. Afterward they are gone: in a test, preprocessing replaced an
-`#import` with the header's text, and the output no longer showed the directive.
-The preprocessor still knows each directive's spelling and where it was written,
-so HUC rejects the ones written in the HUC file itself. Inside headers,
-`#import` is allowed, but loading a module is not (section 2.2). In a test, none
-of 113 system headers used these forms, but some use `#include_next`, which must
-keep working.
+**No import directives.** A C block may not contain `#import` or
+`#pragma clang module import`. Only `#include` brings in other C text, and only
+HUC's own `import` brings in modules.
 
-All C blocks use strict C23 (`-std=c23`). In C23, `bool` and `true` are
-keywords, so `<stdbool.h>` defines no macros for them. Strict mode
+- Clang accepts both forms, so HUC rejects them itself, during preprocessing.
+  Afterward they are gone: in a test, preprocessing replaced an `#import` with
+  the header's text, and the output no longer showed the directive.
+- The preprocessor still knows each directive's spelling and where it was
+  written. So HUC rejects the ones written in the HUC file itself.
+- Inside headers, `#import` is allowed, but loading a module is not
+  (section 2.2).
+- In a test, none of 113 system headers used these forms. Some use
+  `#include_next`, which must keep working.
+
+**Strict C23.** All C blocks use strict C23 (`-std=c23`). In C23, `bool` and
+`true` are keywords, so `<stdbool.h>` defines no macros for them. Strict mode
 also does not define `linux` or `unix`. It does hide POSIX names such as
 `fileno`, until a C block defines `_GNU_SOURCE` or `_POSIX_C_SOURCE` above the
 header.
 
-A C block appears only at module scope. In core HUC0, use `#if` inside the
-block to select C code. In full HUC0, preprocessing can also select whole
-C blocks; [Preprocessing](preprocessing.md) defines the order.
+One exception follows the platform. Where Clang's own driver turns on vendor
+extensions for a target by default, HUC turns them on too. On Windows with
+Microsoft's headers, these are the Microsoft extensions, which those headers
+are written for.
+
+**Module scope only.** A C block appears only at module scope. In core HUC0,
+use `#if` inside the block to select C code. In full HUC0, preprocessing can
+also select whole C blocks; [Preprocessing](preprocessing.md) defines the
+order.
 
 ```huc
 extern "C" {
@@ -123,12 +142,11 @@ extern "C" {
 }
 ```
 
-After any full-source preprocessing, the compiler finds the end of a block by
-scanning its text as C tokens. It
-skips C comments, strings, and character constants, and it counts braces. It
-does not itself evaluate `#if`. In core HUC0, braces must balance across all
-raw branches. This valid C is therefore an error in a core C block; move it
-into a header:
+**Where a block ends.** After any full-source preprocessing, the compiler finds
+the end of a block by scanning its text as C tokens. It skips C comments,
+strings, and character constants, and it counts braces. It does not evaluate
+`#if` itself. So in core HUC0, braces must balance across all raw branches.
+This valid C is therefore an error in a core C block; move it into a header:
 
 ```c
 #ifdef A
@@ -140,56 +158,110 @@ struct t {
 };
 ```
 
-A quoted `#include` resolves relative to the source file that contains the
-block. Flattened HUC0 merges modules from different folders, so the dependency
-record keeps each module's directory (section 8).
+**Quoted includes.** A quoted `#include` resolves relative to the source file
+that contains the block. Flattened HUC0 merges modules from different folders,
+so the dependency record keeps each module's directory (section 8).
 
-### 2.1 C blocks are read first
+**File and line.** In a C block, `__FILE__` and `__LINE__` give the HUC0 source
+file and the line in that file. C diagnostics use the same positions. A `#line`
+directive in the block changes them, as in C. Flattened HUC0 holds blocks that
+were copied from other files, so its producer writes a `#line` directive above
+each copied block. The block then keeps its values.
 
-Before checking HUC code, the compiler finds the C blocks in every loaded
-module. For full HUC0, it first preprocesses each module after loading its
-imports. Clang then parses C units in import order, each starting from its
-imported C declarations and macros (section 2.2). Import cycles are errors.
+### 2.1 C blocks are read in order
 
-All C blocks in a module form one C translation unit, in source order. Clang
-parses it for the build's target, include paths, and preprocessor definitions.
-Macros defined in an earlier block are visible in later blocks of the same
-module, as in a C file with several includes. They reach other modules' C text
-only through imports (section 2.2).
+A module is read from top to bottom, and HUC code sees only the C blocks above
+it. The compiler may parse a module's whole C unit at once (section 7.1). Even
+so, a later block never changes the meaning of the HUC code above it.
 
-A C name means what it means at the end of its C unit. So `c::name` works in
-any module, at any position, and does not depend on import order:
+- All C blocks of a module form one C translation unit, in source order. Each
+  block continues the blocks above it.
+- Each block holds whole declarations. A declaration or a preprocessor
+  conditional that starts in one block and ends in another is an error.
+- The unit starts from the C declarations and macros of the module's imports
+  (section 2.2). Import cycles are errors.
+- A macro defined in one block reaches the later blocks of that module. It
+  reaches other modules only through imports.
+- In full HUC0, each module is preprocessed first, after its imports are
+  loaded.
+
+**HUC code sees C as C code at that position would.** A `c::` name can be used
+only when a C block above the use, or an import, declares it. HUC code then
+sees the entity as C knows it at that point:
+
+| C entity | What HUC code at that point can do |
+|---|---|
+| A function or global declared above | Use it. Its definition may come in a later block, or from a library. |
+| A structure or union whose definition is above | Everything: `size_of`, fields, and values. |
+| A structure or union that is only declared above | What an incomplete type allows, such as a pointer to it. A later definition does not help the code above it. |
+| A name declared only in a later block | Nothing. The name is not declared yet. |
 
 ```huc
-// app/io.huc0
-module app.io;
+module app.main;
 
 extern "C" {
-    #include <stdio.h>
+    int read_value(void);
+    struct node;
+}
+
+fn read() -> i32 {
+    return c::read_value(); // Valid: declared above, defined below.
+}
+
+fn early_size() -> usize {
+    return size_of<c::struct_node>(); // Error: node is not complete here.
+}
+
+fn early_call() -> i32 {
+    return c::late(); // Error: late is not declared yet.
+}
+
+extern "C" {
+    struct node { int value; };
+    int read_value(void) { return 7; }
+    int late(void);
+}
+
+fn later_size() -> usize {
+    return size_of<c::struct_node>(); // Valid: the definition is above.
 }
 ```
 
-```huc
-// app/logger.huc0: no C block, and no import of app.io
-module app.logger;
+C and C++ treat this code the same way. In a test, both rejected the early
+`sizeof` as applied to an incomplete type. HUC's own structures follow a
+different rule for their layout (HUC0 specification section 4.6.2), because a
+method written inside a structure must be able to use its own type. A C type
+has no HUC methods inside it, so it needs no such rule.
 
-pub fn log(text: c8*) -> void {
-    c::puts(text);
-}
-```
+More details:
 
-The cost is that `app.logger` depends on something it cannot see. It breaks if
-the program stops loading `app.io`, or if `app.io` stops including `<stdio.h>`.
-A module should include what it uses, but the compiler does not require it.
+- **Headers.** A header's declarations become available below the block that
+  includes the header.
+- **Removed text.** Text that the preprocessor removes declares nothing. In
+  full HUC0, this means the text that remains after full-source preprocessing.
+- **Imports.** Imports come before a module's body. So imported C declarations
+  are available from its start, as complete as the imported module left them.
+- **No other modules.** There is no lookup through unrelated modules. A module
+  that uses `c::puts` must include `<stdio.h>` in a C block above the use, or
+  get it from an import. Another module that includes it does not count,
+  whichever module the compiler reads first.
+- **Aliases.** A type alias names a type. It does not fix whether that type is
+  complete. An alias written above a structure's definition can be used for
+  field access below it, as a C `typedef` can. Each operation that needs a
+  complete type asks at its own position.
+- **Diagnostics.** An error should point to the later declaration or
+  definition when there is one. Otherwise it should suggest an include or an
+  import.
+- **The whole unit, at the end.** When a module ends, its C unit is complete,
+  and C's end-of-unit rules apply. For example, a tentative definition such as
+  `int count;` becomes a definition. Importers receive that whole unit
+  (section 2.2), and it is compiled as one translation unit (section 7.2). None
+  of this changes the HUC code above.
 
-Program-wide lookup makes the loaded C units build inputs even for modules
-without a direct import. The static-ownership exception still applies.
-
-Declarations that HUC code never uses need not be imported or lowered into HUC,
-though Clang still preprocesses and parses them. A C construct that HUC cannot
-yet represent is diagnosed only when HUC code uses it, so including a large
-header such as `<stdio.h>` never fails merely because some declaration in it is
-unsupported.
+Declarations that HUC code never uses need not be lowered into HUC, though
+Clang still preprocesses and parses them. An unsupported C construct is
+diagnosed only when HUC code uses it. So a large header never fails merely
+because one unused declaration in it is unsupported.
 
 ### 2.2 Imports: modules act as header units
 
@@ -203,16 +275,34 @@ Inside C blocks, a HUC module follows the rules of a C++20 header unit:
   Macros are not declarations, so unlike section 3.2, this waits until the
   macro is used.
 - `pub import` passes on C declarations as well as macros, and a private
-  import passes on neither, as with other HUC names (HUC0 specification section 2.1). C++ header units have no private imports, so this is HUC's own rule.
+  import passes on neither, as with other HUC names (HUC0 specification section
+  2.1). C++ header units have no private imports, so this is HUC's own rule.
 
 Macros and declarations travel together, because include guards are macros.
 After `import std.c;`, your own `#include <stdio.h>` is skipped by its guard,
 and your C block still sees `FILE`.
 
 So a feature macro must be set early. `#define _GNU_SOURCE` after an import has
-no effect on headers that import already included. The result is an undeclared
-name, not wrong code. Set it in the module that first includes the header, or in
-the build settings.
+no effect on headers that the import already included. The result is an
+undeclared name, not wrong code. Set the macro in the module that first
+includes the header, or in the build settings.
+
+**Definitions stay with their module.** An import brings declarations, not a
+second copy of the code. A function or global with external linkage that a
+module's C unit defines is emitted once, with that unit. A tentative
+definition, such as `int count;`, counts as a definition here. An importer only
+declares these names, so its C code and its HUC code use the one object. This
+is HUC's own rule: a C++ header unit has no object code of its own. A `static`
+function or global is different, because each module that uses it has its own
+copy (section 3.3).
+
+`inline` does not remove this ownership rule. In C23, an `extern inline`
+definition can provide an external definition, as can an inline function
+with another declaration that requires external emission. Such a definition
+stays with its owner. A non-defining inline body may be available in importers
+for optimization, but does not provide another external symbol. A call that
+is not inlined still needs the external definition required by C. Internal
+`static inline` functions keep the per-unit rule of section 3.3.
 
 Clang's module files already do this for plain C. In a test, they carried macros
 and types, kept the importer's macros out, and still emitted inline function
@@ -233,54 +323,40 @@ written, as it does for C blocks (section 2).
 
 ## 3. C names in HUC
 
-### 3.1 One `c::` namespace
+### 3.1 The module's `c::` context
 
-There is no `module::c::name`. C blocks take no `pub`: their external
-declarations are already visible to the whole program, and `static` ones belong
-to their module (section 3.3). `pub` still applies to HUC declarations. `c` is
-reserved as a namespace name, so `import app.c;` needs another alias.
+There is no `module::c::name`. Each module uses the same spelling, `c::`, for
+its own C context: the declarations of its C blocks and of its imports.
 
-`c::name` looks in two places, in this order:
+- C blocks take no `pub`. Imports and re-exports decide which other modules
+  receive their declarations.
+- A `static` function or global stays with its module (section 3.3).
+- `c` is reserved as a namespace name, so `import app.c;` needs another alias.
 
-1. **This module's C blocks, including what they import (section 2.2).** So
-   `c::name` first means what `name` means in C from this module. C's own rules
-   apply here, and each name has one meaning in a module's scope (section 3.2).
-2. **C declarations from the whole program.** C has no such step, because a C
-   file sees only what it includes.
+Lookup uses the declarations above the use and the imported ones, as C knows
+them at that point (section 2.1). There is no program-wide fallback. External
+linkage connects declarations when the program is linked; it does not declare a
+name in every module.
 
-Step 1 is how C itself tells names apart: by file. Two C files can define
-`LIMIT` with different types, because an enumeration constant does not exist in
-the compiled program. In a test, the object files held no symbol named `LIMIT`.
-One C file that sees both definitions is an error, and so is a module that
-imports both. That error comes at the import, even if nothing uses the name.
+**When two declarations are one entity.** This is a separate question from
+whether a name is available. Declarations from different C units count as one
+entity only under these rules:
 
-Step 1 also means another module cannot break a module's own names:
+- **Types:** all complete definitions must be compatible under C's rule for
+  types in different translation units, and have the same layout from Clang. A
+  declaration with no body joins that entity only if all those complete
+  definitions agree. It never bridges two incompatible definitions. The check
+  of section 4.3 applies even when one of the units gives this module no name.
+- **External functions and globals:** the resolved link names and the C types
+  must agree.
+- **Enumeration constants:** the value and the C type must agree.
+- **`static` functions and globals:** a declaration matches only itself, and
+  only its own module's HUC code can name it.
 
-```c
-static inline int helper(void) { return 1; } // library A
-static inline int helper(void) { return 2; } // library B
-```
-
-Each library's own `c::helper()` means its own function.
-
-Step 2 is where C units can disagree:
-
-- **Types** count as one entity when all their complete definitions agree:
-  compatible under C's rule for types in different translation units, with the
-  same layout from Clang. A declaration with no body, such as `struct node;`,
-  joins that entity only if every complete definition of the name agrees.
-  Otherwise it matches none of them, and mixing it with one of them is a
-  compile-time error.
-- **External functions and globals** count as one entity when they have the
-  same link name and compatible types.
-- **Enumeration constants** count as one entity when they have the same value
-  and the same C type.
-- **`static` functions and globals** are never found this way. Each belongs to
-  one module, and naming it from another module is an error (section 3.3).
-- Anything that disagrees is ambiguous, and using the name is a compile-time
-  error. Inside a module's scope, a disagreement is already an error at the
-  import. A module that imports neither definition has no import to report, so
-  it gets the error where it uses the name.
+A disagreement inside one module's C context is an error under section 3.2. A C
+unit outside that context gives the module no names, and it does not complete
+the module's incomplete types. The linked program must still follow C's rules
+across units (section 3.5).
 
 Comparing text would be wrong in both directions. On x86-64 Linux,
 `_FILE_OFFSET_BITS=64` changes the text of `struct stat` while its size stays
@@ -288,7 +364,7 @@ Comparing text would be wrong in both directions. On x86-64 Linux,
 Clang has a public check for structural equivalence
 (`StructuralEquivalenceContext`), and the layout check comes on top of it.
 
-An ambiguous name is resolved by giving it a unique name in a C block, which
+A name that clashes is resolved by giving it a unique name in a C block, which
 still sees its own definitions:
 
 ```huc
@@ -299,15 +375,16 @@ extern "C" {
 }
 ```
 
-Another module can then use `c::a_node` (section 4.3). A conflicting function is
-renamed with a helper (section 5.3), or wrapped in a HUC function.
+A module that imports this declaration can then use `c::a_node` (section 4.3).
+A conflicting function is renamed with a helper (section 5.3), or wrapped in
+a HUC function.
 
 ### 3.2 One meaning per name in a module's scope
 
-A module's scope, meaning its C blocks and what they import, must not hold two
-different C declarations of one name. This covers `static` functions and
-globals, enumeration constants, types, and external functions and globals. It is
-a compile-time error even if nothing uses the name, as in one C file:
+A module's C context must not hold two different C declarations of one name.
+This covers `static` functions and globals, enumeration constants, types, and
+external functions and globals. It is a compile-time error even if nothing uses
+the name, as in one C file:
 
 - Declaring one that an import already brings is a redefinition error.
 - Importing two modules that bring different ones is an error at the import
@@ -318,8 +395,8 @@ A module brings its own C declarations and those it passes on through
 `X` and `Y` define `struct node` differently, a module that imports both `W1`
 and `W2` gets the error at its import of `W2`.
 
-Two declarations are not different when they are one entity under step 2's
-rules. So these do not clash:
+Two declarations are not different when they are one entity under section 3.1.
+So these do not clash:
 
 - the same declaration reaching a module through two imports, such as one
   header included by both with the same macro settings;
@@ -356,6 +433,15 @@ same counter as the module's C blocks. As in C, each module that uses a `static`
 function has its own copy. In a test, a `static` function with a counter kept a
 separate count per file under plain `#include`, a C++20 header unit, and Clang's
 module files.
+
+**A used `static` function needs its definition.** C requires a `static`
+function that is used to be defined in the same translation unit. HUC applies
+this whether C code or HUC code uses the function. The definition may come in a
+later block. If the module's C unit ends without one, that is a compile-time
+error, reported at the use. Otherwise the call would be left to the linker. In
+a test, Clang emitted an ordinary external declaration for such a function,
+and that can bind to an unrelated function of the same name in another object
+file. Clang itself only warns, and only when C code is the user.
 
 If an import already brought the header, the module's own `#include` of it is
 skipped by its guard, so the `static` function belongs to the imported module,
@@ -416,8 +502,9 @@ C wrapper, which uses the caller's C-unit copy.
 
 ### 3.5 C's own rules still apply
 
-HUC diagnoses only ambiguous `c::` names, when they are used. Separately, every
-C unit and the linked program stay subject to C's rules. C allows the same
+HUC checks declaration availability at each `c::` use and checks conflicting
+imports under section 3.2. Separately, every C unit and the linked program
+stay subject to C's rules. C allows the same
 `struct` tag or `static` name in several files. It does not allow incompatible
 declarations of one external function, even if HUC never names that function. In
 a test, such declarations compiled and linked with no warning, which is
@@ -447,8 +534,9 @@ path, such as `action.__sigaction_handler.sa_handler`, or a helper
 ### 3.7 C constants
 
 Clang evaluates enumeration constants. In HUC expressions, a foreign constant
-acts like an unsuffixed numeric literal (HUC0 specification section 5.2.1): it takes its type
-from context and must fit. Without context it has its C type, mapped to HUC.
+acts like an unsuffixed numeric literal (HUC0 specification section 5.2.1): it
+takes its type from context and must fit. Without context it has its C type,
+mapped to HUC.
 
 ```huc
 extern "C" { enum { LIMIT = 4 }; }
@@ -492,8 +580,9 @@ bit-field positions always come from Clang.
   `mut T*`.
 - `volatile` disappears from pointer types. `volatile T*` becomes `mut T*`, and
   `const volatile T*` becomes `T*`. No conversion is involved (section 4.2).
-- `void*` becomes `mut u8*`, and `const void*` becomes `u8*`. HUC0 specification section 5.3
-  lets `u8*` view any object. Other pointers convert explicitly with `ptr_as`.
+- `void*` becomes `mut u8*`, and `const void*` becomes `u8*`. HUC0 specification
+  section 5.3 lets `u8*` view any object. Other pointers convert explicitly with
+  `ptr_as`.
 - A string literal converts to `c8*`. It is read-only, and it always has a zero
   byte after its last byte, so it is a valid C string. Adjacent literals
   concatenate first. To pass a literal to a C function that declares `char*`
@@ -515,8 +604,8 @@ Two kinds of type need a rule, because HUC must be able to write every type
 down.
 
 **A writable pointer inside a pointer.** A type's `mut` applies to the pointee
-of its last `*` (HUC0 specification section 4.7.1). A pointer to a pointer raises two
-questions, and one `mut` cannot answer both, so HUC adds parentheses:
+of its last `*` (HUC0 specification section 4.7.1). A pointer to a pointer
+raises two questions, and one `mut` cannot answer both, so HUC adds parentheses:
 
 | C | Can you change the inner pointer? | Can you change the text? | HUC |
 |---|---|---|---|
@@ -546,6 +635,8 @@ extern "C" {
     typedef void (*handler_fn)(int);
     enum { my_sigint = SIGINT };
 }
+
+fn [callconv(c)] on_interrupt(signal: i32) -> void { }
 
 let old: c::handler_fn = c::signal(c::my_sigint, on_interrupt);
 ```
@@ -587,10 +678,11 @@ The cost is that the programmer must remember to use them, because plain `*p`
 stays legal.
 
 **Properties that cannot go through a pointer.** Under-aligned fields of packed
-records (HUC0 specification section 4.9.5) and bit-fields (section 4.4) can only be read and
-written by name. `&` is a compile-time error. A C pointer to under-aligned data
-has no HUC type, so using one is a compile-time error at first; use a helper
-(section 5.3). `_Atomic` types are also unsupported at first.
+records (HUC0 specification section 4.9.5) and bit-fields (section 4.4) can only
+be read and written by name. `&` is a compile-time error. A C pointer to
+under-aligned data has no HUC type, so using one is a compile-time error at
+first; use a helper (section 5.3). `_Atomic` types are also unsupported at
+first.
 
 ### 4.3 Type identity
 
@@ -609,8 +701,8 @@ they stay two types. `typedef struct node a_node;` in one unit and
 `typedef struct node b_node;` in the other give `c::a_node` and `c::b_node`.
 `c::struct_node` means the module's own type in a module whose C blocks declare
 or import one. A module that imports both gets an error at the import
-(section 3.2), and in a module that sees neither, `c::struct_node` is
-ambiguous.
+(section 3.2). In a module with no declaration of that name, `c::struct_node`
+is undeclared; it does not search either unit.
 
 C's compatibility does not chain:
 
@@ -643,12 +735,12 @@ skipped by its guard (section 2.2).
 
 ### 4.4 Bit-fields
 
-A foreign bit-field uses the same lowering as a HUC `bits` field (HUC0 specification section
-4.9.6), with the layout Clang computes for the real C record. Its reads,
-writes, and compound assignments follow that section. A C `char` bit-field
-becomes `i8` or `u8`, following the signedness of the target's `char`, because
-that section rejects character types. Applying `&` to a bit-field is a
-compile-time error in HUC as in C.
+A foreign bit-field uses the same lowering as a HUC `bits` field (HUC0
+specification section 4.9.6), with the layout Clang computes for the real C
+record. Its reads, writes, and compound assignments follow that section. A C
+`char` bit-field becomes `i8` or `u8`, following the signedness of the target's
+`char`, because that section rejects character types. Applying `&` to a
+bit-field is a compile-time error in HUC as in C.
 
 An access touches only the bytes that hold part of its run of adjacent
 bit-fields. A store keeps the other bit-fields there and never touches a plain
@@ -693,9 +785,9 @@ A variadic call has two additional rules:
 ### 5.2 Macros
 
 **A macro is not a C entity.** `c::` names only real C entities: functions,
-types, globals, and enumeration constants. In core HUC0, a macro cannot be
-read from HUC code, so `c::EOF` is an unknown name. The compiler knows the macro table, so the error
-can say more:
+types, globals, and enumeration constants. In core HUC0, a macro cannot be read
+from HUC code, so `c::EOF` is an unknown name. The compiler knows the macro
+table, so the error can say more:
 
 ```text
 error: unknown C entity 'EOF'
@@ -799,36 +891,107 @@ another module's helper with the same name cannot break it (sections 3.1 and
 
 ### 6.1 Values crossing into C
 
-C has no destructors and no destructive moves. Only C-representable values
-cross the boundary by value (principle 4). A Basic HUC structure does not
-qualify merely because it is Basic: it has no defined C representation, even
-when its layout matches a C structure (HUC0 specification section 9). An Advanced HUC value
-can reach C only by pointer, or through an export designed for it
-(section 6.2).
+C has no destructors and no destructive moves. Only C-representable values cross
+the boundary by value (principle 4). A Basic HUC structure does not qualify
+merely because it is Basic: it has no defined C representation, even when its
+layout matches a C structure (HUC0 specification section 9). An Advanced HUC
+value can reach C only by pointer, or through an export designed for it (section
+6.4).
 
 Resources returned by C arrive as raw pointers or handles. Wrap them in
 concrete HUC structures whose `drop` methods release the resources. The
 [value-semantics guide](value-semantics.md) shows resource-owning structures.
 
-### 6.2 Exports
+### 6.2 C-ABI functions
 
-HUC functions are callable from C only when explicitly exported. An export has
-a stable C symbol name and a C-representable signature. Advanced types cross as
-opaque pointers, with exported functions for destroying and copying them where
-needed.
+A HUC function uses HUC's private calling convention unless it is marked
+`callconv(c)`. A marked function uses the target's C ABI:
 
-Each export documents who owns each value. A C caller that passes a value to a
-HUC function that consumes it must treat its own copy as gone, because C does
-not mark it inactive. The export syntax is still to be decided.
+```huc
+fn [callconv(c)] add_one(value: i32) -> i32 {
+    return value + 1;
+}
+```
+
+C can call a marked function through a function pointer (section 6.3). With
+`export`, C can also call it by name (section 6.4). The compiler creates no
+adapter around a second, native implementation: the marked function is the one
+function, with one address. Its body is ordinary HUC code. It can use
+structures, arrays, methods, and cleanup, and it can call ordinary HUC
+functions. HUC code calls it directly, like any function, with HUC's normal
+evaluation order.
+
+`callconv(c)` applies to a module-scope free function. At first it does not
+apply to methods, static member functions, constructors, or lifecycle methods;
+a free function can call those. It cannot be combined with
+`callconv(gpu_kernel)`, and it cannot be applied to `main`, which keeps its
+driver contract. Like every `callconv`, it is repeated on each forward
+declaration (HUC0 specification section 2.2.1). `inline`, `noinline`, `cold`,
+and `noalias` keep their rules for HUC calls. A `noalias` promise also binds C
+callers; no runtime check is added.
+
+Without `export`, the function has no C name. So it cannot clash with a C
+symbol, or with a function in another module.
+
+**Signature.** A marked function has a fixed parameter list. Each parameter
+type and the result type must be a type that the C-to-HUC mapping of section
+4.1 can produce:
+
+| HUC type | C type on the selected target |
+|---|---|
+| `bool` | `_Bool` |
+| `c8` | `char` |
+| `i8` to `i64`, `u8` to `u64` | The exact-width C integer type |
+| `isize`, `usize` | The signed pointer-sized integer type, and `size_t` |
+| `f32`, `f64` | `float` and `double` |
+| A raw pointer to a type that C can name: one of the above, a C type, an array of them, or another such pointer | The matching C data pointer |
+| `u8*` and `mut u8*` | Also `const void*` and `void*` |
+| `void`, as a result only | `void` |
+
+A type alias is resolved first. A C enumeration type counts as the integer
+type that it maps to. A scalar with no C representation on the target is a
+diagnostic, not an approximate conversion.
+
+A pointer to a HUC structure is rejected. C cannot name that type, so no C
+declaration could ever match it. Take `mut u8*` and cast inside the body with
+`ptr_as`, as the context example in section 6.3 does. A pointer may still carry
+the address of a HUC object; it does not expose the object's layout.
+
+Not allowed at first:
+
+- structures, unions, and arrays by value, whether HUC or C types;
+- `never` results and variadic parameter lists;
+- function-pointer parameters and results;
+- C calling conventions other than the target's default.
+
+These limits apply only to functions that HUC defines with `callconv(c)`.
+Calling C functions with richer signatures works as before (section 5.1).
+
+**Matching a C declaration.** A C function-pointer type or a C prototype
+matches a marked function only when all of these hold:
+
+1. The C signature has a fixed parameter list and uses the target's default C
+   ABI.
+2. Its parameters and result map to exactly the HUC signature under section
+   4.1, including pointer permissions.
+3. Its ABI lowering equals the function's own lowering, including parameter
+   and result extension.
+
+Equal sizes or equal LLVM types are not enough. Nothing is converted: there is
+no integer conversion, no change of pointer permission, and no reordering of
+arguments. A mismatch is a diagnostic.
 
 ### 6.3 Callbacks and function pointers
 
-A HUC function can be passed by name to a C parameter of function-pointer
-type. The integration layer generates an entry point with the C signature and
-passes its address. The HUC function's signature must be C-representable.
+Where C expects a function pointer, name a `callconv(c)` function that matches
+the pointer's type (section 6.2). HUC supplies the function's address:
 
 ```huc
-fn compare(left: u8*, right: u8*) -> i32 {
+extern "C" {
+    #include <stdlib.h>
+}
+
+fn [callconv(c)] compare(left: u8*, right: u8*) -> i32 {
     let a: i32 = *ptr_as<i32*>(left);
     let b: i32 = *ptr_as<i32*>(right);
     return a < b ? -1 : (a > b ? 1 : 0);
@@ -837,15 +1000,148 @@ fn compare(left: u8*, right: u8*) -> i32 {
 c::qsort(ptr_as<mut u8*>(&items[0]), count, size_of<i32>(), compare);
 ```
 
-Each pair of a HUC function and a C function type has one entry point, which
-lasts for the whole program. So repeated conversions give the same address,
-and C can store it and compare it.
+`qsort` calls the pointer, not the name, so C needs no prototype for `compare`.
+
+- **Where a function name becomes a pointer.** Only where a C function-pointer
+  type is expected: a C function-pointer parameter, a typed `let`, or a typed
+  assignment. This adds no general HUC function type, and unary `&` does not
+  take a function's address.
+- **One address.** Every binding of one function gives the same address, for
+  the whole program. There is no separate entry point for each pair of
+  function and C type. So C can store the pointer and compare it.
+- **An unmarked function is an error.** A function without `callconv(c)`
+  cannot be passed, even on a target where the two conventions happen to be the
+  same. To keep a native function unchanged, write the boundary by hand:
+
+```huc
+fn ordinary(value: i32) -> i32 { return value + 1; }
+
+fn [callconv(c)] ordinary_for_c(value: i32) -> i32 {
+    return ordinary(value);
+}
+```
+
+**State through a context pointer.** A callback has no captured environment
+and no hidden receiver. Pass state as a C `void*`, which is `mut u8*` in HUC:
+
+```huc
+module app;
+
+extern "C" {
+    #include <stdint.h>
+
+    typedef int32_t (*accumulate_fn)(void*, int32_t);
+
+    static int32_t invoke(accumulate_fn callback, void* context,
+                          int32_t value) {
+        return callback(context, value);
+    }
+}
+
+struct Counter {
+    let mut total: i32;
+}
+
+fn [callconv(c)] accumulate(context: mut u8*, amount: i32) -> i32 {
+    let counter: mut Counter* = ptr_as<mut Counter*>(context);
+    counter->total += amount;
+    return counter->total;
+}
+
+fn main() -> i32 {
+    let mut counter: Counter = Counter(0);
+    let total: i32 = c::invoke(accumulate, ptr_as<mut u8*>(&counter), 7);
+    return total == 7 ? 0 : 1;
+}
+```
+
+`invoke` calls the callback before it returns, so `counter` is still alive. If
+a C API stores the context for later, the program must keep that storage alive,
+and at the same address, until the last callback has run. A function pointer
+does not keep any data alive.
+
+**When callbacks run.** A callback may reenter HUC from inside a C call, or
+arrive on a thread that C created. `callconv(c)` adds no locking, thread setup,
+or runtime start-up. A signal handler has its own limits; being callable from C
+does not make a function safe in a signal handler. Pointer validity,
+alignment, permissions, ownership, and data races remain the programmer's
+responsibility.
 
 Function-pointer values that come from C keep their C type. HUC code may store,
 pass, compare, and call them; a call is lowered using Clang's description of
 the signature. General HUC function types are a separate design.
 
-### 6.4 Non-local exits
+### 6.4 Exports
+
+`export` gives a `callconv(c)` function a C name, so that C code can call it by
+name:
+
+```huc
+module app;
+
+extern "C" {
+    #include <stdint.h>
+
+    int32_t app_add_one(int32_t value);
+
+    static int32_t call_it(void) {
+        return app_add_one(41);
+    }
+}
+
+fn [callconv(c), export] app_add_one(value: i32) -> i32 {
+    return value + 1;
+}
+
+fn main() -> i32 {
+    return c::call_it() == 42 ? 0 : 1;
+}
+```
+
+Clang compiles the call against the C prototype, and linking resolves it to
+the HUC definition. A separately compiled C file can use the same prototype
+from a header. HUC does not generate that header.
+
+- **Needs `callconv(c)`.** `export` alone is an error. It has the same limits:
+  a module-scope free function, and not `main`. Like `callconv`, it is repeated
+  on each forward declaration.
+- **The C name is the declared name.** The symbol is the one that a C
+  declaration of that identifier gets on the target, with the target's normal
+  C symbol decoration. There is no module prefix and no HUC name mangling. HUC
+  code still uses the HUC name, such as `app::app_add_one`. Other export names,
+  assembler labels, and symbol versions are not provided.
+- **`pub` is separate.** `pub` decides which HUC files may name the function.
+  `export` decides whether C may. Each works without the other.
+- **One name in the whole program.** Two exported functions with the same name
+  conflict, even in different modules, and even when neither is `pub`. An
+  exported function and a C definition of the same symbol conflict too. Use a
+  library or application prefix, such as `app_`. The linker reports a clash
+  with an object that the compiler does not see.
+- **Allowed names.** The name must not be a C keyword, because C could not
+  declare it. A name that starts with an underscore is allowed; kernels and
+  runtimes need names such as `_start`. A name that a C library also defines,
+  such as `index` or `log`, replaces that library function for the whole
+  program. In a test, another library's call to `index` then reached the
+  program's own function, with no warning. Avoiding such names is the
+  programmer's responsibility, as in C.
+- **Always emitted.** The definition is kept even when no HUC code calls it, or
+  when every HUC call is inlined.
+- **C declarations stay explicit.** An export adds no declaration to any C
+  block, and no `c::` name. C code needs a prototype before it calls the
+  function, and a `c::` use needs an earlier or imported C declaration
+  (section 2.1). When the compiler sees a C declaration of an exported symbol,
+  it checks that declaration against the HUC definition under section 6.2. The
+  check uses the resolved link name, so it covers a C declaration with another
+  spelling and an `__asm__` label.
+- **Libraries.** Static-library extraction and shared-library export tables
+  remain the toolchain's job. `export` does not create a library build mode.
+
+Advanced values cross as opaque pointers, with exported functions for
+destroying and copying them where needed. Each export documents who owns each
+value. A C caller that passes a value to a HUC function that consumes it must
+treat its own copy as gone, because C does not mark it inactive.
+
+### 6.5 Non-local exits
 
 HUC has no exceptions, so nothing unwinds across the boundary. A `panic` inside
 a callback terminates the process.
@@ -863,8 +1159,9 @@ that reports errors by `longjmp`, such as libpng, needs a helper that calls
 ```text
 HUC0 root and imports, plus explicit build inputs
     -> full-source preprocessing when --full is selected
-    -> parse each C unit with embedded Clang
-    -> check and lower HUC0; compile each C unit
+    -> for each module: Clang parses its C unit once; then HUC code is checked
+       top to bottom, each use against the C declarations above it
+    -> lower HUC0; compile each module's complete C unit
     -> HUC LLVM module + one LLVM module per C unit
     -> link IR, optimize, emit an object
     -> link the configured C libraries and objects
@@ -872,10 +1169,31 @@ HUC0 root and imports, plus explicit build inputs
 
 ### 7.1 Source and module context
 
-C blocks remain C text. A root file can hold several namespace sections;
-blocks in one module form that module's C unit. Each `c::` use is resolved in
-its section's C context. Types, layouts, qualifiers, and link names come from
-Clang, never from an unverified reconstruction of a C signature.
+C blocks remain C text. A root file can hold several namespace sections; the
+blocks of one module form that module's C unit, in file order. Each `c::` use
+is resolved in its module's C context at that position (section 2.1). A later
+section of the same module keeps the C declarations of its earlier sections.
+Switching to another module does not import them. Types, layouts, qualifiers,
+and link names come from Clang, never from an unverified reconstruction of a C
+signature.
+
+**Reading in order.** Clang must answer for the C declarations above a use,
+without the later blocks. The compiler parses each module's C unit once, as
+one ordinary translation unit. While Clang parses, the compiler records the
+block of each declaration, each definition, and each type that becomes
+complete. It answers every `c::` use from that record, for the position of the
+use.
+
+- **Each block is its own file.** Clang reads the blocks as files included one
+  after another. So Clang itself reports a preprocessor conditional, a macro
+  call, or a comment that runs past the end of a block.
+- **Declarations need a check.** In a test, Clang accepted `int x` at the end
+  of one included file and `= 3;` at the start of the next. The compiler
+  rejects such a declaration itself (section 2.1).
+- **Not Clang's incremental mode.** That mode reads input in pieces, but it
+  ends a small translation unit after every piece. In a test, `int values[];`
+  in one piece and `int values[4];` in the next was a redefinition error. One
+  C file accepts both lines, and so must two C blocks.
 
 Two external declarations denote one entity only when both the resolved link
 name and the C types agree (section 3.1). Equal C spellings and signatures do
@@ -917,6 +1235,29 @@ joins the modules in four steps:
    own function-local statics.
 4. **Restore internal linkage.** Make the symbols from step 2 internal again.
 
+**One definition per symbol.** An importer's C unit loads the imported module's
+declarations from a module file. Left alone, Clang emits that module's external
+definitions again in every importer. In a test, an importer's LLVM module
+defined all three kinds again: a function, an initialized global, and a
+tentative definition. Joining it with the owner's module failed with a
+duplicate symbol. So the compiler holds these definitions back in importers,
+and each one comes only from the unit that wrote it (section 2.2). This also
+covers externally defining inline functions; testing only for the `inline`
+specifier is not enough. Clang's `-fmodules-codegen` option does not cover all
+of these cases, including globals and C `extern inline` definitions.
+
+For example, the owner emits this external definition once, and an importer
+must not emit it again:
+
+```c
+extern inline int plus_one(int value) { return value + 1; }
+```
+
+Use Clang's semantic linkage and emission classification, including the C
+dialect, attributes, and redeclarations. Do not turn an external function into
+a private copy to avoid a duplicate: that would change its address and any
+associated state. Optimization-only bodies must remain non-emitting copies.
+
 Clang supplies:
 
 - declarations, types, and record layouts, including bit-field positions;
@@ -926,17 +1267,48 @@ Clang supplies:
   attributes;
 - LLVM IR for `static inline` functions and helper definitions.
 
+A `callconv(c)` function is lowered with the C ABI from the start. Clang's ABI
+classification supplies the lowering of its parameters and result, and those
+ABI attributes must agree between the definition and every call. No adapter,
+thunk, or trampoline is generated. An exported function has external linkage
+under its C name. Any other `callconv(c)` function has internal linkage, and it
+is kept while its address is taken.
+
+**One target description.** HUC's module and each C unit's module use the same
+target triple and data layout, both taken from Clang's description of the
+target. HUC functions also carry the default attributes that Clang gives C
+functions on that target, such as the CPU and its features. LLVM can refuse to
+inline one function into another when these attributes differ, and its linker
+only warns when two modules disagree about the data layout.
+
 The final module is optimized as one unit, so C helpers can be inlined into
 HUC code and the reverse. That is an opportunity; correctness does not rely on
 it.
+
+**Errors found late.** Clang and LLVM find some C errors only while they
+generate code. One example is an inline-assembly operand that does not fit its
+constraint. In a test, such a function passed parsing and IR generation, and
+failed only when the object file was written. This is still a compile-time
+error: it stops the compilation, and its message points at the C source line.
+Neither comes for free. By default, LLVM only prints such a message and goes
+on. It also gives the position as a number that only the C unit it came from
+can decode: in a test outside Clang, the message said "at line 34" for an
+error on line 2. So the compiler installs its own handler, and it keeps each
+position decodable after the modules are joined.
 
 ## 8. Dependency record and determinism
 
 A C unit's meaning depends on more than its own text. The HUC0 file holds the C
 text, and the dependency record holds the rest:
 
-- the path and content hash of every header each C unit includes, transitively;
+- the path and content hash of every file each C unit reads, transitively:
+  headers, files named by `#embed`, and the C headers that belong to the
+  compiler itself;
+- every test for a file, by `__has_include` or `__has_embed`, with its answer,
+  including "not found";
 - the preprocessor definitions and include paths;
+- the complete C configuration that the compiler built from the target and
+  these settings, and the optimization level (both described below);
 - each module's source directory, which quoted includes in its C blocks resolve
   against;
 - each module's imports, which decide what its C unit starts from (section 2.2),
@@ -950,18 +1322,46 @@ text, and the dependency record holds the rest:
 record takes these settings from the command line, and its imports are in its
 own text.
 
+**The complete configuration.** The compiler builds the C configuration as
+Clang's own driver would for the target. It does not assemble options by hand.
+That gives the platform's defaults, such as the system include directories and
+position-independent code where the platform expects it. Many predefined
+macros come from such options and not from the user: `__OPTIMIZE__`, `__PIC__`,
+`__SSP__`, `__FAST_MATH__`, and `__CHAR_UNSIGNED__` are examples. So the record
+holds the whole configuration, not a chosen list of options.
+
+**The compiler's own headers.** Headers such as `<stddef.h>` and `<stdarg.h>`
+belong to the embedded Clang, not to the C library. The compiler ships the
+copies that match its Clang, and it never uses another compiler's.
+
+**One optimization level.** A program has one optimization level, for its C
+code and its HUC code alike. C code can see the level. At every level above 0,
+Clang defines `__OPTIMIZE__`. At level 0, it marks C functions as not to be
+optimized. Two separate levels would therefore disagree: C code read at level 0
+would stay unoptimized in a program built at level 2. When HUC0 with a record
+is lowered at another level than the recorded one, the rule is:
+
+- Levels 1 to 3 look the same to C code, so one may replace another.
+- A change between level 0 and a higher level changes what C code sees. It is
+  an error. Produce the HUC0 file and its record again at the new level.
+
+An explicit C setting that conflicts with the record is an error too, rather
+than permission to reinterpret the source.
+
 The record lists no Clang module files, because HUC builds its own from these
 inputs and loads no others (section 2.2).
 
 Hashes identify the inputs; they do not supply them. So compiling HUC0 on its
 own needs the recorded inputs to remain available. The HUC0 translator runs
-Clang on them and compares what it read with the record. A changed hash, or a
-header that now resolves to a different path, stops compilation with an error.
+Clang on them, and it compares what it read and the configuration it built
+with the record. Each of these stops compilation with an error: a changed
+hash, a file that now resolves to a different path, a file test with a
+different answer, and a configuration that differs in a way C code can see.
 This prevents silently changing the meaning of a previously recorded input.
 
-Without a fixed time, `__DATE__` and `__TIME__` could change between compilations
-even when no source text changed. Clang's `SOURCE_DATE_EPOCH` support is one
-way to fix the time.
+Without a fixed time, `__DATE__` and `__TIME__` could change between
+compilations even when no source text changed. Clang's `SOURCE_DATE_EPOCH`
+support is one way to fix the time.
 
 Rebuild these units from the recorded inputs on each compilation; HUC 0.1 has
 no compiler or build-artifact caching. The toolchain version is pinned, because
@@ -989,7 +1389,8 @@ later work.
 ## 10. Validation plan
 
 Each case is built, run, and its output checked, at both `-O0` and `-O2`, on
-each target below. The last row is checked at compile time. The C side of each
+each target below. The rows of required errors are checked at compile time. The
+C side of each
 call case is compiled separately into its own object file, by another C
 compiler where one is available, such as GCC on Linux or MSVC on Windows. That
 way, inlining cannot hide an ABI mistake, and Clang's view is checked against
@@ -999,19 +1400,27 @@ the platform's compiler.
 |---|---|
 | Structure passed and returned by value | Small (at most 16 bytes) and large structures, in both directions |
 | `static inline` function from a header | Clang emits the body when only HUC code calls it; direct call in the final module |
-| Same name in two C units | `c::name` means this module's own first; matching declarations count as one entity, which needs the same value and C type for enumeration constants; a disagreement is an error at the import in a module that imports both, and when used in a module that sees neither; a renaming `typedef` or helper resolves it; a declaration with no body never joins two disagreeing complete definitions, tested with distinct typedef names |
+| Same name in two C units | Lookup uses only the current C context; incompatible imported declarations fail at the import; units not imported supply no candidates; a forward declaration never bridges incompatible definitions |
 | `static` functions and globals | HUC code can name one only in the module whose own C blocks contain it; naming one that arrives through an import is an error; including the header again after such an import does not make the module its owner; the module's HUC code and C code share its copy; a `pub` HUC wrapper in the owning module shares its copy; a C function in the caller's own C block uses the caller's own copy; the diagnostic names the module that supplied the function; C code can still use imported `static` helpers; one header under two macro settings gives two definitions, which clash at the import |
-| Reading C blocks first | `c::name` works at any position and under any import order, including from a module with no C block |
+| C blocks read in order | Reject a use before any declaration; accept a call with an earlier prototype whose definition comes later; accept a pointer to a structure that is only declared; reject `size_of`, field access, and by-value use of a structure whose definition is in a later block, and accept them below that block; a later block never changes the HUC code above it; `int values[];` in one block and `int values[4];` in a later one is accepted, and the array is incomplete between them; a type alias written above a structure's definition gives field access below it |
+| C visibility and imports | Accept an imported declaration without a local C block; follow public re-exports; reject a name supplied only by an unrelated module in either import order; declarations excluded by preprocessing do not count |
+| Flattened sections | Earlier C blocks apply in later sections of the same module, not another module; explicit recorded C imports supply declarations |
 | Link name | A function whose `__asm__` link name differs from its C name; two C units that give one C name different `__asm__` link names call two different functions |
 | Variadic call | Promotion of `float`, `char`, and `short`; `c8` follows the target's `char` signedness; the fixed-argument count |
-| C callback into HUC | `qsort` with a HUC comparison function; one address across repeated conversions; C stores the pointer and calls it later; calling a C function pointer from HUC |
+| C callback into HUC | `qsort` with a `callconv(c)` comparison function; a direct HUC call and a callback reach the same body; one address across repeated bindings; C stores the pointer and calls it later with a live context pointer; narrow signed and unsigned integers, `bool`, `c8`, pointer-sized integers, floating values, null pointers, and `void` results; an `inline` function whose address is taken keeps a callable body; unoptimized IR holds no adapter pair; a `panic` in a callback ends the process, tested in a child process; calling a C function pointer from HUC |
 | Helpers | `errno` read and written through an address-returning helper; `FD_SET` through a `void` helper with a pointer parameter |
 | Constants | An enumeration constant in a `usize` context; literal-only array counts; a value that does not fit is an error; a macro published as an enumeration constant, including `SIZE_MAX` |
 | Foreign places | `volatile` globals and fields stay volatile by name, including through a plain pointer; packed fields use unaligned accesses; `volatile_load` and `volatile_store` survive `-O2` |
 | Bit-fields and unions | C writes and HUC reads; HUC writes and C reads; updating one bit-field preserves its neighbors; a store never touches a plain field; signed bit-fields sign-extend; union members at the right offsets |
 | Header-unit imports | Macros and declarations reach the importer's C blocks; the importer's macros do not reach the module; `pub import` passes on macros and C declarations, and a private import passes on neither; a clash brought through `pub import` is an error at the import; an `#include` after an import is skipped by its guard; an ordinary `#include` loads no Clang module |
-| Export | C calls a HUC function by its C name, with documented ownership |
-| Required errors | `c::EOF` for a macro; an ambiguous C name when HUC code uses it; two imports that define a macro differently, when it is used; redefining an imported macro without `#undef`; calling `setjmp`; a changed header at the HUC0 stage; a C name declared where an import already brings a different one; two imports that bring different C declarations of one name, at the import, including two separate `static` definitions with the same text; mixing a declaration with no body with one of two disagreeing complete definitions; `#import` or `#pragma clang module import` in a C block; naming a `static` C function or global that arrives through an import; a header that loads a Clang module, including one that HUC built; an external C function that reaches another module's section where its link name or type differs |
+| Definitions in imports | A function, an initialized global, and a tentative definition in one module's C blocks, used by an importer's C code and HUC code: each is emitted once, the program links, and both modules use the one object; include `extern inline` and an inline body with a redeclaration requiring external emission, test at `-O0` and `-O2`, and compare function addresses from owner and importer; optimization-only inline bodies add no external definition; each module still has its own copy of a `static` function |
+| File and line | `__LINE__` and `__FILE__` in a C block give the HUC0 file and line; a `#line` directive changes them; a C diagnostic points at the HUC0 file |
+| One target description | The final module has one target triple and one data layout; HUC functions carry Clang's default target attributes; at `-O2`, a `static inline` C helper is inlined into its HUC caller |
+| Dependency record | The record lists headers, `#embed` files, the compiler's own headers, and file tests with their answers; lowering at level 3 accepts a record made at level 2 |
+| Export | C calls an exported function by its C name, from a C block and from a separately compiled C file; a private exported function still has its C symbol, and `pub` does not change it; forward declarations and the definition select one symbol; an exported function stays in the output when no HUC code calls it; a C prototype with an `__asm__` label is checked against the definition; target symbol decoration; documented ownership |
+| Required errors: names and calls | `c::EOF` for a macro; a C name with no earlier or imported declaration; `size_of` or field access on a C structure whose definition comes only in a later C block; naming a `static` C function or global that arrives through an import; an external C function that reaches another module's section where its link name or type differs; calling `setjmp`; a `static` C function that HUC code or C code uses and its unit never defines; an inline-assembly operand that code generation rejects, reported as an error at its C line |
+| Required errors: imports and C units | two imports that define a macro differently, when it is used; redefining an imported macro without `#undef`; a changed header at the HUC0 stage; a C name declared where an import already brings a different one; two imports that bring different C declarations of one name, at the import, including two separate `static` definitions with the same text; mixing a declaration with no body with one of two disagreeing complete definitions; `#import` or `#pragma clang module import` in a C block; a header that loads a Clang module, including one that HUC built; a declaration that starts in one C block and ends in the next; a preprocessor conditional split over two C blocks; a changed `#embed` file; a header that now exists where `__has_include` found none; lowering at level 2 a program recorded at level 0 |
+| Required errors: C-ABI functions | an unmarked function where C expects a function pointer; a C function-pointer type or prototype that does not match the `callconv(c)` signature; a pointer to a HUC structure, a structure by value, a function pointer, or `never` in a `callconv(c)` signature; `callconv(c)` on a method or on `main`, or together with `callconv(gpu_kernel)`; `export` without `callconv(c)`; `callconv(c)` or `export` missing from a forward declaration; two exported functions with one name, even private ones in different modules; an exported function and a C definition of the same symbol; an exported name that is a C keyword |
 
 Targets, chosen because their calling conventions differ where this design is
 most likely to break:
@@ -1027,9 +1436,11 @@ the target supports them.
 
 ## 11. Open questions
 
-- **Remaining syntax.** Names for unnamed nested records, exports, and the
-  dependency record's format and command-line option. C blocks and the current
-  `struct_stat` tag spelling are adopted.
+- **Remaining syntax.** Names for unnamed nested records, and the dependency
+  record's format and command-line option. C blocks, the current `struct_stat`
+  tag spelling, and the `callconv(c)` and `export` attributes are adopted.
+- **Richer C-ABI signatures.** Whether a `callconv(c)` function may later take
+  or return structures by value and function pointers (section 6.2).
 - **Imported static identity.** Section 3.2 accepts a common header through
   two imports, but rejects separate static definitions even when their text
   matches. The exact identity test between these cases needs specification,

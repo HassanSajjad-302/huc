@@ -309,8 +309,14 @@ the owning file that wrote the specialization (section 1.3). That file's
 imports, aliases, visible modules, and private declarations apply, and a `#`
 in the body belongs to that file (section 3.2). Unqualified names resolve
 in the family's namespace, as in any section of that namespace, and another
-file's private declarations stay hidden. There is no separate compilation
-boundary for the defining module. The printer places function forwards before
+file's private declarations stay hidden. Free-function candidates use this
+definition context. Argument-dependent members and type facts use the
+supplied types' completeness contexts, including through nested requests.
+Reusing a prepared body still checks its requirements at each request; these
+contexts do not create different type identities or specializations. See
+[definition and completeness contexts](declarations-and-preparation.md#definition-and-completeness-contexts).
+There is no separate compilation boundary for the defining module. The printer
+places function forwards before
 the original requesting top-level declaration and bodies after it, before
 queued module-after output. Structure and module-variable specializations go
 before that declaration; structure method bodies go after it in `impl` blocks.
@@ -2334,8 +2340,11 @@ the answer. Generated-copy eligibility is checked for each selected concrete
 structure body, not used as a specialization predicate.
 
 During preparation or compiler execution, a query requires completion at once,
-even if its answer appears inferable early. A query remaining in runtime code
-can wait for completion. Before printing, HUC1 replaces each `is_*` query with
+even if its answer appears inferable early. For an argument-dependent type,
+use its supplied completeness context, not a later compiler state. A query
+remaining in runtime code can wait for a HUC type's completion. A foreign type
+must already be complete in the applicable C context (C staging section 1).
+Before printing, HUC1 replaces each `is_*` query with
 `true` or `false`; it is not a HUC0 operation. `size_of` and `align_of` can
 remain ordinary expressions in HUC0. See
 [completion rules](declarations-and-preparation.md#2-incomplete-and-complete-types).

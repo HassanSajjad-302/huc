@@ -21,6 +21,7 @@ Separate source files live in [examples/](examples/):
 - [Expression arguments and insertion](examples/expression-arguments.huc1)
 - [Array inference](examples/array-inference.huc1)
 - [Declarations, `impl`, and receivers](examples/declarations-and-impl.huc1)
+- [Definition and completeness contexts](examples/completeness-contexts.huc1)
 
 ## 1. Reading the examples
 
