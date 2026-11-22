@@ -22,6 +22,7 @@ Separate source files live in [examples/](examples/):
 - [Array inference](examples/array-inference.huc1)
 - [Declarations, `impl`, and receivers](examples/declarations-and-impl.huc1)
 - [Definition and completeness contexts](examples/completeness-contexts.huc1)
+- [Abstract bases and the property queries](examples/abstract-base-queries.huc1)
 
 ## 1. Reading the examples
 
@@ -305,7 +306,7 @@ does not transfer or extend the pointee's lifetime.
 ```huc
 module examples.consume;
 
-struct FileHandle {
+struct [nocopy] FileHandle {
     let mut native: i32;
 
     fn init(&mut self, native: i32) : native = native {
@@ -464,7 +465,7 @@ module examples.texture;
 
 import std.memory as memory;
 
-struct PixelBuffer {
+struct [nocopy] PixelBuffer {
     let mut bytes: mut u8*;
     let size: usize;
 
@@ -480,7 +481,7 @@ struct PixelBuffer {
     }
 }
 
-struct Texture {
+struct [nocopy] Texture {
     let mut gpu_id: u32;
     let staging: PixelBuffer;
 
@@ -775,7 +776,7 @@ element type. This concrete inline optional uses the `File` type from the
 value-semantics examples; `File(handle)` constructs one live file wrapper:
 
 ```huc
-struct OptionalFile {
+struct [nocopy] OptionalFile {
     let [align(align_of<File>()), nozero] mut storage: u8[size_of<File>()];
     let mut present: bool;
 
@@ -813,11 +814,12 @@ Automatic cleanup of `storage` never repeats payload cleanup. Relocating the
 optional transfers the flag and storage together. An empty optional never
 constructs or destroys a `File`. A larger inline container uses a count rather
 than a presence flag and reserves several slots. The bytes track neither
-flag nor count. They are Basic; `OptionalFile` is Advanced because of `drop`.
+flag nor count. They are Basic; `OptionalFile` is Advanced, and `[nocopy]`
+prevents duplicating the storage bytes instead of the managed payload.
 
-For generic code, Basic sources remain live after binding; Advanced sources
-become inactive. `construct_at` can reuse either kind of slot, so no category
-branch is needed when popping:
+This pop operation requires a relocatable element type. A Basic source
+remains live after binding; a relocated Advanced source becomes inactive.
+`construct_at` can reuse either slot, so popping needs no category branch:
 
 ```huc
 // data points to length live, manually managed values; length > 0.
@@ -942,7 +944,7 @@ second argument names it. There is no implicit empty value after transfer.
 ```huc
 module examples.conditional_relocation;
 
-struct Job {
+struct [nocopy] Job {
     let id: i32;
     fn init(&mut self, id: i32) : id = id {}
 
@@ -2721,7 +2723,7 @@ module case_studies.small_vector;
 import std.memory as memory;
 import std.io as io;
 
-struct HeapArray<T: auto> {
+struct [nocopy] HeapArray<T: auto> {
     let mut values: mut T*;
     let capacity: usize;
 
@@ -3364,7 +3366,7 @@ value-category rules, preprocessor macros, and separate ownership patterns.
 
 As implementation progresses:
 
-1. Every core HUC0 example becomes an HUC0 parser/type-check/execute test.
+1. Every HUC0 example becomes a HUC0 parser/type-check/execute test.
 2. Every HUC1 example receives an exact expected `.huc0` golden output.
 3. Every undefined-behavior example is marked and is not assigned a required
    runtime result.

@@ -14,12 +14,12 @@ the compiler already implements every feature.
 2. [Value semantics](value-semantics.md): construction, copying, relocation,
    assignment, and cleanup, with worked examples.
 3. [C integration](c-integration.md): C headers, types, functions, and ABI rules.
-4. [Preprocessing](preprocessing.md): core and full HUC0.
-5. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
+4. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
    by the specification.
 
 Module loading and visibility are in specification section 2. Incomplete types,
-methods, receivers, and `impl` are in section 4.6.
+methods, receivers, and `impl` are in section 4.6. Inheritance and virtual
+methods are in section 4.10.
 
 All of these describe adopted design decisions. Open questions are identified
 explicitly; implementation milestones do not define different semantics.
@@ -45,32 +45,49 @@ The specified driver interface is:
 
 ```text
 huc lower hello.huc0 --out-dir build
-huc lower --full hello.huc0 --out-dir build
 ```
 
-The first command reads core HUC0. The second enables a C preprocessor across
-the whole file and all its imports. Both forms use `.huc0`; the flag, not the
-extension, chooses the mode. Lowering emits LLVM output; native object emission
-and linking require a configured target toolchain and the relevant C libraries.
+The same command lowers hand-written and generated HUC0. In this example,
+Clang preprocesses the C block; C macros never expand in `main`.
+Lowering emits LLVM output; native object emission and linking require a
+configured target toolchain and the relevant C libraries.
 
 ## The value model
 
 - Basic values copy on ordinary binding.
-- Advanced values relocate: ownership transfers and the source becomes inactive.
-- `copy value` requests a logical copy; `take place` leaves a default
-  replacement for an Advanced source.
+- Advanced values never copy implicitly. Binding an eligible existing source
+  relocates it and leaves it inactive; if the type is non-relocatable, the
+  binding is an error. Direct results still build in place.
+- `copy value` requests a logical copy if supported. `drop` does not suppress
+  generated copying. `take place` copies a Basic source unchanged; for an
+  Advanced source it needs relocation and a valid default replacement.
 - `T*` observes; `mut T*` permits writes. Neither tracks the pointee's lifetime.
 - `init`, `copy`, and `drop` customize construction, copying, and cleanup.
   Relocation itself is fixed and cannot be overloaded.
-- Advanced assignment prepares inputs, destroys the old value, then constructs
-  the replacement. Aliased self-assignment is unchecked undefined behavior.
+- Advanced assignment prepares inputs, destroys the old value if still live,
+  then initializes the replacement. Aliased self-assignment is unchecked
+  undefined behavior.
+
+## Inheritance
+
+A structure may have one base, and it may have virtual methods (specification
+section 4.10). Nothing is paid for unless the program asks for it:
+
+- `struct [base] Point2` can be a base. It costs nothing.
+- `struct [virtual] Shape` also holds one hidden pointer, and it and the
+  structures derived from it may have virtual methods.
+- `fn [virtual] drop` makes destruction through a base pointer find the real
+  type. Without it, `destruct_at` cleans up the base part only.
+- A pointer converts to a base pointer by itself. A value needs
+  `as<Base>(value)`.
+- Slicing through a base pointer is allowed and unchecked.
 
 Locals always spell their type. Array counts and integer attribute arguments
 are literals. `size_of<T>()` and `align_of<T>()` remain ordinary expressions.
-For reusable textual code or conditional compilation, use full HUC0's
-preprocessor.
+`source_file()` and `source_line()` report where code is written
+(specification section 3.5).
 
-The runtime rules are the same in both forms. HUC0 has no borrow checker,
+HUC0 has no borrow checker,
 mandatory bounds checks, implicit logical copying of Advanced values, or
 user-defined move operations. These omissions are deliberate, not promises of
 memory safety.
@@ -86,6 +103,7 @@ Source examples live in [examples/](examples/):
 - [Extraction and `take`](examples/take-and-extraction.huc0)
 - [Declarations, `impl`, and receivers](examples/declarations-and-impl.huc0)
 - [C declaration order and forward declarations](examples/c-declaration-order.huc0)
+- [Inheritance and virtual methods](examples/inheritance.huc0)
 
 These are design examples, not compiled test results. Some use illustrative
 standard-library APIs whose implementation is still pending.

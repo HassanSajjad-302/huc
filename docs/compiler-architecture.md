@@ -317,7 +317,6 @@ struct CSettings {
 
 struct Huc0CompileRequest {
     std::string root_module;
-    bool full_preprocessing = false; // --full; never used for staged output
     std::vector<std::filesystem::path> import_roots;
     std::filesystem::path output_directory;
     TargetConfig target;
@@ -449,6 +448,10 @@ struct SourceSpan {
   changes earlier source offsets.
 - **Lines.** Line and column numbers are computed lazily from per-file newline
   indexes.
+- **Logical names.** Each source file also has a logical name, formed from its
+  module name (HUC0 specification section 3.5). The source-position
+  intrinsics and the `#line` directives of C blocks use it. It never holds a
+  host path.
 
 Generated nodes additionally carry an origin chain:
 
@@ -603,6 +606,9 @@ counts nesting depth and stops at the limit of section 4.3.
 - After `fn` or `struct`, skip a balanced list to find the name and check for
   `<`. Such a family keeps its list as an opaque span next to its deferred
   body.
+- After a structure's name, parse an optional base clause, `: Base`. For a
+  family, keep the clause as an opaque span too. It ends before the `{` that
+  opens the body: the first `{` outside parentheses and brackets.
 - A generic `let` has only its name and angle header before the required
   block. Reject attributes and binding `mut` on that outer header; they belong
   to the inner ordinary declaration. Do not evaluate an invalid outer
@@ -625,6 +631,9 @@ counts nesting depth and stops at the limit of section 4.3.
   them as intrinsics, not `std::` library calls.
 - `as`, `ptr_as`, `size_of`, and `align_of` use HUC0 type-operand calls. The
   four `is_*` property queries are HUC1-only and print as boolean literals.
+- `source_file()`, `source_line()`, `staged_file()`, and `staged_line()` parse
+  as ordinary calls with no arguments. Resolve them as intrinsics too
+  (section 6.2).
 - Parse interleaved `*` and `[N]` suffixes left to right. HUC0 counts are
   integer literals; HUC1 counts accept compile-time expressions and print as
   literals.
@@ -1070,6 +1079,9 @@ transfers live payloads at matching offsets; byte copying alone does not.
 natural alignments, and its `align` and `pack` attributes (HUC0 specification
 section 4.9.5).
 
+- Lay out a base part as a first field. A structure marked `[virtual]` starts
+  with one hidden pointer, and its derived structures share it (section
+  13.8). Reject `pack` on a structure that is a base or has one.
 - For a structure with a `bits` field, build an equivalent C record in Clang,
   with each bit-field typed as its C integer type. Use corresponding target C
   types for other built-ins and layout-only record/array descriptions for
@@ -1105,6 +1117,30 @@ section 4.9.5).
   being processed is a diagnostic.
 - HUC1 resolves an array count and prints an integer literal in residual HUC0.
   Runtime counts are not valid type operands.
+
+**Source positions.** HUC0 specification section 3.5 and HUC1 specification
+section 5.10 give the rules.
+
+- **HUC0 mode.** The checker folds all four calls where it checks them. The
+  line is that of the name token in the HUC input, and the file is the
+  logical name of section 5.1. Fold before optimization: neither inlining nor
+  debug settings may change the value. No runtime function, stack lookup, or
+  Clang location is involved. After folding, the call is an ordinary
+  constant, so HIR, MIR, and the backend need nothing new. The file name is
+  emitted like any string literal, so equal names can share storage.
+- **HUC1 mode, the source pair.** The checker folds `source_file()` and
+  `source_line()` from the origin of the name token. For a token in a
+  generated buffer, follow the origin to the generation site, and repeat
+  until a source file is reached (section 10). Do this in every file of the
+  translation unit, including imported HUC0 modules.
+- **HUC1 mode, the staged pair.** The checker only types `staged_file()` and
+  `staged_line()` and marks them runtime-only. It accepts them as constant
+  initializers of runtime globals. The interpreter reports an error when it
+  reaches one (section 8.4.1).
+- **The printer.** It writes literals for the source pair and the unchanged
+  calls for the staged pair. Lowering then uses the positions of those calls
+  in the printed HUC0 text, never the HUC1 origin map or LLVM instruction
+  locations.
 
 ### 6.3 HUC1 phase checking
 
@@ -1157,9 +1193,12 @@ The resolver implements only the ranking specified by the language:
 
 1. exact match;
 2. lossless built-in numeric promotion;
-3. permission-dropping pointer conversion.
+3. permission-dropping pointer conversion, and conversion of a pointer to a
+   base pointer.
 
-Values and pointers do not implicitly convert to each other.
+Values and pointers do not implicitly convert to each other. A derived value
+never matches a parameter of a base type: that conversion is the explicit
+`as<Base>(value)` (HUC0 specification section 4.10.8).
 
 Generic specialization uses argument count and structural-pattern matching,
 not executable conditions. A body-level `if1` runs only after selection.
@@ -1603,8 +1642,11 @@ object, a string literal, or a `compiler::allocate` allocation.
 - Constructing over a live value ends it without cleanup after input
   preparation; this is not an evaluator error.
 - Relocating an enclosing object that carries a live `[norelocate]` payload,
-  and `drop` or `forget` of a root whose lifetime already ended, are evaluator
-  errors.
+  and `drop` or `forget` of a root that was already ended as a whole, are
+  evaluator errors. Record the end of a whole root separately from the state
+  of its parts. A root with inactive fields, or with only a base rebuilt over
+  the base part of a virtual derived object, may still be forgotten
+  (HUC0 specification section 7.6).
 - Whole-aggregate transfers carry unwritten bytes without typed reads.
 
 **Pointers.**
@@ -1726,6 +1768,8 @@ requests must still reject compiler-only signatures and residual operations.
   ordinary branch may contain an unsupported operation, but must still pass
   ordinary syntax and type checking.
 - Never invoke arbitrary native or foreign code.
+- Report an error with the call stack when execution reaches `staged_file()`
+  or `staged_line()`. Their values exist only when the staged file is lowered.
 - Reject accesses to runtime storage, an ordinary function naming `let1 mut`
   storage, and untracked external inputs.
 - An ordinary function may change `let1` objects through pointers or borrowed
@@ -1763,6 +1807,12 @@ declaration/family map.
   scanning a callee's body for effects.
 - A call with no runtime inputs is a value computation; an unsupported
   execution diagnoses rather than falling back to capture.
+- A `staged_file()` or `staged_line()` call written in the argument is a
+  runtime input, like a runtime global with a constant initializer. So
+  `staged_line()` alone and `false && (staged_line() != 0u32)` are both
+  expressions. The represented type is `c8*` or `u32`. A call to a function
+  whose body uses a staged call is still a value computation; do not look
+  into the body.
 - Explicit inner `@` and compiler-only result types request compiler
   computation of that subexpression, whose own calls use the same
   argument-binding rules.
@@ -1812,6 +1862,10 @@ unchanged with its current kind. For an expression binding:
 - Render the corresponding HUC0 expression with parentheses, staged constants,
   and concrete names as required by residualization. Do not preserve raw HUC1
   type arguments or phase syntax in that text.
+- Render a `source_file()` or `source_line()` call as its literal, with the
+  position where the argument is written. Keep a `staged_file()` or
+  `staged_line()` call as written. HUC0 accepts that spelling, so the text
+  stays HUC0 text, and reinsertion cannot freeze the call.
 - Preserve origin records for diagnostics, not hidden name-binding metadata.
 - Its text can be copied, edited, stored in `let1`, and passed to the existing
   code constructors.
@@ -2420,6 +2474,29 @@ Diagnostics in original blocks point to original source; generated errors show
 their text and origin chain. Output maps add final HUC0 ranges when files are
 printed. Source locations never require rewriting earlier buffer offsets.
 
+**Positions in generated text.** A `source_file()` or `source_line()` call in
+a generated buffer takes its value from the generation site, found through
+the origin chain (section 6.2). The block that fills a hole is authored code
+and keeps its own positions.
+
+**Positions in shared declarations.** A shared generated declaration has
+several origins. A written position that is read through it must be the same
+for all of them (HUC1 specification section 5.10).
+
+- Only a resolved call counts. The token comparison for sharing substitutes
+  no positions. A call in an unselected phase branch or an unrequested
+  deferred body adds no requirement, and no skipped body is opened to look
+  for one (section 5.5).
+- During normal preparation, record which file or line values depend on the
+  declaration's insertion site, including through nested generated text.
+- Check in both directions. When such a value is first needed, compare all
+  origins recorded so far. When another origin joins, compare it with the
+  values already needed.
+- Report a difference at both sites.
+- Do not run a builder twice, or prepare a deferred body, only to compare
+  positions.
+- The staged pair needs no such check: it is one printed call with one line.
+
 **What is not provided.** There is no bootstrap `gen`, `gen_global`, `quote`,
 splice, `parse_huc`, structural syntax object, first-class expression-handle
 API, automatic fresh-name service, or structural `emit` API. Parsing inserted
@@ -2773,21 +2850,31 @@ flags; remaining flags belong to storage places, not nominal value layouts.
 
 ### 12.4 Special-operation elaboration
 
-Semantic analysis classifies a structure as Basic only when every field is
-Basic, it declares neither a `copy` method nor `drop`, and it is marked neither
-`[nocopy]` nor `[norelocate]`. Each of these makes the structure Advanced.
+Semantic analysis classifies a structure as Basic when every field and its
+base part, if any, are Basic, it declares neither `copy` nor `drop`, and it
+has neither `[nocopy]` nor `[norelocate]`. Otherwise it is Advanced.
 
-It also computes three type properties. A type supports copying when it is
-Basic, has a written or generated `copy` method, or is an array of such
-elements. A type is non-relocatable when it is marked `[norelocate]`, has an
-inline non-relocatable field, or is an array of such elements. A type can be
-default-initialized when it is a scalar or raw pointer, a structure with a
-written or generated zero-argument init, or an array of such elements. The
-`is_copyable`, `is_relocatable`, and `is_default_initializable` queries
-report these properties. Generate a structure's `copy` method only under
+An abstract structure never supports whole-value copying, even if it is
+Basic. For other types, `is_copyable` is true for a Basic type, an Advanced
+structure with a written or generated `copy` method, or an array whose
+element type supports copying.
+
+A type is non-relocatable when it is marked `[norelocate]`, has an inline
+non-relocatable field or base part, or is an array of such elements.
+A type supports default initialization if it is a scalar or raw pointer, a
+structure that is not abstract and has a zero-argument init (written or
+generated), or an array of such elements. `is_relocatable` is false for
+non-relocatable types; `is_basic` reports the category. Both answer for an
+abstract structure as for any other.
+The `is_copyable` and `is_default_initializable` queries report whole-value
+operations: both are false for an abstract structure. When generating a
+derived operation, check whether the base part can be initialized or copied
+in place instead of consulting either whole-value query. Generate a `copy`
+method only for a structure that is not abstract, and only under
 HUC0 specification section 6.6: it is Advanced on its own, declares no `copy`
-method or `drop`, is neither `[nocopy]` nor explicitly `[norelocate]`, and has
-only copyable fields. Its body copies the named fields in declaration order
+method, is neither `[nocopy]` nor explicitly `[norelocate]`, and has copyable
+fields and a copyable base part, if any. A written `drop` does not block
+generation. Its body copies the base part, then the named fields in order
 directly into the destination fields. Skip a generated memberwise init that
 would relocate a non-relocatable field. The properties need no runtime
 metadata and must survive HUC0 printing.
@@ -2824,7 +2911,14 @@ Elaboration handles the operations as follows:
   Both require a mutable, Active root; a Basic operand emits no code but still
   becomes Inactive;
 - Basic assignment keeps its ordinary copy behavior, including self-aliasing;
-- destruction calls user `drop`, then drops fields in reverse order.
+- destruction calls user `drop`, then drops fields in reverse order, and
+  then destroys the base part, if any, in the same way;
+- for classification, copying, and relocation, a base part counts as a
+  field; a generated `copy` method copies it first;
+- `as<Base>(value)` becomes a Basic copy of the base part, or, for an
+  Advanced value, destruction of the derived parts followed by `Relocate` of
+  the base part; section 13.8 gives this and the handling of the hidden
+  pointer.
 
 `LogicalCopy` means an independent logical duplicate whose two active values
 can be destroyed independently. A user `copy` method must duplicate owned
@@ -2992,7 +3086,9 @@ Basic byte copy does not.
 | `take place` | Basic read, or Advanced extraction followed by in-slot default construction; no source cleanup-state change |
 | `copy value` | Resolved `copy` method call when required by the source type |
 | `construct_at(pointer, value)` | Prepare inputs, end any old lifetime without cleanup, initialize in place; result is `void` |
-| `destruct_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags |
+| `destruct_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
+| Call to a virtual method | A direct call on an exact place; otherwise load the hidden pointer and the table entry, then call (section 13.8) |
+| `as<Base>(value)` | Copy the base part, or destroy the derived parts and then relocate the base part |
 | Destruction | Explicit user `drop` followed by reverse field cleanup for active values |
 | `T(arguments)` initializing a final place | Initializer call with the final destination address |
 | Array literal / Advanced array copy | Direct element initialization or copying in increasing index order |
@@ -3272,6 +3368,90 @@ Verify IR before optimization and verify optimized output in tests. Run the
 same defined programs at unoptimized and optimized settings. LLVM verification
 alone cannot establish these source-level guarantees.
 
+### 13.8 Inheritance: tables and the hidden pointer
+
+HUC0 specification section 4.10 gives the rules. A plain structure needs
+nothing here: its base part is laid out as a first field, and every operation
+on it is a direct one.
+
+**Layout.** The type model lays out a base part as a first field, at offset 0
+(section 6.2). A structure marked `[virtual]` gets one hidden pointer before
+its first field. Its derived structures share it and add none, so in a
+virtual hierarchy the pointer is always at offset 0. `size_of` and `align_of`
+include it.
+
+**Tables.** Each virtual structure has one read-only table. The compiler
+generates it, and code cannot name it.
+
+- The table holds one entry for each virtual method, in declaration order,
+  with the base's entries first. A derived structure's table starts as a copy
+  of its base's table, with the overridden entries replaced.
+- A virtual `drop` has an entry like any other virtual method. It points to a
+  function that destroys the whole object. A derived structure replaces it
+  with its own whole-object cleanup.
+- An abstract method's entry points to a function that panics.
+- A table is complete when its structure body has been checked. An `impl`
+  never changes it.
+- Emit each table once, as a private constant of the translation unit.
+
+**Dispatch.** HIR records, for each call to a virtual method, whether its
+receiver place is exact (HUC0 specification section 4.10.5).
+
+- A call on an exact place is a direct call.
+- A call on an inexact place loads the hidden pointer from the object, loads
+  the entry, and calls it with the object's address. The receiver needs no
+  adjustment.
+- `self.base.method()` binds directly to the base's version.
+- A dispatched call may become a direct call when the dynamic type is proven.
+  That changes no behavior.
+
+**Storing the hidden pointer.**
+
+- Each `init` of a virtual structure stores its table's address after its
+  `base` entry and before its own fields.
+- Each destruction step stores it before that structure's `drop` body.
+- A generated `copy` method stores it after its base part is copied and
+  before its own fields are.
+- The optimizer removes most of these stores.
+
+**Whole-value operations on a base part.** These rules cover an inexact place
+and a `base` part (HUC0 specification section 4.10.7). Exact places need none
+of them.
+
+- A read, a Basic copy, or a relocation out gives the result the hidden
+  pointer of its own structure. A Basic copy may skip the pointer, or copy
+  all bytes and then store it, as long as no user code sees the wrong table.
+  An Advanced `copy` still calls the `copy` method.
+- An assignment and an Advanced `take` keep the object's hidden pointer. Load
+  it before the old value is cleaned up, and store it back when the
+  replacement is complete. When the object's structure is known, as for
+  `savings.base`, store that structure's table directly. A Basic assignment
+  can simply skip the pointer.
+- `construct_at` never reads an old hidden pointer. It builds exactly its
+  pointee type.
+
+**`destruct_at`.** It is a dispatched call only for a `[base]` structure with
+a virtual `drop`. Otherwise it is a direct call, and no code at all for a
+Basic structure.
+
+**Value conversion.** `as<Base>(value)` on an Advanced value runs the
+destruction steps of the derived structures, the most derived first, and
+stops before the target base. It then relocates the base part, and in a
+virtual hierarchy it stores the base's table address. For a Basic value it
+only copies the base part and stores that address. A tracked root becomes
+Inactive, as after a transfer (section 12.1).
+
+**The evaluator.** Each compile-time structure value carries its dynamic
+type, including while `init` and `drop` run, and virtual calls use it. The
+undefined cases are diagnostics there (HUC1 specification section 5.11).
+
+**HUC1.** A generic structure's base clause is kept as an opaque span and
+resolved when a specialization is prepared (section 5.5). The printer writes
+base clauses, attributes, `base` entries, and `as` casts unchanged.
+
+Nothing here needs function types, run-time type information, or a new linker
+feature.
+
 ## 14. Other backends and C++ interoperability
 
 Alternative emitters can later consume the same HIR/MIR without rebuilding HUC's
@@ -3287,15 +3467,14 @@ Clang for C code only; it does not make C or C++ a HUC backend.
 
 ```text
 huc lower <root.huc0> --out-dir <llvm-dir>
-huc lower --full <root.huc0> --out-dir <llvm-dir>
 huc stage <root.huc1> --out-dir <huc0-dir>
 huc build <root.huc1> --out-dir <build-dir>
 ```
 
-`stage` produces core HUC0; `lower` checks HUC0 and emits LLVM IR. The root
+`stage` produces HUC0; `lower` checks HUC0 and emits LLVM IR. The root
 may open any namespace; imported files may reopen only their own. Imports and
 file privacy are checked normally. There is no flattened input flag. `build`
-writes staged source and lowers it without `--full`, then emits and links
+writes staged source and lowers it, then emits and links
 objects. It never hands a private HUC1 AST to the runtime backend. Repeated
 shared HUC frontend failures on unchanged staged input are internal errors;
 C code-generation and toolchain failures keep their ordinary diagnostics
@@ -3304,14 +3483,6 @@ C code-generation and toolchain failures keep their ordinary diagnostics
 The request fields of section 4.2 that these commands do not show yet, such as
 C include paths, C definitions, the dependency record, and the optimization
 level, get options whose spellings are still open (C integration section 11).
-
-For `--full`, read the initial module/import block before preprocessing. Load
-imports in independent macro environments, merge imported macros with conflict
-checks, and preprocess the remaining source with one macro table shared by HUC
-and C text. Preserve source locations. Reject imports produced by macros,
-includes, or conditional directives, and uncontrolled Clang module loading.
-Use one full/core choice for the root and all imports. HUC1 can import only
-core HUC0. See [Preprocessing](huc0/preprocessing.md).
 
 `stage` also writes the dependency record for the program's C blocks, and
 `lower` takes it as an explicit input (C integration section 8).
@@ -3535,6 +3706,9 @@ symbol hashes must be identical across processes for identical inputs.
 
 - unqualified intrinsic resolution, with no former-spelling compatibility
   aliases;
+- the four source-position intrinsics: the line of the name token, the
+  logical file name, equal results for both pairs in HUC0, and rejection of
+  arguments, address-taking, assignment, and use as a literal token;
 - lifetime-intrinsic arity, writable-pointer inference, initializer checking,
   result types, and rejection of first-class or overloaded uses;
 - overload ranking;
@@ -3667,9 +3841,9 @@ Compile and run small programs that record:
 - destroy-first constructor, factory, and copy order, including final result
   addresses through nested factories and copies at `-O0` and without inlining;
 - explicit temporary preparation for intentional self-copying;
-- generated `copy` methods: field order, direct field copies, suppression by
-  a written `drop`, `[nocopy]`, explicit `[norelocate]`, or a noncopyable
-  field, and Basic structures staying Basic;
+- generated `copy` methods: base and field order, direct field copies even
+  with a written `drop`, suppression by `[nocopy]`, explicit `[norelocate]`,
+  or an uncopyable field or base part, and Basic structures staying Basic;
 - `[norelocate]`: rejection of every relocation source, propagation through
   inline fields and arrays but not pointers, and final addresses for
   constructors, factories, `copy`, array literals, by-value arguments, and
@@ -3760,8 +3934,8 @@ Compile and run small programs that record:
 - generated text: canonical module paths without alias lookup, access only to
   `pub` helpers, private generated declarations, and authored hole blocks that
   keep their aliases;
-- ordinary and flattened root files using the same `lower` rules; full/core
-  preprocessing selected by `--full`, never inferred from the extension;
+- ordinary and flattened root files using the same `lower` rules; preprocessing
+  confined to C blocks and their headers, even when a macro matches a HUC name;
 - code with a hole filled by the following block, correct loop control and
   scoping, and errors for a missing block, a second hole, or a hole inside an
   expression;
@@ -3792,7 +3966,14 @@ Compile and run small programs that record:
 - HUC1 preparation of generated phase syntax and independent HUC0
   rejection if such syntax is supplied directly;
 - acceptance of every successful flattened translation unit by the standalone
-  HUC0 translator.
+  HUC0 translator;
+- inheritance, starting with
+  [the standalone example](huc0/examples/inheritance.huc0): virtual calls
+  through base pointers over two and three levels, direct calls on exact
+  places, `self.base.method()`, construction and destruction order with
+  virtual calls from `init` and `drop`, slicing reads and assignments through
+  a base pointer, `take` on a base part, `as<Base>(value)` for Basic and
+  Advanced values, and `destruct_at` with and without a virtual `drop`.
 
 Tests verify relocated values through the active destination, not by reading
 inactive source fields or requiring their old bytes to remain intact.
@@ -3818,6 +3999,18 @@ hide a mismatched boundary. Cover the hosted entry-point adapter too.
 Inspect optimized assembly for representative Basic copies, Advanced
 transfers, observations, and cleanup paths. Assembly shape is a regression
 aid rather than a language guarantee; a transfer may be optimized away.
+
+Inheritance must cost nothing that the program did not ask for (section
+13.8). Assert it on unoptimized IR:
+
+- a plain hierarchy has the sizes and offsets of the same fields in nested
+  structures, no table, and no indirect call;
+- a virtual structure has one hidden pointer at offset 0, and its derived
+  structures add none;
+- a virtual call on a named object, a field, an array element, or a pointer
+  to a leaf is a direct call;
+- `destruct_at` through a base pointer is a direct call, or no code for a
+  Basic structure, unless the structure has a virtual `drop`.
 
 ### 17.5 Differential backend tests
 
@@ -3875,6 +4068,12 @@ results that must agree. A difference is an internal error (section 4.3).
   declarations.
 - **C positions.** A C block's `__LINE__` and `__FILE__` have the same values
   at staging and at lowering (section 6.5).
+- **Source positions.** Staging a program twice, and in two different
+  folders, gives identical output. A `source_*` call in an imported HUC0
+  module gives the same value when that module is lowered directly and when
+  it is staged into another root. In the comparison mode of section 6.6, the
+  staged pair counts as runtime code, not as a constant to compare (section
+  6.2).
 - **MIR.** The MIR checker runs after every stage of every function in the
   test suite (section 11.3).
 - **Cleanup, in the interpreter.** A test runner executes `main` of a HUC0
@@ -4077,3 +4276,9 @@ The following should be enforced in code review and tests:
     failures are not automatically compiler bugs.
 18. HUC's LLVM module and every C unit's module share one target description,
     taken from Clang. An external C definition is emitted by one C unit only.
+19. HUC1 folds every `source_file()` and `source_line()` call before it
+    prints. It never folds or renames `staged_file()` and `staged_line()`.
+20. Inheritance adds no cost by itself. A plain hierarchy lowers with no
+    table, no hidden pointer, and no indirect call. A call on an exact place
+    is direct, and `destruct_at` goes through a table only for a structure
+    with a virtual `drop`.

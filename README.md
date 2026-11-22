@@ -11,8 +11,8 @@ Its two central ideas are:
   generation: `<...>` marks deferred definitions and their parameters; suffix `1`
   marks compiler storage, imports, and control flow; `@` evaluates at compile
   time; `#` inserts generated code.
-- A small value model: Basic values copy, Advanced values transfer, and raw
-  `T*` pointers observe without extending lifetimes.
+- A small value model: Basic values copy implicitly, Advanced values never
+  do, and raw `T*` pointers observe without extending lifetimes.
 
 Compiler helpers use the same `fn` spelling, and
 [ordinary functions run in the compiler](docs/huc1/huc1-specification.md#41-ordinary-functions-in-compiler-execution)
@@ -131,21 +131,26 @@ overloaded. When an integer address is needed, use the explicit cast
 `ptr_as<usize>(&value)`. HUC intrinsics use unqualified names, not `std::`
 names; ordinary library APIs remain separate.
 
-**Basic values are copied; Advanced values are transferred.** Numbers, raw
-pointers, and structures containing only Basic fields are Basic, unless they
-declare a `copy()` or `drop()` method or are marked `[nocopy]` or
-`[norelocate]`. Other structures are Advanced. Fixed arrays `T[N]` have their
+**Basic values copy implicitly; Advanced values never do.** Numbers, raw
+pointers, and arrays of Basic elements are Basic. A structure is Basic if
+all its fields and its base part, if any, are Basic, it declares neither
+`copy` nor `drop`, and it has neither `[nocopy]` nor `[norelocate]`.
+Other structures are Advanced. Fixed arrays `T[N]` have their
 element type's category and automatically clean up their elements. Use
 `copy value` for an explicit duplicate. Advanced structures support it with a
-`copy()` method, which the compiler generates when every field can be copied,
-unless the structure declares `drop()` or is marked `[nocopy]`.
+`copy()` method. For an Advanced structure that is not abstract and has no
+written method, the compiler generates one if every field and the base part
+can be copied, unless `[nocopy]` or explicit `[norelocate]` forbids
+generation. Declaring `drop` changes cleanup, not copy eligibility.
 
 An Advanced transfer is bitwise relocation, not C++ move construction.
 It makes the entire source inactive: the source can no longer be used as a
 value until reinitialized. The transfer does not run the source's `drop` or
 clean up its fields, and it does not require clearing the source bytes.
 The destination becomes responsible for cleanup. A type marked `[norelocate]`
-is never relocated; constructors and factory calls still build it in place.
+or made non-relocatable by an inline component cannot bind from an existing
+value by relocation; that is an error, not an implicit copy. Constructors,
+direct factory results and supported explicit copies still build it in place.
 `drop name;` destroys a local early, and `forget name;` ends it without
 cleanup. Either makes the name unusable until it is assigned again.
 
@@ -218,7 +223,7 @@ source and destination are distinct slots:
 
 | Combination | Meaning | Source afterward |
 |---|---|---|
-| `T = T` | Basic `T`: copy the value. Advanced `T`: relocate the value from an eligible source. | Basic: unchanged and usable. Advanced: inactive until reinitialized; no source cleanup. |
+| `T = T` from an existing value | Basic: copy. Relocatable Advanced: relocate an eligible source. Non-relocatable: error. | Basic: unchanged. After relocation: inactive, with no source cleanup. |
 | `T = T*` | Rejected: a pointer is not its pointed-to value. Dereference explicitly; see below. | No operation. |
 | `T* = T` | Rejected: an inline value does not implicitly become a pointer. Use `&value` to observe addressable inline storage. | Taking its address leaves the value unchanged. |
 | `T* = T*` | Copy the pointer address; no cleanup obligation is created or transferred. | Unchanged observer. |
@@ -227,7 +232,7 @@ source and destination are distinct slots:
 
 `&value` returns a raw pointer and does not extend the value's lifetime.
 To bind a pointee into an inline `T`, use `*pointer`. This copies a Basic
-value or transfers an Advanced value. An Advanced transfer requires a
+value or requires relocation of an Advanced value. That transfer requires a
 `mut T*` and leaves the old slot inactive without clearing its bytes.
 The programmer must prevent cleanup of that old slot; the compiler does not
 cancel automatic cleanup through pointer aliases. For example, a container
@@ -335,8 +340,7 @@ in two directories, one for each language:
 - **HUC0, the runtime language** ([start here](docs/huc0/README.md)): the
   [specification](docs/huc0/huc0-specification.md),
   [value semantics](docs/huc0/value-semantics.md),
-  [C integration](docs/huc0/c-integration.md),
-  [core/full preprocessing](docs/huc0/preprocessing.md), and the
+  [C integration](docs/huc0/c-integration.md), and the
   [HUC0 grammar](docs/huc0/huc0.ebnf).
 - **HUC1, staging** ([docs/huc1](docs/huc1)): the
   [specification](docs/huc1/huc1-specification.md),

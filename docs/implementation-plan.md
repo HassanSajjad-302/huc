@@ -126,7 +126,7 @@ The following remain outside the adopted core design or need separate designs;
 none is made a release requirement by the completeness goal:
 
 - a borrow checker or lifetime annotations;
-- inheritance or virtual dispatch;
+- multiple inheritance, interfaces, or run-time type information;
 - exceptions or stack unwinding;
 - coroutines;
 - user-defined move constructors or assignment operators;
@@ -174,12 +174,15 @@ HUC0 contains:
   `volatile_store`, and the core type-operand intrinsics;
 - fixed arrays `T[N]`, array literals, byte-array storage, and the target
   layout queries `size_of` and `align_of`;
+- the source-position intrinsics `source_file()`, `source_line()`,
+  `staged_file()`, and `staged_line()`;
 - constructors, methods, `copy` and `drop` methods, and the `drop` and
   `forget` statements;
 - the `[nocopy]` and `[norelocate]` type attributes;
+- single inheritance: `[base]` and `[virtual]` structures, virtual methods, a
+  virtual `drop`, and `as<Base>(value)`;
 - runtime expressions and control flow;
 - explicit local types, with no `auto`;
-- optional full-source C preprocessing, selected by `lower --full`;
 - built-in attribute lists with literal integer arguments and option names, such as
   `struct [align(64)] Slot` and `if [unlikely] (err)`.
 
@@ -189,7 +192,7 @@ HUC0 does not contain:
 - `@`;
 - family binders or specialization requests;
 - compiler-only values or handles;
-- text-generation operations;
+- text-generation operations or C preprocessing of HUC tokens;
 - `auto`, the four `is_*` property queries, or inferred function results.
 
 The angle operands in `as<T>`, `ptr_as<Target>`, `size_of<T>()`, and
@@ -204,11 +207,10 @@ backing storage without adding a sum type.
 
 ### 4.2 HUC1
 
-HUC1 extends core HUC0 with staging, local inference, property queries, and
-compiler expressions in layout positions. Full-source preprocessing is not
-part of HUC1. A `.huc1` module may contain
-unnumbered runtime code plus compile-time and compiler-only constructs. HUC1 translation
-must produce one printable, flattened `.huc0` translation unit.
+HUC1 extends HUC0 with staging, local inference, property queries, and
+compiler expressions in layout positions. A `.huc1` module may contain
+unnumbered runtime code plus compile-time and compiler-only constructs.
+HUC1 translation must produce one printable, flattened `.huc0` translation unit.
 
 HUC1 includes generic families, compiler-only declarations, and compiler-stage
 control flow. HUC0 contains only the concrete runtime result. The suffix `1`
@@ -320,8 +322,8 @@ values can transfer without it. Direct constructors, calls, and Advanced
 
 ### 5.4 Basic and Advanced classification
 
-Basic values are copied by ordinary binding; Advanced values are transferred.
-These are category names, not source keywords or declaration modifiers.
+Basic values copy implicitly; Advanced values never do. These categories
+are not keywords or declaration modifiers.
 
 Basic types include:
 
@@ -338,13 +340,15 @@ Advanced types include:
 - structures declaring a `copy` method or `drop`;
 - structures marked `[nocopy]` or `[norelocate]`.
 
-Classification is recursive through inline fields. Having `init()` alone does
-not make a structure Advanced. A raw `T*` remains Basic even when its pointee
-is Advanced. Explicit `copy` uses the structure's `copy` method, written or
+Classification is recursive through inline fields and base parts. Having
+`init()` alone does not make a structure Advanced. A raw `T*` remains Basic
+even when its pointee is Advanced. Explicit `copy` uses the method, written or
 generated, when duplicating an Advanced structure.
 
-`Advanced` is the source-level transfer category. Its operation is **destructive
-relocation**, not C++ move construction. Relocating an Advanced value continues
+`Advanced` means ordinary binding never implicitly copies. An eligible
+existing value transfers by **destructive relocation**, not C++ move
+construction. Binding a non-relocatable existing value this way is an error;
+direct results still build in place. Relocating an Advanced value continues
 that value in destination storage and ends the active value in the source
 storage. No source `drop` or field cleanup runs.
 
@@ -592,8 +596,8 @@ HUC behavior rather than optional backend copy elision.
 
 Direct function and Advanced `copy` results use the same final slot. Forward
 it through `return T(...)`, `return call()`, and `return copy source`, including
-nested factories or copies at `-O0` and without inlining. Returning an explicit
-Advanced local still relocates it. A conditional forwards the result slot
+nested factories or copies at `-O0` and without inlining. Returning an existing
+Advanced local still requires relocation. A conditional forwards the result slot
 recursively to its selected arm, including its own temporary outside
 direct-result positions, and an array literal builds in its element slots.
 Advanced assignment supplies its inactive destination after input preparation
@@ -687,11 +691,14 @@ assignment of an Advanced type is expressed as `destination = copy source`:
 retain the source, destroy the old destination, and copy into its final slot.
 The source and resources needed by the copy must survive that destruction.
 
-The compiler generates a `copy` method for a structure that is Advanced on its
-own, declares no `copy` method or `drop`, is neither `[nocopy]` nor explicitly
-`[norelocate]`, and has only copyable fields. It copies the named fields in
-declaration order, directly into the destination fields. `[nocopy]` makes a
-type Advanced and move-only; a written `copy` method on it is an error.
+The compiler generates a `copy` method for a structure that is not abstract,
+is Advanced on its own, declares no `copy` method, is neither `[nocopy]` nor
+explicitly `[norelocate]`, and has copyable fields and a copyable base part,
+if any.
+A written `drop` does not suppress generation. Copy the base part first, then
+the named fields directly into their destinations in declaration order.
+`[nocopy]` makes a type Advanced and forbids both generated and written
+`copy`; it does not grant permission to relocate.
 Users cannot customize relocation initialization or relocation assignment.
 
 The complete rules, diagnostics, and side-by-side C++20 examples are in
@@ -752,10 +759,13 @@ HUC1 ordinary `fn` overloads are selected by:
 
 1. exact type match;
 2. lossless built-in numeric promotion;
-3. permission-dropping pointer conversion.
+3. permission-dropping pointer conversion, and conversion of a pointer to a
+   base pointer.
 
 User-defined implicit conversions do not participate. Values and pointers do
 not implicitly convert to each other; observing an inline value requires `&`.
+A derived value never matches a parameter of a base type; the caller writes
+`as<Base>(value)`.
 
 HUC0 admits no ordinary overload sets. Print unique selected-target names;
 constructor overloads remain, with candidate sets fixed by type completion.
@@ -788,6 +798,35 @@ The source syntax follows the same small rules at both source levels:
 
 A canonical formatter is future tooling, not a prerequisite for either
 implementation route.
+
+### 5.10 Inheritance and virtual methods
+
+HUC0 specification section 4.10 gives the rules. In short:
+
+- A structure has at most one base. The base is marked `[base]` or
+  `[virtual]`, and it is laid out as a first field, at offset 0.
+- A plain hierarchy has no hidden pointer, no table, and no dispatched call.
+  A structure marked `[virtual]` holds one hidden pointer, which its derived
+  structures share. The mark is written only on a structure with no base.
+- `[virtual]`, `[abstract]`, and `[override]` mark virtual methods, in a
+  virtual structure only. The structure body alone decides the table.
+- A call on an exact place is direct. Only a call through a pointer to a
+  `[base]` structure, or on a borrowed `self` of one, goes through the table.
+- A pointer converts to a base pointer by itself, at the same address. A
+  value needs `as<Base>(value)`. For an Advanced value the cast destroys the
+  derived part first and then relocates the base part.
+- Whole-value operations through a base pointer act on the base part. This
+  slicing is allowed and unchecked. Building a value sets the hidden pointer
+  of the structure being built. Assigning to a live base part keeps the
+  hidden pointer of the object.
+- `destruct_at` through a base pointer is a direct call that cleans up the
+  base part. It is dispatched only when the base marks its `drop` as
+  `[virtual]`.
+- Construction goes base first, and destruction goes derived first. While a
+  structure's `init` or `drop` runs, virtual calls reach its own methods.
+
+Nothing here needs function types, run-time type information, or a new linker
+feature. Architecture section 13.8 describes the lowering.
 
 ## 6. HUC1 phase semantics
 
@@ -1274,8 +1313,7 @@ root. Original and imported sources retain their own buffers and locations.
 The same namespace-section grammar is accepted by the standalone HUC0 parser;
 no general `namespace` keyword or private bundle format is needed. `lower`
 reads that root under ordinary HUC0 rules: root namespaces are unrestricted
-and privacy is per file. Full HUC0 additionally supports textual `#include`;
-HUC1 and staged output always use core HUC0.
+and privacy is per file.
 
 Import cycles are rejected with the complete cycle path.
 
@@ -1499,23 +1537,16 @@ Implement:
 - one import block per file, duplicate-import diagnostics, `as _`, and
   re-export edges from `pub import`;
 - one `lower` input model for handwritten and generated roots; imports are
-  followed when present, and only the root may open foreign namespaces;
-- full/core preprocessing mode for the entire input graph.
+  followed when present, and only the root may open foreign namespaces.
 
 Acceptance:
 
 - the driver loads the root and imports as one translation unit;
 - missing modules, cycles, late imports, and duplicate imports have useful
   diagnostics;
+- top-level `#include`, `#define`, and `#if` are rejected in HUC0, in the
+  root and in imported modules; a directive cannot introduce or hide an import;
 - repeated runs produce byte-identical dependency order.
-
-For full HUC0, first read the literal module/import block, load imports in
-isolation, and merge their macro tables. Preprocess the rest of each file with
-one table shared by HUC and C text. Preserve line markers and diagnose imports
-from `#if`, macro expansion, or `#include`. Test imported macros, private versus
-public re-exports, unchanged importer isolation, `EOF`, octal `O_CREAT`,
-macro/name collisions, and preprocessing mode across the whole graph.
-See [the normative preprocessing rules](huc0/preprocessing.md).
 
 ### 10.3 Increment B: lexer and parser
 
@@ -1532,7 +1563,7 @@ Cover:
 - C blocks, scanned as C tokens to their closing brace and kept verbatim;
 - keywords read as names after `::`, `.`, and `->`, and parenthesized pointer
   types such as `mut (mut c8*)*`;
-- `struct`;
+- `struct`, with an optional base clause such as `struct Circle : Shape`;
 - `fn`;
 - `init` and `drop`;
 - `T*` and independent binding/pointee `mut` permissions;
@@ -1544,6 +1575,8 @@ Cover:
 - constructor syntax;
 - interleaved pointer and array suffixes, array literals with optional trailing
   commas, literal counts, and concrete type operands of casts/layout queries;
+- `source_file()`, `source_line()`, `staged_file()`, and `staged_line()` as
+  ordinary calls with no arguments;
 - explicit local types; reject `auto`, `is_*`, `++`, and `--`;
 - leading-zero octal, including rejection of invalid digits;
 - attribute lists after `struct`, `fn`, `let`, `if`, `else`, `while`, and
@@ -1594,6 +1627,10 @@ Implement:
 - explicit local-type checking;
 - constant `size_of<T>()` and `align_of<T>()`, rejecting invalid types and
   value operands;
+- the four source-position intrinsics, folded at the name token of the call
+  with the module-based file name (HUC0 specification section 3.5); reject
+  arguments, address-taking, assignment, and use as a literal token or as a
+  function value;
 - method receiver permissions;
 - constructor obligation checking;
 - `c::` names resolved through the embedded Clang, with C types, layouts, and
@@ -1605,6 +1642,11 @@ Implement:
 - no user-defined implicit conversions;
 - built-in attribute checks: unknown names, placement, conflicts, and
   argument ranges;
+- hierarchies (HUC0 specification section 4.10): one base marked `[base]` or
+  `[virtual]`; the plain or virtual kind of each structure; inherited member
+  lookup with no hiding; the `base` member; virtual-method tables fixed by
+  the structure body; abstract structures; exact and inexact places;
+  conversion of a pointer to a base pointer; and `as<Base>(value)`;
 - structure layout with `align` and `pack`, explicit alignment through
   inline fields, and under-aligned field rules; bit-field layout from
   Clang records that preserve natural versus explicit alignment, including
@@ -1625,6 +1667,10 @@ Acceptance:
 - all constructor field obligations are checked.
 - every foreign signature is lowered with Clang's description of the target's
   C ABI.
+- both source-position pairs give the line of their own name token and the
+  module-based file name, and the build folder does not change them.
+- a virtual call on an exact place binds directly, and a derived value is
+  rejected where a base value is required.
 
 ### 10.5 Increment D: typed HIR and sequenced MIR
 
@@ -1789,7 +1835,15 @@ Implement:
 - reverse field cleanup;
 - raw-pointer copying without pointee cleanup;
 - Basic `take` as a copy; Advanced `take` as extraction then in-slot construction;
-- `construct_at` and `destruct_at` with manual destination lifetime and cleanup.
+- `construct_at` and `destruct_at` with manual destination lifetime and cleanup;
+- base-first construction and derived-first destruction, with the hidden
+  pointer stored by each `init` and each destruction step;
+- whole-value operations on a base part: the hidden pointer of the result set
+  on a read, and the hidden pointer of the object kept across assignment and
+  Advanced `take`;
+- `as<Base>(value)`: a Basic copy of the base part, or destruction of the
+  derived parts followed by relocation of the base part;
+- `destruct_at` dispatched only for a structure with a virtual `drop`.
 
 Acceptance:
 
@@ -1839,7 +1893,14 @@ Acceptance:
 - existing receiver/earlier-address relocation checks remain required errors;
 - cleanup counters and, where enabled, instrumented runtime tests find no
   backend double destruction;
-- optimized operation counts match equivalent explicit C resource-management code.
+- optimized operation counts match equivalent explicit C resource-management
+  code;
+- a plain hierarchy lowers with no table, no hidden pointer, and no indirect
+  call; `destruct_at` through a base pointer is a direct call unless the
+  structure has a virtual `drop`;
+- `as<Base>(value)` on an Advanced object runs the derived `drop` once, while
+  the base fields are intact, and the base's `drop` once, when the result
+  dies.
 
 ### 10.8 Increment G: C integration
 
@@ -1950,10 +2011,15 @@ Implement:
 - module-state records separate from shared declaration identities;
 - opaque body spans;
 - pass-through of ordinary selected HUC0 syntax;
-- each module's C unit parsed once, C facts filed by block and retained
-  during preparation, C blocks printed unchanged below a `#line` directive
-  and before concrete declarations in HUC0, and the dependency record written
-  beside it;
+- `source_file()` and `source_line()` folded to literals in every file of the
+  translation unit, including imported HUC0 modules; `staged_file()` and
+  `staged_line()` typed as runtime-only and printed unchanged (HUC1
+  specification section 5.10);
+- each module's C unit parsed once, with C facts filed by block and retained
+  during preparation;
+- C blocks printed before concrete HUC0 declarations, each containing a
+  `#line` directive followed by the original C text; the dependency record
+  written beside the HUC0 file;
 - flattened HUC0 output with namespace sections and origin maps.
 
 Acceptance:
@@ -1963,6 +2029,8 @@ Acceptance:
   compiler-only types are runtime-capable if requested, while compiler-only
   fields/signatures cannot enter runtime code;
 - ordinary imports are processed once and their namespace identities preserved;
+- a `source_*` call in an imported HUC0 module keeps that module's file and
+  line, and a `staged_*` call reports its place in the flattened file;
 - `import1` is erased;
 - skipped bodies, including unrequested zero-binder bodies, are never sent to the lexer/parser;
 - ordinary `fn` bodies are prepared when encountered, even if uncalled.
@@ -2016,6 +2084,10 @@ rules unchanged; see architecture section 8.6 for the representation.
 Structures, pointers, and allocations use the same rules; no configuration
 keyword or scalar-only subset is introduced. Sharing unchanged representations
 is an implementation choice, not language-level cloning.
+
+Each structure value also carries its dynamic type, including while `init`
+and `drop` run, and virtual calls use it. The undefined cases of inheritance
+and a reached `panic` are diagnostics (HUC1 specification section 5.11).
 
 Enforce:
 
@@ -2112,6 +2184,9 @@ Implement:
   repeated binders, and family binders;
 - deferred `fn` and `struct` header attribute lists, parsed with the selected
   body so their arguments can use the binders, and checked per specialization;
+- deferred base clauses of generic structures, resolved when a specialization
+  is prepared; each specialization decides for itself whether it is virtual
+  (HUC1 specification section 5.11);
 - block-only generic `let`, with attributes and binding `mut` accepted only
   on its same-name inner declaration, never on the outer header;
 - structural partial ordering;
@@ -2178,6 +2253,10 @@ Implement:
   `compiler::expr(parameter)` returning expression text during execution;
 - local `compiler::Code` with `local`, `around`, and `+`, plus void module actions;
 - `#` insertion statements, including holes filled by the next block;
+- source positions in generated text taken from the generation site, also
+  through nested insertion; `compiler::expr` rendering the source pair as
+  literals and keeping the staged pair as written; the position check for
+  shared generated declarations;
 - `compiler::emitting()` and `compiler::error(message)`;
 - `compiler::allocate` and `compiler::deallocate`, with allocations that can
   persist in `let1` storage, leak checks at the end of each top-level
@@ -2471,9 +2550,38 @@ Include:
   and viewing an object of another type through `u8*` or `c8*`;
 - an ordinary function naming `let1 mut` storage during evaluation;
 - a reached foreign call or runtime-storage access during evaluation;
+- source positions: an argument to one of the four intrinsics, its address,
+  an assignment to it, its use as an array count or attribute argument in
+  HUC0, and a function declared with one of the names; `staged_file()` or
+  `staged_line()` reached in a `let1` initializer, an `if1` condition, an
+  `@` operand, a binder default, an attribute argument, or an array count; a
+  compiler call that reaches one, including `#builder(where_staged());`
+  where the body of `where_staged` returns `staged_line()`; an explicit
+  `@staged_line()` in an argument; one generated helper inserted from two
+  lines that reads `source_line()`, directly and through nested insertion,
+  whichever insertion comes first;
 - `compiler::deallocate` with the wrong pointer or count or a live slot,
   allocations leaked at the end of a top-level evaluation, and a retained
   runtime call to either allocation operation;
+- inheritance: a base that is not complete, or not marked `[base]` or
+  `[virtual]`; two bases; `pack` on a structure that is a base or has one;
+  `[virtual]` on a structure that has a base; `[base]` and `[virtual]` on one
+  structure; `[virtual]`, `[abstract]`, or `[override]` on a method of a plain
+  structure, including a virtual `drop`; a member with an inherited name;
+  `[override]` with no match, or with a different receiver, parameter, or
+  result type; overriding without `[override]`; `[virtual]` or `[abstract]` in
+  a leaf; an owned receiver on a virtual method; a virtual method first
+  declared in an `impl`; a leaf with an abstract method left; a value of an
+  abstract structure, including one read through a pointer or from a `base`
+  part; a derived value where a base value is required, in initialization,
+  assignment, arguments, returns, `construct_at`, an inherited owned receiver,
+  and one arm of `?:`; `as<Base>(value)` to an abstract structure, of a
+  `[norelocate]` structure, or from a fixed Advanced local; `[abstract]` or
+  `[override]` on `drop`; `[virtual]` on a `drop` below one that is already
+  virtual; `Savings**` to `Account**`; a member named `base`; a direct call to
+  an abstract method from its own structure's `init`; `self.base.method()`
+  when the method is abstract in the base; in HUC1, a virtual method family
+  and an overloaded virtual method name;
 - resource-limit exhaustion;
 - numbered syntax emitted into HUC0.
 - invalid C-linkage structures, arrays, and phase types,
@@ -2543,8 +2651,11 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - selected `?:` arms forwarding result slots, including nested conditionals,
   take arms, and factories; never execute self-copy through a selected arm;
 - array-literal assignment's prepare-all/drop-reverse/build-forward ordering;
-- generated `copy` methods in field order, and their suppression by a written
-  `drop`, `[nocopy]`, explicit `[norelocate]`, or a noncopyable field;
+- generated `copy` with a written `drop` and through an abstract base with
+  a virtual `drop`; base first, then fields. Check suppression by `[nocopy]`,
+  explicit `[norelocate]`, or an uncopyable field or base part;
+- a wrapper with a copyable non-relocatable field: reject binding from an
+  existing wrapper, but accept its generated in-place `copy`;
 - `is_copyable` and `is_default_initializable` answers, and generic types
   whose `if1`-guarded `copy` and default-filling methods appear only for
   element types that support them;
@@ -2568,6 +2679,62 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - a library container whose allocator selects compile-time allocation, built
   across several compiler calls in a `let1 mut` and destroyed at the end of
   translation;
+- source positions printed by a running program: both pairs in hand-written
+  HUC0, also with inlining and as initializers of fixed globals; the written
+  and the staged position after staging, for ordinary code, two
+  specializations of one generic, an imported HUC0 module, a wrapped block,
+  an expression argument, and a check builder that reports the line of its
+  `#`, also through two levels of builders and a module action;
+- the source pair in a `let1` initializer, in an `if1` condition, and joined
+  to compile-time text; `count + staged_line()` captured, forwarded, and
+  inserted twice, giving two lines; a shared helper with a nested
+  `staged_line()` call, printed once with one line;
+- staged calls as arguments: `#builder(staged_line());`,
+  `#builder(staged_file());`, and
+  `#builder(false && (staged_line() != 0u32));` are captured and printed as
+  written, like `count + staged_line()`;
+- source positions that are never read:
+  `let1 quiet: bool = false && (staged_line() != 0u32);` gives `false` with
+  no error, and a helper inserted from two lines is still shared when its
+  `source_line()` call stands in an unselected `if1` branch;
+- inheritance, with the standalone example
+  `docs/huc0/examples/inheritance.huc0` as the first case: a virtual call
+  through a base pointer reaching the override, over two and three levels;
+  `self.base.method()` reaching the base's version while
+  `(&self.base)->method()` dispatches; construction base first, with a virtual
+  call from the base's `init` reaching the base's method; destruction through
+  a base pointer with and without a virtual `drop`; a pointer converted up
+  keeping its address and null, and never gaining `mut`; sizes and offsets of
+  plain and virtual hierarchies;
+- slicing: a copy through a base pointer, and one from `base`, that is exactly
+  the base, with the original unchanged; an assignment through a base pointer,
+  including `*p = copy b` for an Advanced base, after which the override is
+  still reached and the derived fields keep their values; `construct_at(p,
+  Base(...))` on fresh storage and over the base part of a virtual derived
+  object in manual storage, after which a call through `p` reaches the base's
+  version; Basic and Advanced `take *p`, with the override still reached
+  afterward;
+- value conversion: `as<Base>(value)` of a Basic object, leaving the source
+  usable; of an Advanced object from a named object, a temporary, and a
+  pointer, with the derived `drop` running once while the base fields are
+  intact, and the base's `drop` once when the result dies;
+  `as<Base>(d).consume()` for an inherited method with an owned receiver;
+- a generated default init and a generated `copy` method that include the base
+  part, with an override reached through a base pointer to the copy; a `panic`
+  when an abstract method is reached during `init`, tested in a child process;
+  a container that relocates through pointers holding a leaf and a `[base]`
+  structure by value;
+- an abstract method, including one selected by `if1`, with no definition in
+  an `impl`; reject a body on the abstract method, but accept an override in
+  a derived structure. For abstract bases, their pointers, and the structures
+  derived from them that are not abstract, check the four property queries
+  and the resulting base-part operations
+  ([example](huc1/examples/abstract-base-queries.huc1));
+- `forget` after rebuilding just a base in a virtual derived local, and in a
+  local that holds such an object as a field: no derived cleanup runs. Check
+  both runtime and compiler execution; after `destruct_at(&whole)`, executing
+  `forget whole;` is still a compiler evaluation error (unchecked undefined
+  behavior at run time);
 - full HUC1-to-program examples.
 
 Build the C++20 compiler itself with ASan and UBSan in development and CI to

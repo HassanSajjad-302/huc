@@ -3,9 +3,8 @@
 
    This is the grammar of standalone HUC0, the runtime language. Its start
    symbol is huc0-compilation-unit, and the standalone HUC0 parser accepts the
-   productions below. Full HUC0 runs preprocessing after reading the initial
-   module/import block, then parses the result with this grammar. See
-   preprocessing.md. Core HUC0 preprocesses only the C text in C blocks.
+   productions below. Only the C text in C blocks is preprocessed;
+   C macros cannot produce or rewrite HUC0 tokens.
 
    Semantic restrictions such as fixed-global initialization and
    address-taking permissions are defined by the language specification, not
@@ -74,7 +73,9 @@ field-initializer-0
                   = identifier, "=", conditional-expression-0 ;
 
 struct-decl-0     = "struct", [ attribute-list-0 ], identifier,
-                    ( "{", { struct-member-0 }, "}", [ ";" ] | ";" ) ;
+                    ( [ base-clause-0 ], "{", { struct-member-0 }, "}", [ ";" ]
+                    | ";" ) ;
+base-clause-0     = ":", symbol-path ;
 struct-member-0   = field-decl-0
                   | function-decl-0
                   | constructor-decl-0
@@ -90,7 +91,13 @@ lifecycle-method-decl-0
    Forward structures have no attributes; forward functions have only callconv
    and export.
    impl members require bodies; lifecycle declarations must exist in the struct.
-   HUC0 has no ordinary overloads. Constructors are the sole exception. *)
+   HUC0 has no ordinary overloads. Constructors are the sole exception.
+
+   A base clause names one base structure, which must be marked base or
+   virtual. A forward structure has none. base, virtual, abstract, and
+   override are attribute names, not keywords. The base entry of an init and
+   self.base use the ordinary field productions; base as a member name is a
+   semantic rule (HUC0 specification section 4.10). *)
 
 field-decl-0      = "let", [ attribute-list-0 ], [ "mut" ], identifier,
                     ":", type-0,
@@ -104,8 +111,7 @@ c-block           = "extern", string-literal, "{", ? C text ?, "}" ;
 (* A C block's string-literal is "C", and its body is C text, not HUC tokens.
    The scanner finds the closing brace by reading C tokens: it skips C
    comments, strings, and character constants, and it counts braces. It does
-   not evaluate #if. Core input must balance braces across all raw branches;
-   full input is scanned after preprocessing (preprocessing.md). A C block
+   not evaluate #if. Braces must balance across all raw branches. A C block
    takes no "pub" and no attribute list, and it is a module item only. HUC
    code names its declarations through the reserved namespace c, as in
    c::puts (HUC0 specification section 9). *)
@@ -285,7 +291,10 @@ binary-op         = "||" | "&&"
    construct_at can end an old lifetime without cleanup; destruct_at still
    requires a live pointee. Array literals have contextual or inferred types.
    volatile_load(pointer) and volatile_store(pointer, value) are compiler-known
-   call forms as well; they infer T from the pointer. *)
+   call forms as well; they infer T from the pointer.
+   source_file(), source_line(), staged_file(), and staged_line() are
+   compiler-known call forms with no arguments. They report the position of
+   their own call. See HUC0 specification section 3.5. *)
 
 literal           = integer-literal
                   | float-literal

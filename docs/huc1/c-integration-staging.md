@@ -76,11 +76,9 @@ No request is upgraded from Clang's final AST. The emitted type and function
 identities remain shared, and printing uses the foreign-type aliases of
 section 4.
 
-HUC1 imports only core `.huc0` modules, never full HUC0. Its own `#` is code
-insertion, not preprocessing. `stage` prints core HUC0, and `build` lowers it
-without `--full`. Applying `--full` to generated core output can rewrite names
-that staging already checked; the shared `.huc0` extension cannot detect this
-misuse.
+HUC1 may import `.huc0` modules. Its own `#` is code insertion, not
+preprocessing. When `build` lowers the staged HUC0, C macros still apply
+only to C text; they cannot rewrite names that staging already checked.
 
 C-name availability depends on the module's own C blocks and imported contexts.
 The existing cross-unit type-identity checks still consider loaded C units
@@ -184,10 +182,15 @@ site before printing.
 
 **File and line.** The copied block stands in another file, at another line.
 Without help, `enum { ID = __LINE__ };` would have one value at staging and
-another at lowering. So HUC1 prints a `#line` directive above the copied text.
+another at lowering. So HUC1 prints a `#line` directive inside the C block,
+before the copied text.
 It names the block's source file and the line where that text starts (C
-integration section 2). `__LINE__` and `__FILE__` then have the same values at
-both stages, and a C diagnostic at lowering points at the source.
+integration section 2). The file name is the one that `source_file()` gives
+for that file (HUC0 specification section 3.5). `__LINE__` and `__FILE__` then
+have the same values at both stages, and a C diagnostic at lowering points at
+the source. A header and a `#line` directive in the C text keep their C
+meaning. Neither changes what HUC code reports (HUC1 specification section
+5.10).
 
 In this example, the source `app.main` imports `app.io`. The flattened text
 erases that source import; its explicit C dependency record retains it:
@@ -278,8 +281,8 @@ inner permissions: `mut T*` with `T = mut c8*` prints as `mut (mut c8*)*`.
 
 ## 5. Reproducibility and callbacks
 
-Copy C blocks unchanged into the output, each below its `#line` directive
-(section 4), preserving their module sections. Write the explicit dependency
+Preserve each C block's module section and copy its text unchanged after the
+block's `#line` directive (section 4). Write the explicit dependency
 record described in C integration section 8, including original C imports and
 source directories. Both stages use the same fixed time for `__DATE__`,
 `__TIME__`, and `__TIMESTAMP__`. Lowering reparses C and validates the record.
@@ -333,11 +336,15 @@ Concrete wrappers work today.
   before concrete declarations and generated aliases in the output.
 - Test contextual enumeration constants, including array counts and values
   that do not fit their destination; counts print as literals.
-- Test a C-header change affecting only a compile-time branch, and rejection
-  of full HUC0 imports.
+- Test a C-header change affecting only a compile-time branch. A macro from
+  an imported HUC0 module must work in the importer's C blocks without
+  rewriting an identically named HUC variable at either stage.
 - A C block's `__LINE__` and `__FILE__` must have the same values at both
   stages, including an enumeration constant set from `__LINE__` and used in
   phase control. A C diagnostic at lowering must name the source file.
+- `__FILE__` in a C block must equal `source_file()` in the HUC code beside
+  it, at both stages. A `#line` inside the block must change only the C
+  values.
 - Stage at level 0 and lower at level 2: an error. Stage at level 2 and lower
   at level 3: accepted, with the same C declarations.
 

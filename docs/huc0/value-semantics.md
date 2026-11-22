@@ -27,7 +27,7 @@ HUC uses two related type forms:
 
 | HUC type | Meaning | Binding behavior |
 |---|---|---|
-| `T` | An inline `T` value | Basic values copy; Advanced values transfer |
+| `T` | An inline `T` value | Basic values copy implicitly; Advanced values never do |
 | `T*` | A nullable, unchecked, non-owning pointer | Copies one address |
 
 HUC has no general reference type that aliases another variable. Raw pointers
@@ -102,10 +102,37 @@ when null, and never transfers or extends the pointee's lifetime.
 
 Every complete runtime type is either **Basic** or **Advanced**.
 
-The short rule is: **Basic values are copied; Advanced values are transferred.**
-Ordinary binding leaves a Basic source usable. Transferring an inline Advanced
-value makes its source inactive. Explicit `copy` requests a separate logical
-value when the type supports it.
+**Basic values copy implicitly; Advanced values never do.** For an existing
+Advanced source, ask a second question: can it relocate? If yes, ordinary
+binding from an eligible source transfers its representation and ends its
+lifetime without cleanup. If no, that binding is an error. It never falls
+back to `copy`.
+
+For distinct live objects of one type `T`, with writable places where
+required:
+
+| Operation | Basic | Relocatable Advanced | Non-relocatable Advanced |
+|---|---|---|---|
+| `let a: T = b;` or `a = b;` | Copy; `b` stays live | Relocate; `b` becomes inactive | Error |
+| `let a: T = make();` | Construct in the destination | Construct in the destination | Same; no relocation |
+| `a = make();` | Evaluate the result, then store | Prepare inputs, drop the old value, run the factory into `a` | Same; no relocation |
+| `copy b` | Ordinary copy | Logical copy if supported | Same; no relocation |
+| `take b` | Copy; `b` is unchanged | Extract and construct `T()` in the source, if valid | Error |
+| Scope exit for a live value | No cleanup | Run applicable structure, base, or element cleanup | Same |
+
+Initialization has no old value to destroy. Advanced assignment prepares the
+inputs and destroys the old value if active before initializing its replacement.
+After a transfer from a named local or parameter, the compiler tracks it as
+inactive. Extracting a field, element, or pointee does not cancel the cleanup
+of its containing or aliased root (specification section 6.4).
+
+Only an evaluated explicit `copy` requests duplication of an Advanced value.
+For structures it uses the written or generated method; arrays copy their
+elements directly. An explicitly `[norelocate]` structure needs a written
+method to be copyable. A structure non-relocatable through a field or base
+may still get a generated one. No under-aligned Advanced field is permitted;
+even Basic fields have address and constructor restrictions (specification
+section 4.9.5).
 
 Basic types are:
 
@@ -124,7 +151,7 @@ Advanced types are:
 
 Having `init()` alone does not make a structure Advanced. A raw `T*` is Basic
 even when `T` is Advanced; it copies only the observer address. In contrast,
-an inline Advanced field makes its containing structure Advanced too.
+an inline Advanced field or base part makes its containing structure Advanced.
 An array is Basic exactly when its element type is Basic. A byte array is
 therefore Basic, even when used as manual backing storage; a container must
 declare `drop` or otherwise be Advanced to get destructive whole-value transfer.
@@ -282,6 +309,46 @@ struct ScaledPoint {
     }
 }
 ```
+
+### 4.1 Construction with a base part
+
+A derived structure builds its base part first, with an entry named `base`
+([specification section 4.10.9](huc0-specification.md#4109-construction)):
+
+```huc
+struct [virtual] Shape {
+    let name: c8*;
+
+    fn init(&mut self, name: c8*) : name = name {
+        self.announce();          // Shape's version: prints "shape".
+    }
+
+    fn [virtual] announce(&self) -> void { probable_print("shape"); }
+}
+
+struct Circle : Shape {
+    let radius: f64;
+
+    fn init(&mut self, radius: f64) : base = Shape("circle"), radius = radius {
+        self.announce();          // Circle's version: prints "circle".
+    }
+
+    fn [override] announce(&self) -> void { probable_print("circle"); }
+}
+
+let circle: Circle = Circle(2.0); // Prints "shape", then "circle".
+```
+
+The order is: the base part, then the structure's own fields in declaration
+order, then the `init` body. While `Shape`'s `init` runs, the object is a
+`Shape`. Its `radius` does not exist yet, so a virtual call must not reach
+`Circle`'s method.
+
+| Step | C++20 | HUC |
+|---|---|---|
+| Base part | The base-class initializer, which runs first | The `base = Shape(...)` entry, written first |
+| No entry | The base's default constructor | The base's zero-argument `init`; an error if it has none |
+| Virtual call while the base is built | Reaches the base's version | The same |
 
 ## 5. Copying Basic values
 
@@ -607,13 +674,14 @@ selects the specialized operation.
 
 ### 6.4 Generated copy methods
 
-A structure that is Advanced only because of its fields usually needs no
-written `copy` method. The compiler generates one when the structure:
+The compiler generates a `copy` method for a structure that is not abstract
+when it:
 
 1. is Advanced independently of the generated method;
-2. declares neither a `copy` method nor `drop`;
+2. declares no `copy` method;
 3. is not marked `[nocopy]`, and not explicitly marked `[norelocate]`;
-4. has only fields that support copying.
+4. has only fields that support copying and a base part, if any, that can
+   be copied in place (specification section 4.10.11).
 
 ```huc
 struct Packet {
@@ -625,13 +693,16 @@ let packet: Packet = Packet(7, HeapText("hello"));
 let duplicate: Packet = copy packet; // generated copy method
 ```
 
-The generated method copies the named fields in declaration order, each
+The generated method copies the base part first, then the named fields, each
 directly into the matching destination field. It runs no constructor or
 declaration initializer. A Basic structure stays Basic. A written `drop`
-blocks generation, because copying the fields would duplicate whatever `drop`
-releases.
+makes a structure Advanced but does not block generation. If cleanup closes
+a handle or frees a buffer, copying the handle or pointer is not enough:
+mark the owner `[nocopy]` or write an independent logical copy. A compiler
+may warn when a generated copy is used for a structure whose `drop` is not
+empty (section 15).
 
-Having no `drop` does not prove that copying the fields is correct:
+Field-wise copying can also be wrong without a `drop`:
 
 ```huc
 struct TextAndView {
@@ -659,11 +730,12 @@ struct [nocopy] UniquePacket {
 }
 ```
 
-The type is Advanced, even when all its fields are Basic, so ordinary binding
-moves it. No `copy` method is generated, a written one is an error, and a
-`copy` expression on it is rejected. A structure with a `[nocopy]` field gets
-no generated `copy` method either. Adding or removing copy support changes a
-public type's copying contract, as changing its category does.
+The attribute makes the type Advanced, even when all its fields are Basic.
+It forbids copying without granting relocation. No `copy` method is
+generated, a written one is an error, and a `copy` expression is rejected.
+A structure with a `[nocopy]` field gets no generated `copy` method either.
+Adding or removing copy support changes a public type's copying contract,
+as changing its category does.
 
 ## 7. Transferring Advanced values
 
@@ -983,7 +1055,7 @@ program terminates without rollback. See HUC0 specification section 6.6.1 and
 ```huc
 module examples.file_value;
 
-struct File {
+struct [nocopy] File {
     let mut handle: i32;
 
     fn init(&mut self, handle: i32)
@@ -1162,6 +1234,90 @@ later destruction. That would be new analysis. For example,
 `document = make_replacement(&document)` is accepted but must not use the old
 document after it is destroyed. Section 8 explains this unchecked boundary.
 
+### 7.6 Transfers that involve a base part
+
+A derived object starts with its base part, and a pointer to it converts to a
+pointer to its base. So a whole-value operation through a base pointer can
+meet an object that is larger than its declared type. HUC allows this and does
+not check it. It is called slicing
+([specification section 4.10.7](huc0-specification.md#4107-slicing)).
+
+```huc
+struct [base, nocopy] Handle {
+    let fd: i32;
+
+    fn init(&mut self) : fd = -1 {
+    }
+
+    fn init(&mut self, fd: i32) : fd = fd {
+    }
+
+    fn drop(&mut self) -> void {
+        if (self.fd >= 0) { probable_os_close(self.fd); }
+    }
+}
+
+struct Log : Handle {
+    let mut pending: Buffer;
+
+    fn init(&mut self, fd: i32) : base = Handle(fd) {
+    }
+
+    fn drop(&mut self) -> void {
+        // Writes `pending` to `self.fd`, a field of the base part.
+    }
+}
+```
+
+**Through a base pointer.** `handle` below may point to a `Handle` or to a
+`Log`. Each line acts on the `Handle` part only:
+
+```huc
+fn through_pointer(handle: mut Handle*) -> void {
+    *handle = Handle(7);             // Closes the old fd; a Log stays a Log.
+    let old: Handle = take *handle;  // Moves the part out; leaves Handle().
+    let moved: Handle = *handle;     // Moves the part out; leaves it inactive.
+    construct_at(handle, Handle(9)); // Repairs it: this hierarchy is plain.
+}
+```
+
+| Operation | A `Log` object afterward |
+|---|---|
+| `*handle = Handle(7)` | Still a `Log`, with a new `Handle` part |
+| `take *handle` | Still a `Log`, with a default `Handle` part |
+| `let moved: Handle = *handle` | Its `Handle` part is inactive; `pending` is still live |
+| `construct_at(handle, ...)` | Repaired in a plain hierarchy; in a virtual hierarchy, no longer a `Log` |
+
+The last row is the one difference between the two kinds of hierarchy. In a
+virtual hierarchy, `construct_at` sets the hidden pointer to `Handle`'s table,
+as it does in fresh storage. It cannot put a base part back. Only `take`
+keeps the object, and it needs the zero-argument `init`.
+
+**Converting a whole value.** A binding never turns a `Log` into a `Handle`.
+The conversion is written `as<Handle>(log)` (specification
+[section 4.10.8](huc0-specification.md#4108-converting-a-value-up)):
+
+```huc
+fn close_later(mut log: Log) -> Handle {
+    return as<Handle>(log);
+    // 1. Log.drop runs, with the Handle part still whole.
+    // 2. `pending` is destroyed.
+    // 3. The Handle part moves to the result.
+    // 4. `log` is Inactive and gets no cleanup.
+}
+```
+
+Two spellings look alike and differ in who cleans up:
+
+| Written | The derived part, `pending` | The source afterward |
+|---|---|---|
+| `as<Handle>(log)` | Cleaned up by the compiler | The whole object is inactive |
+| `log.base` | Left behind for the programmer | Only the base part is inactive |
+
+In C++, `Handle h = std::move(log);` compiles with no cast. It leaves `log`
+alive, and `log` is destroyed later as a whole `Log`. HUC ends the source at
+once, so it cleans up the `Log` part at the conversion.
+
 ## 8. Destroy-first assignment
 
 A writable destination can be replaced by destructively relocating another
@@ -1277,9 +1433,10 @@ result uses its final destination for initialization as well as assignment.
 `return T(...)`, `return make()`, `return copy source`, and conditional direct
 results forward that slot through nested calls. The final
 constructor address is guaranteed even at `-O0` and without inlining. Returning
-an explicit Advanced local still relocates it; named-return optimization is
-not guaranteed. A named Advanced arm still relocates; the conditional is a
-value, not a place. For example, `x = c ? copy x : copy other` has undefined
+an existing Advanced local still requires relocation; named-return optimization
+cannot make a forbidden relocation legal. A named Advanced arm also requires
+relocation; the conditional is a value, not a place. For example,
+`x = c ? copy x : copy other` has undefined
 behavior when `c` selects the copy of the destroyed `x`.
 
 The tracked-state reinitialization rule does not apply to a slot made
@@ -1321,7 +1478,7 @@ wherever destruction of an active value is required.
 After `drop` returns, fields are destroyed in reverse declaration order.
 
 ```huc
-struct Session {
+struct [nocopy] Session {
     let log: Logger;
     let socket: Socket;
     let mut native_transaction: i64;
@@ -1542,8 +1699,9 @@ payload objects. Relocating an enclosing Advanced value does transfer its
 live payloads at the same offsets, without scanning slots or clearing the
 source. Pointers into the old region do not follow the relocation. A container
 must track its initialized range, destroy those objects in `drop`, and copy
-them explicitly if it offers a `copy` method. A `drop` or `[nocopy]` makes a
-wrapper Advanced; omitting both can accidentally make the wrapper Basic.
+them explicitly if it offers a `copy` method. A `drop` makes a wrapper
+Advanced but does not stop a generated copy of its raw storage. Such an
+owner needs `[nocopy]` unless it implements a valid logical copy.
 Relocating an enclosing object that carries a live `[norelocate]` payload is
 undefined behavior, so an inline owner of such payloads should itself be
 `[norelocate]` (section 7.2).
@@ -1608,11 +1766,20 @@ the statements work like a conditional transfer: the local becomes
 MaybeActive at the join, and a drop flag decides its scope-end cleanup.
 Neither statement moves the object, so both work on `[norelocate]` locals.
 
-The object must actually still be live; the tracked state does not see
-`destruct_at(&local)` or extraction through a pointer. After a field was
-extracted, the two differ: `forget` cancels the remaining cleanup without
-touching the missing field, while `drop` would destroy it, which is undefined
-behavior.
+The tracked state does not see `destruct_at(&local)` or extraction through a
+pointer, so each statement has an unchecked precondition:
+
+- `drop` needs every part of the local to be live.
+- `forget` needs only that the local was not ended as a whole. It touches
+  nothing. So it also works after a field was extracted, and after only a
+  base was built over the base part of an object in a virtual hierarchy
+  (section 7.6). It cancels the remaining cleanup, and it releases nothing
+  that the new base or the other fields hold.
+
+After `destruct_at(&local)`, or after the whole local was extracted through a
+pointer, both statements are undefined, even while tracking still says Active
+(specification
+[section 7.6](huc0-specification.md#76-ending-a-local-early-drop-and-forget)).
 
 For fully live, relocatable values, a by-value library function gives the
 same result as `drop`, because a callee destroys its by-value parameters
@@ -1628,6 +1795,62 @@ The statements are still needed for `[norelocate]` locals, which cannot be
 passed by value, and `forget` for an owner with an extracted field, which a
 by-value helper would relocate with undefined behavior. Rust's `mem::drop` and
 `mem::forget` are by-value library functions.
+
+### 9.5 Destruction in a hierarchy
+
+Destroying a derived object runs its own `drop`, then its own fields in
+reverse order, and then the same for its base part. With the `Log` of
+section 7.6:
+
+1. `Log.drop`;
+2. destruction of `pending`;
+3. `Handle.drop`.
+
+A local, a field, and an array element are always destroyed whole, because
+their type is known exactly. `destruct_at` through a pointer uses the type of
+the pointer
+([specification section 4.10.10](huc0-specification.md#41010-destruction)):
+
+```huc
+fn release(handle: mut Handle*) -> void {
+    destruct_at(handle); // Handle.drop only, also when the object is a Log.
+}
+```
+
+When the object is a `Log`, its `drop` and its `pending` field are skipped, and
+what they own leaks. The result is defined. In C++, `delete` through such a
+pointer is undefined behavior.
+
+To destroy the whole object through a base pointer, the hierarchy must be
+virtual, and the base must mark its `drop`:
+
+```huc
+struct [virtual] Stream {
+    fn [virtual] drop(&mut self) -> void {
+    }
+}
+
+struct FileStream : Stream {
+    let file: File;
+
+    fn init(&mut self, mut file: File) : file = file {
+    }
+}
+
+fn delete_stream(stream: mut Stream*) -> void {
+    destruct_at(stream); // Finds the real type: destroys `file` too.
+    probable_free(ptr_as<mut u8*>(stream));
+}
+```
+
+| Base | `destruct_at` through a base pointer | Cost |
+|---|---|---|
+| Plain `[base]` | The base part only | A direct call; no code for a Basic base |
+| `[virtual]`, with no virtual `drop` | The base part only | The same |
+| `[virtual]`, with `fn [virtual] drop` | The whole object | One call through the table |
+
+Nothing is dispatched unless the program asks for it. That is why a virtual
+structure does not get a virtual `drop` by itself.
 
 ## 10. Parameters and argument order
 
@@ -1743,7 +1966,7 @@ fn origin() -> Point {
 }
 ```
 
-Returning a named Advanced local destructively relocates it:
+Returning a named Advanced local requires destructive relocation:
 
 ```huc
 fn open_file(path: text::View) -> File {
@@ -1841,6 +2064,18 @@ library operation. Direct `storage[index]` extraction has the same effect.
 There is still no user-defined relocation hook. `take storage[index]` instead
 leaves a live default replacement for an Advanced element; it is not the same
 as removing a slot from the container's live range.
+
+**Elements in a hierarchy.** A container may hold a `[base]` structure by
+value. Its elements are then exactly that structure, so the helpers above
+stay correct.
+
+- To put a derived value in, convert it first:
+  `push_handle(storage, length, as<Handle>(log))`. Only the base part is kept.
+- To keep whole objects of different derived structures, hold pointers.
+- Helpers like these treat each slot as exactly its declared type. Do not
+  give them base pointers into derived objects. `construct_at` builds exactly
+  its pointee type, and in a virtual hierarchy that turns a derived object
+  into a base object (section 7.6).
 
 ## 13. A complete resource-managing value example
 
@@ -2015,17 +2250,21 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `let value: T = T(...)` | `const T value(...)` | HUC is fixed by default |
 | `let mut value: T = T(...)` | `T value(...)` | HUC spells writable storage explicitly |
 | `let b: T = a` for Basic `T` | `T b = a` | Both copy |
-| `let b: T = a` for Advanced `T` | `T b = std::move(a)` | HUC destructively relocates and ends the source lifetime |
+| `let b: T = a` for relocatable Advanced `T` | `T b = std::move(a)` | HUC destructively relocates and ends the source lifetime |
 | `copy a` for Advanced `T` | Copy construction | HUC makes a potentially expensive copy explicit |
 | `destination = copy source` | Copy assignment | HUC destroys the old value, then copies into its slot; self-copy is undefined |
-| `destination = source` for Advanced `T` | Move assignment | HUC drops the destination, then performs non-overridable relocation |
+| `destination = source` for relocatable Advanced `T` | Move assignment | HUC drops the active destination, then performs non-overridable relocation |
 | Advanced `destination = make(args)` | Assignment from a function result | HUC binds arguments, destroys destination, then runs the factory into that slot |
 | `T*` | `const T*` by default | HUC pointer is always raw and unchecked |
 | `mut T*` | `T*` | Writable pointee |
 | `T**` and longer chains | Nested raw pointers with corresponding access permissions | HUC permits chains, including through aliases; none of the levels owns its pointee |
 | `&value`, including a pointer slot | `std::addressof(value)` | HUC accepts addressable data places and cannot overload `&`; it does not materialize a temporary |
 | `fn copy(&self) -> T` | Copy constructor | Invoked only by explicit logical copying; generated for eligible structures |
-| `fn drop(&mut self) -> void` | Destructor body | Both run the body before reverse member cleanup; HUC has no inheritance cleanup or exception unwinding |
+| `fn drop(&mut self) -> void` | Destructor body | Both run the body before reverse member cleanup, and the base part last; HUC has no exception unwinding |
+| `fn [virtual] drop` | Virtual destructor | Without it, `destruct_at` through a base pointer cleans up the base part only; HUC defines that result |
+| `struct [virtual] S` with `fn [virtual] f` | A class with virtual functions | HUC marks the structure, so a plain hierarchy has no hidden pointer |
+| `let b: Base = *p` through a base pointer | A slicing copy or move | Both are unchecked; in HUC an Advanced base part moves out and the derived fields stay behind |
+| `as<Base>(derived)` | `Base b = d;` or `Base b = std::move(d);` | HUC needs the cast; it ends an Advanced source and cleans up its derived part at once |
 | `struct [nocopy] S` | `S(const S&) = delete;` | The type still moves, by fixed relocation |
 | `struct [norelocate] S` | `S(S&&) = delete;` | Direct results still build in place; a written `copy` method stays allowed |
 | `drop x;` | No direct equivalent; ending the scope early | Runs cleanup now; a later use of `x` is a compile-time error |
@@ -2089,7 +2328,24 @@ The compiler must reject:
 - array literal count/type mismatches, or copying an uncopyable Advanced array;
 - `[nozero]` on a non-scalar, non-scalar-array type;
 - using the `void` result of `construct_at` as a value;
-- invalid type operands or value arguments for `size_of` or `align_of`.
+- invalid type operands or value arguments for `size_of` or `align_of`;
+- a base that is not complete, or not marked `[base]` or `[virtual]`; a
+  second base; `[virtual]` on a structure that has a base, or beside
+  `[base]`; `pack` on a structure that is a base or has one;
+- a member with an inherited name, or a member named `base` in a hierarchy;
+- `[virtual]`, `[abstract]`, or `[override]` on a method of a plain
+  structure; `[virtual]` or `[abstract]` in a leaf; an `[override]` that
+  matches no inherited virtual method, or an override written without it;
+- a virtual method with an owned receiver, or one first declared in an `impl`;
+- a value of an abstract structure, or a leaf that leaves an abstract method
+  without a body;
+- a body on an `[abstract]` method, inline or in an `impl`;
+- a derived value where a base value is required, without `as<Base>(value)`,
+  including an inherited method with an owned receiver;
+- `as<Base>(value)` to an abstract structure, of a `[norelocate]` structure,
+  or from a fixed Advanced local;
+- `[abstract]` or `[override]` on `drop`, or `[virtual]` on a `drop` in a
+  plain structure, in a leaf, or below a `drop` that is already virtual.
 
 Useful warnings include:
 
@@ -2103,7 +2359,12 @@ Useful warnings include:
 - placing a known self-addressing inline type that is not `[norelocate]` in a
   relocating container;
 - `?:` selecting a named Advanced value into a temporary that is only observed
-  or discarded.
+  or discarded;
+- `destruct_at` through a pointer to a virtual `[base]` structure that has no
+  virtual `drop`;
+- `construct_at` given the address of the `base` part of a virtual structure;
+- a generated `copy` used for a structure, or for a base part, whose written
+  `drop` has a body that is not empty.
 
 Warnings do not turn HUC into a memory-safe language and may be disabled.
 
@@ -2150,7 +2411,8 @@ assuming LLVM provides HUC value lifetimes:
     compile-time constants.
 15. Direct constructors, calls, Advanced copies, array literals, and selected
     conditional arms use final destination slots through nested direct returns,
-    even without inlining. An existing Advanced local still relocates.
+    even without inlining. Returning an existing Advanced local requires
+    relocation.
 16. Record source transfer before destination activation. Self-assignment
     therefore ends with Active bookkeeping without making its execution valid.
 17. Basic `take` is a read with no source changes. Advanced `take` extracts
@@ -2163,6 +2425,17 @@ assuming LLVM provides HUC value lifetimes:
 19. `drop` and `forget` update tracked root state like a transfer. `drop`
     emits the full cleanup at the statement; `forget` emits none. A drop flag
     is needed only where the local's state differs between paths.
+20. A plain hierarchy has no hidden pointer, no table, and no dispatched
+    call. Its base part is laid out, built, and cleaned up as a first field.
+21. In a virtual hierarchy, building a value sets the hidden pointer of the
+    structure being built, and assigning to a live base part keeps the hidden
+    pointer of the object. Each `init` and each destruction step sets its own
+    structure's table before its user code runs.
+22. A call on an exact place is never dispatched. `destruct_at` is dispatched
+    only for a structure with a virtual `drop`.
+23. `as<Base>(value)` on an Advanced value destroys the derived parts, the
+    most derived first, then relocates the base part, and leaves the whole
+    source inactive.
 
 The middle-end makes construction, copy, relocation, activation, deactivation,
 and cleanup explicit before LLVM emission. Loads, stores, and memory-transfer

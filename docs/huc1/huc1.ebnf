@@ -83,7 +83,9 @@ field-initializer-1
                   = identifier, "=", conditional-expression-1 ;
 
 struct-decl-1     = "struct", [ attribute-list-1 ], identifier,
-                    ( "{", { struct-member-1 }, "}", [ ";" ] | ";" ) ;
+                    ( [ base-clause-1 ], "{", { struct-member-1 }, "}", [ ";" ]
+                    | ";" ) ;
+base-clause-1     = ":", symbol-path, [ phase-argument-list ] ;
 struct-member-1   = field-decl-1
                   | function-decl-1
                   | constructor-decl-1
@@ -136,11 +138,19 @@ generic-function-decl
 generic-struct-decl
                   = "struct", [ deferred-attribute-list ], identifier,
                     generic-header,
-                    ( deferred-body | ";" ) ;
+                    ( [ deferred-base-clause ], deferred-body | ";" ) ;
+
+deferred-base-clause
+                  = ":", ? scanner-delimited opaque source span ? ;
 
 (* Only fn/struct primaries admit a forward declaration. First declarations
    own binder defaults; definitions repeat the header without defaults.
-   Specializations and generic let always require a body. *)
+   Specializations and generic let always require a body.
+
+   A base clause names one base structure. A generic structure's clause ends
+   before the "{" that opens its body: the first "{" outside parentheses and
+   brackets. It is kept as an opaque span and parsed as a base-clause-1 when
+   a specialization is prepared (HUC1 specification section 5.11). *)
 
 generic-let-decl  = "let", identifier, generic-header,
                     deferred-body ;

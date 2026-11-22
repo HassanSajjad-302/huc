@@ -85,17 +85,14 @@ struct Packet {
     }
 }
 
-// The empty drop makes AddressDependent Advanced and prevents implicit copying.
+// [nocopy] prevents a duplicate whose pointer still designates the original.
 // Transferring it inline leaves a stale self pointer. This is invalid unless the
 // programmer can prove the pointer will never be used afterward.
-struct AddressDependent {
+struct [nocopy] AddressDependent {
     let mut self_pointer: AddressDependent*;
 
     fn init(&mut self) : self_pointer = null {
         self.self_pointer = &self;
-    }
-
-    fn drop(&mut self) -> void {
     }
 }
 

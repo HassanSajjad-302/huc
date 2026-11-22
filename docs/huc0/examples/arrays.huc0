@@ -14,7 +14,7 @@ struct Probe {
     }
 }
 
-struct InlineProbes {
+struct [nocopy] InlineProbes {
     let [align(4), nozero] mut storage: u8[8]; // Two i32-sized Probes on this target.
     let mut length: usize;
 
@@ -118,6 +118,19 @@ fn main() -> i32 {
     } // Automatic reverse element cleanup.
     if (drop_order != 65) {
         return 12;
+    }
+
+    drop_order = 0;
+    {
+        let mut source: Probe = Probe(7);
+        let duplicate: Probe = copy source; // generated despite drop
+        let moved: Probe = source;          // relocation, not another copy
+        if (duplicate.id != 7 || moved.id != 7 || drop_order != 0) {
+            return 13;
+        }
+    } // moved and duplicate each drop once; source does not drop.
+    if (drop_order != 77) {
+        return 14;
     }
     return 0;
 }

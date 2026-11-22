@@ -3,15 +3,13 @@
 The language designs live in two directories, with independent specifications.
 
 - [HUC0](huc0/README.md) is the standalone runtime language. Its documentation
-  is self-contained. Core HUC0 is suitable for hand-written or generated source;
-  full HUC0 adds a C preprocessor for hand-written code.
-- [HUC1](huc1/huc1-specification.md) adds staging to the core runtime model:
-  generics, compile-time execution, and generated code. It produces core HUC0
-  and does not use full-source preprocessing.
+  is self-contained. Hand-written and generated HUC0 follow the same rules.
+  Only C text inside `extern "C"` blocks and its headers is preprocessed.
+- [HUC1](huc1/huc1-specification.md) adds staging to the runtime language:
+  generics, compile-time execution, and generated code. It produces HUC0.
 
-The C integration, HUC0 simplification, and full HUC0 designs are adopted.
-Their rules are in the documents below, not pending proposal files. Adoption
-does not promise implementation in release 0.1.
+Unless marked as proposals, the documents below describe the adopted designs,
+not a promise that every feature will be implemented in release 0.1.
 
 ## HUC0
 
@@ -19,11 +17,10 @@ Start with the [HUC0 README](huc0/README.md).
 
 | Document | Scope |
 |---|---|
-| [Specification](huc0/huc0-specification.md) | Runtime language, including modules, incomplete types, forwards, `impl`, and receivers |
+| [Specification](huc0/huc0-specification.md) | Runtime language, including modules, incomplete types, forwards, `impl`, receivers, and inheritance |
 | [Value semantics](huc0/value-semantics.md) | Construction, copying, relocation, assignment, and cleanup |
 | [C integration](huc0/c-integration.md) | C blocks, foreign names, types, calls, C-ABI functions, and exports |
-| [Preprocessing](huc0/preprocessing.md) | Core/full modes, macros, includes, and import order |
-| [Grammar](huc0/huc0.ebnf) | Core syntax and the post-preprocessing grammar |
+| [Grammar](huc0/huc0.ebnf) | Standalone runtime syntax |
 
 ## HUC1
 

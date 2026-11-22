@@ -46,7 +46,7 @@ fn text_values() -> void {
 A reallocation of `Vector<T>`:
 
 - copies elements when `T` is Basic;
-- uses fixed destructive relocation when `T` is Advanced;
+- uses fixed destructive relocation when `T` is relocatable and Advanced;
 - cannot hold `[norelocate]` elements, because growth relocates them; a
   library can reject them early with `is_relocatable<T>()`;
 - never calls a `copy` method merely to relocate elements;
@@ -107,15 +107,23 @@ There is still no user-defined relocation hook. `take storage[index]` instead
 leaves a live default replacement for an Advanced element; it is not the same
 as removing a slot from the container's live range.
 
-`Vector<T>` has a `drop`, so it gets no generated `copy` method. Its library
-can write one that copies each element. HUC checks every method of a selected
-generic body, so an unguarded `copy` method would make `Vector<File>` invalid
-when `File` doesn't support copying, even if no program copies the vector.
-Methods that default-initialize elements have the same problem. The library
-guards such members with `if1`:
+`Vector<T>` owns an allocation, but its fields are only a pointer and counts.
+Its `drop` does not prevent a generated shallow copy. The library writes an
+element-wise `copy` for copyable elements and emits `[nocopy]` otherwise.
+Omitting the method with `if1` alone would leave all fields copyable. The
+attribute entry uses ordinary staging (HUC1 specification section 5.5):
 
 ```huc
-struct Vector<T: auto> {
+import1 compiler;
+
+fn vector_copy_attrs<>(can_copy: bool) -> compiler::Code {
+    if (can_copy) {
+        return compiler::local("");
+    }
+    return compiler::local("nocopy");
+}
+
+struct [#vector_copy_attrs(is_copyable<T>())] Vector<T: auto> {
     let mut data: mut T*;
     let mut length: usize;
     let mut capacity: usize;
@@ -182,6 +190,17 @@ on a concrete pointer-backed NodeList, then define their bodies in impl blocks
 after Node completes. Moving a generic querying method into its generic impl
 does not defer preparation past the structure request. See the worked
 [recursive-container examples](../huc1/declarations-and-preparation.md#5-recursive-containers).
+
+**Elements in a hierarchy.** A `Vector<T>` may hold a `[base]` structure by
+value. Its elements are exactly `T`, so it moves them correctly.
+
+- A derived value goes in as `as<Base>(value)`. Only its base part is kept.
+- To hold whole objects of different derived structures, hold pointers.
+- The vector pays for dispatched destruction only when `T` is a `[base]`
+  structure with a virtual `drop`.
+- A generic helper that moves a value out through a `mut T*` and builds it
+  back with `construct_at` must not be given base pointers to derived
+  objects (HUC1 specification section 5.11).
 
 ## 2. Ending a local early
 

@@ -322,8 +322,8 @@ declaration has two uses:
   pointers. An incomplete C type works the same way through `c::`
   ([C integration](../huc0/c-integration.md), section 4).
 
-A definition, if any, is in the same file as the forward declaration. A
-forward declaration may be repeated. It takes no attributes, and all
+A definition, if any, is in the same file as the forward declaration. A forward
+declaration may be repeated. It takes no attributes and no base clause, and all
 declarations of one type have the same visibility. A structure family can be
 forward-declared too, such as `struct Forest<T: auto>;` (section 3.3).
 
@@ -813,13 +813,13 @@ extern "C" {
     void release_ticket(unsigned int value);
 }
 
-struct Ticket {
+struct [nocopy] Ticket {
     let value: u32;
 
     fn drop(&mut self) -> void;
 }
 
-let1 can_copy: bool = is_copyable<Ticket>(); // false: Ticket declares drop
+let1 can_copy: bool = is_copyable<Ticket>(); // false: the ticket is [nocopy]
 
 impl Ticket {
     fn drop(&mut self) -> void {
@@ -859,16 +859,22 @@ impl Parser {
   `fn init(&mut self, ...);`, `fn copy(&self) -> T;`,
   `fn drop(&mut self) -> void;`, or an ordinary method. Static functions
   may be declared the same way.
-- A body-less declaration needs exactly one definition, in an `impl` in the
-  same file, with the same signature. An `impl` may also define ordinary
+- A body-less declaration other than `[abstract]` needs exactly one definition
+  in an `impl` in the same file, with the same signature. An abstract method
+  is complete as declared; giving it a body is an error. A derived override
+  is a different declaration. An `impl` may also define ordinary
   methods and static functions that the structure does not declare, but
   not lifecycle members.
-- A method declared inside a type-level `if1` may be defined inside an
-  `if1` in the `impl` (section 4.3). Each selected declaration still needs
-  exactly one definition.
+- A non-abstract method declared inside a type-level `if1` may be defined
+  inside an `if1` in the `impl` (section 4.3). Each selected non-abstract
+  declaration still needs exactly one definition.
 - Constructor entries and function attributes go on the definition, as
   for forward-declared functions (section 3.3). The declaration in the
-  structure repeats only `callconv`.
+  structure repeats only `callconv`, and `virtual` or `override` on a
+  virtual method.
+- A virtual method is declared in the structure body. An `impl` cannot add
+  one, because the body alone decides the table
+  (HUC0 specification section 4.10.4).
 - A deferred method family may be declared without a body too, as a
   generic function may be (section 3.3). Only its primary is declared this
   way. The definition repeats the header without binder defaults, and a
@@ -921,6 +927,9 @@ impl Cell<T: auto><T*> {
 - The block's methods are prepared with the specialization, under the same
   rules as its inline methods. Section 4.1's checks apply to each selected
   specialization.
+- A generic structure's base clause is resolved when a specialization is
+  prepared. The base must be complete at that point
+  (HUC1 specification section 5.11).
 
 ### 4.3 Initial scope
 

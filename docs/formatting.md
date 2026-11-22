@@ -51,6 +51,8 @@ the others.
   the brackets: `struct [align(64)] Cat`, `if [unlikely] (err)`. Separate
   attributes with a comma and one space: `[inline, cold]`. Write a generated
   entry without a space after `#`: `[#gpu_attrs::kernel(Gpu)]`.
+- Put one space on each side of the colon of a base clause, as before a
+  constructor initializer list: `struct Circle : Shape {`.
 
 ```huc
 let mut widget: Widget = Widget(42);

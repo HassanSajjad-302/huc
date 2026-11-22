@@ -1,0 +1,67 @@
+// is_copyable and is_default_initializable describe whole values, not the
+// base part of a derived value. is_basic and is_relocatable describe the
+// structure itself.
+module examples.abstract_base_queries;
+
+struct [virtual] Tag {
+    fn [abstract] id(&self) -> i32;
+}
+
+struct Count {
+    let mut n: i32;
+
+    fn copy(&self) -> Count {
+        return Count(self.n);
+    }
+}
+
+struct [virtual] AbstractCounter {
+    let mut entry: Count;
+    fn [abstract] number(&self) -> i32;
+    fn [virtual] drop(&mut self) -> void {} // Does not block derived copy.
+}
+
+struct Counter : AbstractCounter {
+    fn [override] number(&self) -> i32 {
+        return self.entry.n;
+    }
+}
+
+fn check() -> i32 {
+    // Tag is Basic. AbstractCounter is Advanced and has a zero-argument
+    // init and copyable fields. Neither may be built or copied on its own.
+    if (is_copyable<Tag>() || is_default_initializable<Tag>()) {
+        return 1;
+    }
+    if (is_copyable<AbstractCounter>() ||
+        is_default_initializable<AbstractCounter>()) {
+        return 2;
+    }
+    if (!is_copyable<AbstractCounter*>() ||
+        !is_default_initializable<AbstractCounter*>()) {
+        return 3;
+    }
+    if (!is_copyable<Counter>() || !is_default_initializable<Counter>()) {
+        return 4;
+    }
+
+    // The two property queries answer for an abstract structure as for any
+    // other: its category, and whether it is non-relocatable.
+    if (!is_basic<Tag>() || is_basic<AbstractCounter>() ||
+        !is_relocatable<Tag>() || !is_relocatable<AbstractCounter>()) {
+        return 6;
+    }
+
+    // The generated operations initialize and copy the abstract base in place.
+    let mut original: Counter = Counter();
+    original.entry.n = 7;
+    let duplicate: Counter = copy original;
+    original.entry.n = 8;
+    let view: AbstractCounter* = &duplicate;
+    return view->number() == 7 ? 0 : 5;
+}
+
+fn main() -> i32 {
+    let staged: i32 = @check();
+    return staged == 0 ? check() : staged;
+}

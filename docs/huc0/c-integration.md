@@ -11,8 +11,8 @@ short form. The design builds on the LLVM-first backend of the
 [implementation plan](../implementation-plan.md) and adds a Clang library
 embedded in the HUC compiler. C++ interoperability is out of scope.
 
-Core HUC0 keeps preprocessing inside C blocks. [Full HUC0](preprocessing.md)
-adds preprocessing across the source file. Both use the same C integration.
+Clang preprocesses C blocks and the headers they include. C macros never
+expand in the surrounding HUC code.
 
 The guiding division is:
 
@@ -94,8 +94,7 @@ name are limited:
 
 - A `static` function or global can be named only in its own module
   (section 3.3).
-- A macro is not a C entity (section 5.2). Only full HUC0 expands macros in HUC
-  text.
+- A macro is not a C entity and cannot be named through `c::` (section 5.2).
 
 A C block may contain:
 
@@ -129,10 +128,8 @@ extensions for a target by default, HUC turns them on too. On Windows with
 Microsoft's headers, these are the Microsoft extensions, which those headers
 are written for.
 
-**Module scope only.** A C block appears only at module scope. In core HUC0,
-use `#if` inside the block to select C code. In full HUC0, preprocessing can
-also select whole C blocks; [Preprocessing](preprocessing.md) defines the
-order.
+**Module scope only.** A C block appears only at module scope. Put `#if`
+inside the block to select C code, not around the block.
 
 ```huc
 extern "C" {
@@ -142,11 +139,10 @@ extern "C" {
 }
 ```
 
-**Where a block ends.** After any full-source preprocessing, the compiler finds
-the end of a block by scanning its text as C tokens. It skips C comments,
-strings, and character constants, and it counts braces. It does not evaluate
-`#if` itself. So in core HUC0, braces must balance across all raw branches.
-This valid C is therefore an error in a core C block; move it into a header:
+**Where a block ends.** Before preprocessing, the compiler scans raw C tokens
+to find the closing brace. It skips C comments, strings, and character
+constants, and counts braces without evaluating `#if`. Braces must balance
+across all raw branches. This valid C must therefore go in a header:
 
 ```c
 #ifdef A
@@ -163,10 +159,14 @@ that contains the block. Flattened HUC0 merges modules from different folders,
 so the dependency record keeps each module's directory (section 8).
 
 **File and line.** In a C block, `__FILE__` and `__LINE__` give the HUC0 source
-file and the line in that file. C diagnostics use the same positions. A `#line`
-directive in the block changes them, as in C. Flattened HUC0 holds blocks that
-were copied from other files, so its producer writes a `#line` directive above
-each copied block. The block then keeps its values.
+file and the line in that file. The file's name is the one that `source_file()`
+gives (HUC0 specification section 3.5), so C code and the HUC code beside it
+name the file alike. C diagnostics use the same positions. A `#line` directive
+in the block changes them, as in C, and an included header has its own. Neither
+changes what the HUC code below the block reports. Flattened HUC0 holds blocks
+that were copied from other files. Its producer writes a `#line` directive
+inside each such block, just before the copied C text, to preserve those
+values.
 
 ### 2.1 C blocks are read in order
 
@@ -182,8 +182,6 @@ so, a later block never changes the meaning of the HUC code above it.
   (section 2.2). Import cycles are errors.
 - A macro defined in one block reaches the later blocks of that module. It
   reaches other modules only through imports.
-- In full HUC0, each module is preprocessed first, after its imports are
-  loaded.
 
 **HUC code sees C as C code at that position would.** A `c::` name can be used
 only when a C block above the use, or an import, declares it. HUC code then
@@ -237,8 +235,7 @@ More details:
 
 - **Headers.** A header's declarations become available below the block that
   includes the header.
-- **Removed text.** Text that the preprocessor removes declares nothing. In
-  full HUC0, this means the text that remains after full-source preprocessing.
+- **Removed text.** C declarations excluded by `#if` do not become visible.
 - **Imports.** Imports come before a module's body. So imported C declarations
   are available from its start, as complete as the imported module left them.
 - **No other modules.** There is no lookup through unrelated modules. A module
@@ -544,8 +541,8 @@ let count: usize = c::LIMIT;
 ```
 
 Array counts and integer attributes require literal tokens, so `c::LIMIT`
-cannot be written in those positions. Full HUC0 can use a macro that expands
-to a literal instead. Ordinary expressions may keep the enumeration name.
+cannot be written in those positions. Ordinary expressions may keep the
+enumeration name.
 Section 5.2 explains how to publish a macro value as an enumeration constant.
 
 ## 4. How C declarations appear in HUC
@@ -557,7 +554,7 @@ Section 5.2 explains how to publish a macro value as an enumeration constant.
 | Non-returning function | Foreign function returning `never` | Direct call with no normal successor (HUC0 specification section 9) |
 | Variadic function | Foreign variadic function | Direct call with C's default argument promotions (section 5.1) |
 | Enumeration constant | Foreign constant | Evaluated by Clang; acts like an unsuffixed numeric literal (section 3.7) |
-| Macro | No C entity; expands as text only in full HUC0 | Otherwise publish its value or write a helper (sections 5.2 and 5.3) |
+| Macro | No C entity | Publish its value or write a C helper (sections 5.2 and 5.3) |
 | Structure | Foreign Basic type | Layout from Clang; fields accessible by name |
 | Bit-field | Foreign field | HUC's `bits` lowering with Clang's layout; `&` is rejected (section 4.4) |
 | Union | Foreign Basic type | Members accessible at Clang's offsets |
@@ -728,7 +725,8 @@ of `FILE` was identical with default settings, `_GNU_SOURCE`, and
 
 Typedefs of scalars and enumeration types are aliases of built-in types.
 
-Foreign types cannot be `impl` targets. Wrap one in a HUC structure to add
+Foreign types cannot be `impl` targets, and they cannot be bases
+(HUC0 specification section 4.10.2). Wrap one in a HUC structure to add
 methods. Wrapper modules are not needed to share a type, but can save parsing:
 a header in a wrapper is parsed once, and an importer's later include is
 skipped by its guard (section 2.2).
@@ -785,7 +783,7 @@ A variadic call has two additional rules:
 ### 5.2 Macros
 
 **A macro is not a C entity.** `c::` names only real C entities: functions,
-types, globals, and enumeration constants. In core HUC0, a macro cannot be read
+types, globals, and enumeration constants. A macro cannot be read
 from HUC code, so `c::EOF` is an unknown name. The compiler knows the macro
 table, so the error can say more:
 
@@ -793,10 +791,6 @@ table, so the error can say more:
 error: unknown C entity 'EOF'
 note: 'EOF' is a C macro, which HUC code can't read; publish it from a C block
 ```
-
-[Full HUC0](preprocessing.md) expands macros as text before parsing HUC code,
-including after `c::`. `c::EOF` then usually becomes invalid `c::(-1)`. The
-remaining examples in this section describe core HUC0 unless stated otherwise.
 
 Many common C constants are macros. In a test with 12 common headers on glibc,
 778 of 927 constant-style macros had no real entity behind them, including
@@ -898,8 +892,13 @@ layout matches a C structure (HUC0 specification section 9). An Advanced HUC
 value can reach C only by pointer, or through an export designed for it (section
 6.4).
 
-Resources returned by C arrive as raw pointers or handles. Wrap them in
-concrete HUC structures whose `drop` methods release the resources. The
+When a C API transfers ownership of a pointer or handle to HUC, wrap it in
+a structure whose `drop` releases it. Mark the wrapper `[nocopy]`, or write
+a `copy` that acquires ownership for the new wrapper. It can duplicate the
+resource or, for a reference-counted handle, retain the same handle once.
+Each wrapper can then release its own share without invalidating the other.
+A generated field-wise copy of the raw handle does neither; declaring
+`drop` does not prevent that copy (HUC0 specification section 6.6). The
 [value-semantics guide](value-semantics.md) shows resource-owning structures.
 
 ### 6.2 C-ABI functions
@@ -1158,7 +1157,6 @@ that reports errors by `longjmp`, such as libpng, needs a helper that calls
 
 ```text
 HUC0 root and imports, plus explicit build inputs
-    -> full-source preprocessing when --full is selected
     -> for each module: Clang parses its C unit once; then HUC code is checked
        top to bottom, each use against the C declarations above it
     -> lower HUC0; compile each module's complete C unit
@@ -1414,7 +1412,7 @@ the platform's compiler.
 | Bit-fields and unions | C writes and HUC reads; HUC writes and C reads; updating one bit-field preserves its neighbors; a store never touches a plain field; signed bit-fields sign-extend; union members at the right offsets |
 | Header-unit imports | Macros and declarations reach the importer's C blocks; the importer's macros do not reach the module; `pub import` passes on macros and C declarations, and a private import passes on neither; a clash brought through `pub import` is an error at the import; an `#include` after an import is skipped by its guard; an ordinary `#include` loads no Clang module |
 | Definitions in imports | A function, an initialized global, and a tentative definition in one module's C blocks, used by an importer's C code and HUC code: each is emitted once, the program links, and both modules use the one object; include `extern inline` and an inline body with a redeclaration requiring external emission, test at `-O0` and `-O2`, and compare function addresses from owner and importer; optimization-only inline bodies add no external definition; each module still has its own copy of a `static` function |
-| File and line | `__LINE__` and `__FILE__` in a C block give the HUC0 file and line; a `#line` directive changes them; a C diagnostic points at the HUC0 file |
+| File and line | `__LINE__` and `__FILE__` in a C block give the HUC0 file and line; `__FILE__` equals `source_file()` in the HUC code beside the block; a `#line` directive changes the C values; neither that directive nor a header changes what later HUC code reports; a C diagnostic points at the HUC0 file |
 | One target description | The final module has one target triple and one data layout; HUC functions carry Clang's default target attributes; at `-O2`, a `static inline` C helper is inlined into its HUC caller |
 | Dependency record | The record lists headers, `#embed` files, the compiler's own headers, and file tests with their answers; lowering at level 3 accepts a record made at level 2 |
 | Export | C calls an exported function by its C name, from a C block and from a separately compiled C file; a private exported function still has its C symbol, and `pub` does not change it; forward declarations and the definition select one symbol; an exported function stays in the output when no HUC code calls it; a C prototype with an `__asm__` label is checked against the definition; target symbol decoration; documented ownership |
@@ -1445,9 +1443,6 @@ the target supports them.
   two imports, but rejects separate static definitions even when their text
   matches. The exact identity test between these cases needs specification,
   including how it relates to each C unit's separate runtime copy.
-- **Preprocessing records.** Full HUC0 can include HUC source outside C blocks.
-  The input-record design must cover those files and the preprocessing mode,
-  not only the C headers listed in section 8.
 - **Missing records.** A flattened file can retain C blocks but omit the
   original C-import graph. Decide how lowering diagnoses a missing required
   record; namespace sections alone cannot reconstruct that graph.

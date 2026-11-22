@@ -119,7 +119,7 @@ diagnostics. These are design examples, not compiler-verified programs.
 | Runtime definitions | Shared identities and once-only program preparation | Keep and make duplicate checks explicit |
 | Build reuse | The architecture and plan prohibit build-artifact caches | Keep that policy for 0.1; section 12 is a later option |
 | HUC0 boundary | Printable, independently compilable text | Keep |
-| HUC0 input | Handwritten and generated source | One `lower` model; root namespaces are unrestricted, privacy remains per file; `--full` enables preprocessing |
+| HUC0 input | Handwritten and generated source | One `lower` model; root namespaces are unrestricted and privacy remains per file |
 | Separate HUC libraries | Not specified | Packages after 0.1, under the rules in section 13 |
 | Build tool | Separate commands only | After 0.1, a package manifest and a package tool built into `huc` |
 | Text generation | Plain text, checked where inserted | Keep plain text; check generated module paths without import aliases |
@@ -183,7 +183,7 @@ object output and linking
 
 The user can also invoke the staging and lowering commands separately. The
 HUC0 text is still written when the driver performs both stages. `build`
-passes that file to core `lower` (section 11). An in-memory shortcut
+passes that file to `lower` (section 11). An in-memory shortcut
 must not replace that public boundary.
 
 Initially, one HUC program can produce one LLVM module and one object file.
@@ -1769,10 +1769,8 @@ definitions. It needs no hidden HUC1 state. Source maps improve diagnostics,
 not meaning. C blocks additionally require recorded headers, settings, source
 directories, and C imports ([C integration](../huc0/c-integration.md), section 8).
 
-HUC1 may import core HUC0, never full HUC0; HUC0 cannot import HUC1. `stage`
-and `build` produce core output. `build` never passes `--full`. That option
-belongs to handwritten full HUC0 and applies to its entire import graph
-([Preprocessing](../huc0/preprocessing.md)).
+HUC1 may import HUC0; HUC0 cannot import HUC1. Both `stage` and `build`
+produce ordinary HUC0.
 
 ## 12. After 0.1: reuse finished builds, not compiler-call results
 
@@ -2039,7 +2037,12 @@ compile time would need only relinking.
 The copy hashes use the checked HUC0 form, not machine code, because
 optimizer and inlining choices change machine code even when the source is
 the same. Source locations are left out, so builds in different folders
-match. Architecture section 9.3 already gives each copy a deterministic name
+match. The literals that stand for `source_file()` and `source_line()` are
+code, not locations: they are hashed like any literal, and they hold no
+machine paths (HUC1 specification section 5.10). A `staged_file()` or
+`staged_line()` call is hashed as the call it is, not by the line it will get.
+Section 18 lists the question that this leaves open for packages.
+Architecture section 9.3 already gives each copy a deterministic name
 that depends on its family and arguments, not on its body. So two copies with
 the same name must have the same hash.
 
@@ -2307,6 +2310,12 @@ implementation or later design work:
    saved (section 13). Also consider a small prelude: a few standard names
    that every file can use without an import, like Rust's `Vec` and `Option`
    (appendix A.1).
+6. **Staged positions across packages.** Two packages can each hold a copy of
+   one specialization, with equal fingerprints (section 13.7). A
+   `staged_line()` call in it gets a different line in each package's staged
+   file. Before packages ship, say which copy's position a caller observes,
+   also when a copy was inlined before linking (HUC1 specification section
+   5.10).
 
 Unused-import warnings are a separate future question. An import can be
 intentional even when no names are used: the module may declare

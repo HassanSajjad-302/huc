@@ -4,7 +4,7 @@ Status: design draft; independent of implementation release 0.1.
 
 HUC1 adds generics, compile-time execution, and code generation to the runtime
 semantics of [HUC0](../huc0/README.md). HUC0 is independently specified; it does
-not depend on this document. HUC1 emits core HUC0, not preprocessed full HUC0.
+not depend on this document. HUC1 emits ordinary HUC0.
 
 The [grammar](huc1.ebnf), [declaration rules](declarations-and-preparation.md),
 and [C staging rules](c-integration-staging.md) are normative companions.
@@ -684,6 +684,9 @@ actual compiler value: its keyword does not turn it into an expression.
 Module-level runtime bindings count too, even when their initializers are
 constants. For example, if `calls` is a runtime global, `next(calls)` is a
 runtime-dependent expression; capturing it does not read or update `calls`.
+A `staged_file()` or `staged_line()` call written in the argument counts in
+the same way: it is a constant that exists only when the staged file is
+lowered (section 5.10).
 Value bindings obey the usual copying, relocation, permissions, and cleanup
 rules. Expression bindings hold descriptions, not objects; they have no value
 slot or cleanup. Even a parameter declared `mut name: Type` cannot be mutated
@@ -745,6 +748,9 @@ declared types, not optimizer results or trial execution:
   expression. Examples include `widgets`, `&widgets`, `scene.widgets`,
   `widgets + Offset`, and `get_widgets(scene)`, where `scene` is a runtime
   binding. Calls or constructors inside that captured expression do not run.
+  A `staged_file()` or `staged_line()` call written in the argument is a
+  runtime input too, so `staged_line()` and `count + staged_line()` both
+  supply expressions.
 - An explicit `@` subexpression is evaluated as compiler code, as are
   subexpressions with compiler-only types. Their calls can in turn receive
   expression arguments. For example, `@describe(widgets)` can produce a
@@ -757,6 +763,8 @@ the whole call as an expression to capture. A nested call with no runtime
 input, such as `make_count()`, is a value computation. Do not inspect its body
 to guess that it was meant as runtime code: if evaluation reaches an unsupported
 operation, diagnose it. Never try evaluation and silently fall back to capture.
+This holds even when that body uses a staged call: only a staged call written
+in the argument itself is a runtime input.
 Use the text-building interface when runtime code with no runtime inputs needs
 to be emitted rather than evaluated.
 
@@ -859,6 +867,10 @@ expression used as its operand is a diagnostic. It returns parenthesized HUC0
 expression text, with HUC1 substitutions and necessary concrete naming applied;
 whitespace and comments need not match the source. It does not evaluate the
 expression. Calling it twice produces text twice, not two executions.
+
+The text renders a `source_file()` or `source_line()` call as its literal, with
+the position where the argument is written. It keeps a `staged_file()` or
+`staged_line()` call as written; HUC0 accepts that spelling too (section 5.10).
 
 For a resolved family reference, "concrete naming" means the canonical qualified
 HUC0 name of the selected specialization, using the same name as ordinary HUC0
@@ -1366,6 +1378,9 @@ Residualization removes the phase mechanism itself:
 - generic family declarations, phase control, compiler-only declarations, `import1`,
   evaluation-island calls, and `#` statements disappear;
 - a forced materializable result becomes ordinary HUC0 syntax;
+- each `source_file()` and `source_line()` call becomes a literal, in every
+  file of the translation unit, including imported HUC0 modules; each
+  `staged_file()` and `staged_line()` call is printed unchanged (section 5.10);
 - generated code parsed and checked under section 3 is printed at its
   specified insertion points in program mode; private evaluation-mode bodies
   are not printed merely because they were evaluated.
@@ -1655,7 +1670,8 @@ point** is the destination of each part of its code. An **origin** records the
 **module insertion anchor** is the top-level declaration or module item whose
 completion releases queued module code. Keep the anchor separate from the
 code's namespace: a request in `app` can queue declarations named in `library`
-after an `app` function.
+after an `app` function. A `source_file()` or `source_line()` call in inserted
+text reports its generation site (section 5.10).
 
 Inserted code uses the namespace and lexical context of its `#` site. Local
 code takes the place of the `#` statement and must be valid there:
@@ -1881,6 +1897,10 @@ lexical naming context, not across different import aliases. Sharing must not
 change a lookup. Any other duplicate remains an ordinary duplicate-declaration
 error, reported with both origins.
 
+Sharing must not change a reported position either. A `source_file()` or
+`source_line()` value that is read through a shared declaration must be the
+same for all its origins (section 5.10).
+
 ### 3.4 Parsing, diagnostics, and source locations
 
 Inserted text is HUC1 source valid in the insertion context. It may contain
@@ -1908,6 +1928,10 @@ record their import chains and the active namespace separately from physical
 locations. A syntax node may span generated code and an
 original block, so its source information must allow multiple spans. The final
 HUC0 output map connects printed ranges to their source origins.
+
+A position in a generated buffer helps no reader. So `source_file()` and
+`source_line()` in generated text report the generation site, not a place in
+that buffer (section 5.10).
 
 Diagnostics should retain:
 
@@ -2006,6 +2030,9 @@ These operations never run in the compiler:
   clocks, randomness, processes, or networks;
 - observing the numeric address of a compile-time object, by converting a
   pointer to an integer or by ordering pointers into different objects;
+- reading a position in the staged file with `staged_file()` or
+  `staged_line()`: it is a constant when HUC0 is lowered, but HUC1 cannot know
+  it (section 5.10);
 - undefined behavior, which is a diagnostic instead (section 4.1).
 
 These limits apply to deferred and ordinary code alike; an unsupported
@@ -2061,9 +2088,13 @@ diagnostic with the evaluation call stack, never host undefined behavior:
   whole-aggregate representation copies can carry unwritten bytes;
 - destroying an inactive slot; constructing over a live value is allowed
   without cleanup, but leaked resources still follow section 4.3;
-- relocating an enclosing object that carries a live `[norelocate]` payload,
-  and `drop` or `forget` of a local whose lifetime already ended;
-- deallocation errors and leaks (section 4.3).
+- relocating an enclosing object that carries a live `[norelocate]` payload;
+- `drop` or `forget` of a local that was already ended as a whole. `forget`
+  of a local whose parts are gone or rebuilt stays valid
+  (HUC0 specification section 7.6);
+- deallocation errors and leaks (section 4.3);
+- a reached `panic`. At run time it ends the process
+  (HUC0 specification section 6.5). The compiler reports it and stops there.
 
 An ordinary function cannot name `let1 mut` storage, which has no run-time
 equivalent. It may still change compile-time objects through pointers it
@@ -2235,13 +2266,12 @@ Pointers into compile-time allocations never become runtime values
 
 The [HUC0 specification](../huc0/huc0-specification.md) defines runtime semantics.
 This section defines syntax and preparation rules that HUC1 adds, including
-features that must disappear before core HUC0 is printed.
+features that must disappear before HUC0 is printed.
 
 ### 5.1 Source, keywords, and imports
 
-A staged source has extension `.huc1`. It may import HUC1 or core `.huc0`
-modules. HUC0 cannot import HUC1. Full HUC0 is not an input to staging: `#` in
-HUC1 means insertion, not preprocessing.
+A staged source has extension `.huc1`. It may import HUC1 or HUC0 modules.
+HUC0 cannot import HUC1. In HUC1 code, `#` means insertion, not preprocessing.
 
 The root and imports form one translation unit. Each source is processed once,
 with its own lexical environment and isolated compiler state. An import merges
@@ -2276,7 +2306,7 @@ is invalid.
 
 Residual code is the runtime code left after compile-time work. Residualization
 produces it; materialization writes a compiler-known value as runtime syntax.
-Generated text is parsed and checked where inserted. Printed core HUC0 is
+Generated text is parsed and checked where inserted. Printed HUC0 is
 checked independently before LLVM lowering. Arbitrary compile-time programs
 are not promised to terminate.
 
@@ -2332,12 +2362,27 @@ regardless of pointee completion. A pointer to a non-relocatable type is still
 relocatable. A byte array is still relocatable even if it carries a live
 non-relocatable payload; that payload remains the programmer's responsibility.
 
-`is_copyable` is false for `[nocopy]` and for an Advanced structure without a
-written or generated `copy`. Default initialization is supported for scalars
-and pointers, structures with a written or generated zero-argument init, and
-arrays whose elements support it. Binding attribute `[nozero]` does not change
-the answer. Generated-copy eligibility is checked for each selected concrete
-structure body, not used as a specialization predicate.
+`is_copyable<T>()` and `is_default_initializable<T>()` ask about a **whole
+value** of `T`. Both return false for an abstract structure, even a Basic one
+with a zero-argument `init`. A derived object can still build the part of an
+abstract base (HUC0 specification section 4.10.9) and copy it
+(HUC0 specification section 4.10.11). A pointer to an abstract structure is
+itself an ordinary copyable, default-initializable pointer.
+
+`is_basic<T>()` and `is_relocatable<T>()` ask about a **property** of `T`, not
+about an operation on a whole value. For an abstract structure they answer as
+for any other structure: its category, and whether it is non-relocatable.
+Both properties pass on to the structures derived from it, where its part
+counts as a field. A true answer does not mean that a whole value of an
+abstract structure can exist.
+
+For a type that is not abstract, `is_copyable` is false for `[nocopy]` and for
+an Advanced structure without a written or generated `copy`. Default
+initialization is supported for scalars and pointers, structures with a
+written or generated zero-argument init, and arrays whose elements support
+it. Binding attribute `[nozero]` does not change the answer. Generated-copy
+eligibility is checked for each selected concrete structure body, not used as
+a specialization predicate.
 
 During preparation or compiler execution, a query requires completion at once,
 even if its answer appears inferable early. For an argument-dependent type,
@@ -2349,10 +2394,10 @@ Before printing, HUC1 replaces each `is_*` query with
 remain ordinary expressions in HUC0. See
 [completion rules](declarations-and-preparation.md#2-incomplete-and-complete-types).
 
-A generic body is
-checked for each specialization (section 1.5). A generic type with a `drop`
-can therefore wrap its written `copy` method in an `if1`, so that only the
-specializations whose `T` supports copying have one:
+A generic body is checked for each specialization (section 1.5). This
+wrapper is for relocatable elements: its `init` transfers the parameter
+into the field when `T` is Advanced. It declares its own `copy` only when
+the element supports copying, so it can count the new live wrapper:
 
 ```huc
 struct Tracked<T: auto> {
@@ -2384,9 +2429,12 @@ struct Tracked<T: auto> {
 
 Without the first `if1`, `Tracked<File>` is invalid when `File` does not
 support copying, because its `copy` body is checked. With it, that
-specialization has no `copy` method, and a `copy` of it is rejected where it
-is written. The second `if1` does the same for a `T` that cannot be
-default-initialized.
+specialization has no written `copy`; its inline `value: T` also prevents
+generation because `T` is not copyable. A pointer field would not impose
+that restriction. A pointer-backed owner that omits its deep-copy method must
+also prevent a shallow generated copy (see the
+[vector example](value-semantics-staging.md), section 1).
+The second `if1` omits `reset` when `T` cannot be default-initialized.
 
 `if1 (is_basic<T>())` can end a copied Basic source's lifetime without trying
 to destroy an extracted Advanced source. A library can also reject types that
@@ -2444,6 +2492,9 @@ fn example() -> void {
   parsed only when that specialization is selected. Specializations do not
   inherit attributes from the primary declaration, just as they do not
   inherit its body.
+- **A base clause is deferred in the same way.** A generic structure's base
+  clause is kept with its list and its body, and it is resolved when a
+  specialization is prepared (section 5.11).
 - **Statement attributes need nothing extra.** An `unroll(Lanes)` inside a
   generic function's body is deferred with the body.
 - **Variable families.** A generic `let` header cannot carry attributes or
@@ -2530,9 +2581,11 @@ the structure body. Resolution uses:
 
 1. exact type matches;
 2. built-in lossless numeric promotions;
-3. permission-dropping pointer conversion.
+3. permission-dropping pointer conversion, and conversion of a pointer to a
+   base pointer (HUC0 specification section 4.10.6).
 
-No user-defined implicit conversion participates. A tie is a diagnostic.
+No user-defined implicit conversion participates. A derived value does not
+match a parameter of a base type (section 5.11). A tie is a diagnostic.
 
 There is no ADL. Unqualified lookup uses lexical scopes; qualified lookup
 uses its named namespace or type. Argument types never add free-function
@@ -2609,12 +2662,399 @@ huc stage <root.huc1> --out-dir <huc0-directory>
 huc build <root.huc1> --out-dir <build-directory>
 ```
 
-`stage` writes one flattened core HUC0 file and the explicit C input record.
-`build` also lowers that file. Neither uses `--full` or a special flattened
-input flag. The output keeps namespaces and concrete declarations; original
+`stage` writes one flattened HUC0 file and the explicit C input record.
+`build` also lowers that file under the ordinary HUC0 rules. The output
+keeps namespaces and concrete declarations; original
 imports and aliases are resolved before printing. A root HUC0 file can reopen
 all required namespaces, and its private declarations share one file's scope.
 This does not relax HUC1's original import, privacy, or owning-file checks.
+
+### 5.10 Source positions
+
+HUC0 specification section 3.5 defines four intrinsics that report the position
+of their own call. Staged code has two positions: where its author wrote it,
+and where it stands in the staged HUC0 file after HUC1 has flattened, copied,
+and generated code. Each pair keeps one of them:
+
+| | `source_file()`, `source_line()` | `staged_file()`, `staged_line()` |
+|---|---|---|
+| Position of | The code as written | The code in the staged HUC0 file |
+| Known | While HUC1 runs | Only when the staged file is lowered |
+| When staging needs its value | A constant | An error |
+| In the staged file | A literal, such as `"app/main.huc1"` or `12u32` | The same call, unchanged |
+
+```huc
+module app.main;
+
+extern "C" {
+    #include <stdio.h>
+}
+
+fn report(file: c8*, line: u32, staged_in: c8*, staged_at: u32) -> void {
+    c::printf("%s:%u (staged %s:%u)\n", file, line, staged_in, staged_at);
+}
+
+fn main() -> i32 {
+    report(source_file(), source_line(), staged_file(), staged_line());
+    return 0;
+}
+```
+
+The staged file then holds, in outline:
+
+```huc
+module app.main;
+
+extern "C" {
+#line 4 "app/main.huc1"
+    #include <stdio.h>
+}
+
+fn report(file: c8*, line: u32, staged_in: c8*, staged_at: u32) -> void {
+    c::printf("%s:%u (staged %s:%u)\n", file, line, staged_in, staged_at);
+}
+
+fn main() -> i32 {
+    report("app/main.huc1", 12u32, staged_file(), staged_line());
+    return 0;
+}
+```
+
+The program prints `app/main.huc1:12 (staged app/main.huc0:13)`.
+
+#### The written position
+
+`source_file()` and `source_line()` mean in HUC1 what they mean in HUC0: the
+place where the call is written.
+
+- **Compile-time constants.** Compiler code may use them wherever it may use
+  a literal: in a `let1` initializer, an `if1` condition, an `@` operand, an
+  attribute argument, or a binder default. `source_file()` is compile-time
+  text there, as a string literal is (section 3.2). They are core names, like
+  `size_of`, so they need no `import1 compiler`.
+- **Every file.** The rule covers every file of the translation unit,
+  including imported `.huc0` modules. A `source_*` call in
+  `library/text.huc0` keeps that module's file name and its line there.
+- **Generic and deferred bodies.** A call in a generic body reports its place
+  in the definition, so every specialization gets the same value. A
+  specialization that another file wrote reports that file (section 1.3). A
+  binder default is part of the definition: it reports the line of the
+  default, not the point of call.
+- **Printing.** Before printing, HUC1 replaces each call that remains in
+  runtime code by a literal: a string literal for the file, and a `u32`
+  literal such as `12u32` for the line. It does the same for the `is_*`
+  queries (section 5.3). Lowering the staged file cannot change the value.
+
+```huc
+import1 compiler;
+
+let1 this_file: compiler::Text = source_file(); // "app/main.huc1"
+let1 this_line: u32 = source_line();            // the line of this declaration
+```
+
+The literals are part of the checked HUC0 form, so they are part of a copy's
+hash ([compilation model](compilation-model.md), section 13.7). File names
+hold no machine paths, so builds in different folders still match.
+
+#### Positions in generated text
+
+Text inserted by `#` or by a module action lives in a buffer of its own
+(section 3.4). So a `source_file()` or `source_line()` call in generated text
+reports its generation site: the position of the `#` statement or module
+action that inserted the text (section 3.2). Inserted code already takes its
+namespace and its lexical context from that site. If the site is itself in
+generated text, the rule applies again. The answer is therefore always a place
+in a source file.
+
+Three things keep their own position:
+
+- **A wrapped block.** The block that fills the hole of `compiler::around` is
+  authored code. Its calls report their own lines.
+- **An expression argument.** `compiler::expr` renders the calls in a captured
+  expression as literals, with the position where the argument is written
+  (section 1.7.1).
+- **The builder's own code.** A call that a builder executes, outside any
+  text, reports the builder's own line. The bootstrap compiler library has no
+  operation that turns a number into text, so a builder cannot yet put that
+  line into the text it returns.
+
+A check written as a code builder therefore reports its user:
+
+```huc
+module app.main;
+
+import1 compiler;
+
+extern "C" {
+    #include <stdio.h>
+    #include <stdlib.h>
+}
+
+fn fail(file: c8*, line: u32) -> never {
+    c::printf("check failed at %s:%u\n", file, line);
+    c::abort();
+}
+
+fn check<C: auto>(condition: C) -> compiler::Code {
+    return compiler::local(
+        "if (!" + compiler::expr(condition) + ") { "
+            + "fail(source_file(), source_line()); }");
+}
+
+fn run(count: i32) -> void {
+    #check(count > 0); // reports this line
+}
+```
+
+The text that `check` returns is inserted at the `#` in `run`. So its two calls
+report line 22 of `app/main.huc1`, and the staged `run` is:
+
+```huc
+fn run(count: i32) -> void {
+    if (!(count > 0)) { fail("app/main.huc1", 22u32); }
+}
+```
+
+#### Positions in shared declarations
+
+HUC1 shares identical generated module declarations (section 3.3). A written
+position that is read through a shared declaration must be the same for all
+its origins. Otherwise the second user would silently get the first user's
+line.
+
+- **Reading, not spelling.** The comparison of section 3.3 looks at tokens
+  only, and a `source_file()` or `source_line()` call is the same tokens at
+  every site. The rule applies when normal preparation resolves such a call
+  and its value depends on where the declaration was inserted. It makes no
+  difference whether the call stands in the declaration's own text or comes
+  from nested insertion.
+- **A live call.** Suppose two module actions on lines 10 and 40 insert the
+  identical `fn helper() -> void { log(source_line()); }`. One copy would log
+  10 and the other 40. This is a duplicate-declaration error that names both
+  sites. HUC1 does not pick the first origin. The same holds when the
+  helper's body is `#make_log();` and `make_log()` returns
+  `log(source_line());`.
+- **A call that is never resolved.** A call in a skipped body reads no
+  position: for example `if1 (false) { log(source_line()); }`, or a deferred
+  body that is never requested. Such a call does not prevent sharing, and
+  HUC1 does not open a skipped body to look for one (section 1.5).
+- **Equal values.** Two sites in one file agree on `source_file()`. So a
+  helper that reads only the file is shared.
+- **Late errors.** The error may come late, when the body that reads the
+  position is first prepared.
+- **The fix.** A helper that needs its user's position takes it as an
+  argument.
+- **The staged pair is exempt.** `log(staged_line());` is the same call in
+  both declarations. The helper is shared and printed once, and HUC0 gives
+  that one occurrence its line.
+
+#### The staged position
+
+`staged_file()` and `staged_line()` give the position of the call in the
+staged HUC0 file: the file that `huc stage` writes and `huc lower` reads. HUC1
+checks their types, read-only text that converts to `c8*` and a `u32`, and
+prints the calls unchanged. Only the HUC0 translator supplies the values, and
+nothing runs at run time.
+
+- **A constant in HUC0.** HUC1 accepts `let line: u32 = staged_line();` and
+  `let file: c8* = staged_file();` as fixed runtime globals. Each initializer
+  is a constant in HUC0, although HUC1 cannot compute it.
+- **Not a compiler value.** Compiler code cannot read a staged position.
+  Evaluation that reaches a staged call is an error with the call stack, as
+  for a foreign call (section 4). This holds wherever compiler code runs: a
+  `let1` initializer, a phase condition, an `@` operand, a `#` operand, a
+  binder argument or default, an attribute argument, or an array count. An
+  argument of a compiler call is not evaluated but captured, as described
+  below.
+- **Reaching, not containing.** A staged call that evaluation does not reach
+  is not an error, as for any other operation (section 4.1). So
+  `let1 quiet: bool = false && (staged_line() != 0u32);` gives `false`: `&&`
+  stops at its first operand.
+- **An argument captures it.** A staged call written in an argument of a
+  compiler call counts as a runtime input (section 1.7.1), like a runtime
+  global whose initializer is a constant. So `#builder(staged_line());` and
+  `#builder(count + staged_line());` both bind expressions, and
+  `compiler::expr` keeps the call in the text. The represented type is `u32`
+  for `staged_line()` and `c8*` for `staged_file()`.
+- **Only a call written in the argument.** `#builder(where_staged());` is a
+  value computation even when the body of `where_staged` returns
+  `staged_line()`, and it fails when evaluation reaches that call. An
+  explicit `@staged_line()` in an argument asks for evaluation, so it fails
+  too.
+- **The spelling is kept.** Capture, forwarding, reinsertion, and printing
+  keep both staged calls as written. If a builder inserts
+  `count + staged_line()` on two lines of the output, each occurrence gets
+  its own line. With `count + source_line()`, both copies carry the same
+  literal.
+- **Imported HUC0.** A staged call in an imported `.huc0` module is printed
+  unchanged too, so it reports its place in the flattened file. When that
+  module is lowered directly, both pairs report the module's own file.
+- **A coordinate, not an identity.** The line depends on how the printer lays
+  out the staged file. It is the same for one compiler version and one input,
+  and a program should assume nothing more. For a staged root module
+  `app.main`, `staged_file()` gives `"app/main.huc0"`.
+
+A function that is both emitted and evaluated guards the call:
+
+```huc
+fn trace_line() -> u32 {
+    if1 (compiler::emitting()) {
+        return staged_line();
+    } else {
+        return 0u32;
+    }
+}
+```
+
+`source_line()` in a generic body is the same in every specialization.
+`staged_line()` can tell apart copies that are printed on different lines. A
+message can then say which copy ran, and a person who reads the staged file
+can go straight to the code that failed. The origin map gives tools the same
+link from the other side.
+
+#### The caller's position
+
+- **A code builder.** `#check(condition);` above reports the line of the `#`,
+  with no extra argument. This is HUC1's answer for checks and logs.
+- **Explicit arguments.** As in HUC0, the caller can pass
+  `source_file(), source_line()`.
+- **Not a binder default.** `fn check<Line: u32 = source_line()>(ok: bool)`
+  reports the line of the definition. A default that reports the point of
+  call is not provided: each call site would request its own specialization.
+
+C blocks keep `__FILE__` and `__LINE__`. The `#line` directive that HUC1 prints
+inside each copied block carries the written position
+([C staging](c-integration-staging.md), section 4). C code has no counterpart
+of the staged pair.
+
+### 5.11 Inheritance
+
+HUC0 specification section 4.10 defines inheritance and virtual methods. HUC0
+has the whole feature, so nothing here has to disappear before printing. This
+section adds only the staging rules.
+
+#### Generic structures
+
+- A generic structure may be marked `[base]` or `[virtual]`, and it may have
+  a base. The base may use the structure's binders:
+  `struct Stack<T: auto> : Collection<T> { ... }`.
+- The base clause is deferred with the body, like the attribute list
+  (section 5.4). It starts at the `:` after the angle header, and it ends
+  before the `{` that opens the body. It is resolved when a specialization is
+  prepared. The base must then be a complete structure marked `[base]` or
+  `[virtual]`.
+- Each primary and each specialization writes its own base clause. A
+  specialization does not inherit the primary's base, as it does not inherit
+  the primary's body.
+- Each specialization is an ordinary structure. Its own attribute list and
+  base say whether it is virtual (HUC0 specification section 4.10.1). So one
+  specialization may be virtual while another is plain. A virtual one has its
+  own table.
+
+#### Virtual methods
+
+- **A virtual method cannot be a method family.** `[virtual]`, `[abstract]`,
+  and `[override]` are errors on a method with an angle header, even an empty
+  one. The table must be complete when the structure body is prepared, and a
+  family has no fixed set of members. C++ forbids virtual member templates for
+  the same reason.
+- **Compile-time code may produce virtual methods.** `if1`, `for1`, and `#` in
+  the body of a virtual structure may produce virtual methods and fields, as
+  they produce other members. The table is fixed when the body's preparation
+  ends. Generated members never decide the hidden pointer: the structure's
+  `[virtual]` attribute does. An `impl`, written or generated, cannot add a
+  virtual method.
+- **No overloads.** The name of a virtual method cannot be overloaded in its
+  hierarchy (section 5.7).
+
+#### Calls, deduction, and containers
+
+- **Deduction uses the argument's own type.** For
+  `fn show<T: auto>(item: T*)`, a `Circle*` argument deduces `T = Circle`. For
+  a parameter `item: T`, a `Circle` value deduces `T = Circle` in the same
+  way. Nothing is converted up during deduction. A request with explicit
+  arguments, such as `show<Shape>(&circle)`, then converts the pointer as an
+  ordinary call does.
+- **Overload ranking.** Converting a pointer to a base pointer ranks with the
+  permission-dropping pointer conversion (section 5.7). Two candidates that
+  are otherwise equal tie, and the call is a diagnostic.
+- **A value never converts up by itself**, also after substitution. For a
+  parameter of type `Base`, or an inherited method with an owned receiver,
+  the caller writes `as<Base>(derived)`
+  (HUC0 specification section 4.10.8).
+- **A container may hold a `[base]` structure by value.** Slicing is allowed
+  and unchecked (HUC0 specification section 4.10.7). A generic container that
+  relocates its elements through pointers therefore accepts a leaf structure
+  and a `[base]` structure alike. Its elements are exactly the element type,
+  so moving them is correct. Putting a derived value into a container of base
+  values needs the cast. To keep whole objects of different structures, the
+  container holds pointers:
+
+```huc
+let squares: Vector<Square>;           // Holds Square values.
+let mut polygons: Vector<Polygon>;     // Holds values that are exactly Polygon.
+let mut handles: Vector<mut Polygon*>; // Can point to any derived structure.
+
+polygons.push(as<Polygon>(square));    // Keeps only the Polygon part.
+handles.push(&other_square);           // Converts the pointer; nothing is lost.
+```
+
+- **A container pays for dispatch only when its element type asks.** Its
+  `destruct_at` calls are direct calls, and no code for a Basic element type.
+  They are dispatched only when the element type is a `[base]` structure
+  with a virtual `drop` (HUC0 specification section 4.10.10).
+- **A helper that rebuilds a slot treats it as exactly `T`.** A generic
+  function that moves a value out through a `mut T*` and builds it back with
+  `construct_at`, such as a swap, must not be given base pointers to derived
+  objects. `construct_at` builds exactly a `T`, so in a virtual hierarchy the
+  object is no longer a derived one afterward. A helper that must keep the
+  object assigns, or uses `take`.
+
+#### Compile-time execution
+
+- The compiler runs virtual calls like any other call. Each compile-time object
+  carries its dynamic type, including while `init` and `drop` run.
+- A whole value read through a base pointer or from a `base` part is exactly
+  the base. A copy has the dynamic type of its own structure, not of its
+  source. An assignment to a live base part keeps the dynamic type of the
+  object.
+- `construct_at` builds exactly its pointee type, whatever was there before.
+  Building only a base over the base part of a virtual derived object does
+  not repair that object. As at run time, `forget` may still end the local
+  that is this object or that contains it. `forget` after the whole local was
+  destroyed stays a diagnostic (section 4.1). Basic `take` leaves the source
+  unchanged. Advanced `take` builds a default base part and keeps the
+  object's dynamic type.
+- `as<Base>(derived)` leaves a Basic source unchanged. For an Advanced source
+  it destroys the derived part and moves the base part to the result.
+- `destruct_at` through a base pointer follows the HUC0 rule. Without a
+  virtual `drop`, it cleans up the base part only. If a compile-time
+  allocation becomes unreachable that way, the existing rule reports the leak
+  (section 4.3).
+- The undefined cases of HUC0 specification section 4.10 are diagnostics when
+  the compiler executes them (section 4.1). They are: using a wrong `ptr_as`
+  conversion to a derived structure; pointer arithmetic on a base pointer
+  outside an array of exactly that type; and calling a method on a virtual
+  derived object, or using or destroying it whole, after only a base was
+  built over its base part.
+- A call that reaches an abstract method during `init` or `drop` panics, as at
+  run time. A reached `panic` is a diagnostic (section 4.1).
+
+#### Printing
+
+- A structure prints with its base clause and its attributes unchanged. A
+  specialization prints under its concrete name, and so does its base.
+- `base` entries, `self.base`, virtual calls, and `as<Base>(value)` print as
+  written. HUC0 applies the same exact-place rule, so a call that HUC1 bound
+  directly stays direct.
+
+#### Left for later
+
+- **Type queries.** Whether generic code can ask if a structure is a `[base]`
+  structure, if it is virtual, if it is abstract, if it has a virtual `drop`,
+  and if one structure derives from another.
+- **Patterns.** Whether a specialization pattern can match "any structure
+  derived from `B`".
 
 ## Appendix A: Consolidated example
 

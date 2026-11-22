@@ -1,0 +1,314 @@
+// Self-contained conformance example: main returns 0 on success.
+// Intended for -O0 and optimized runs once the compiler implements these rules.
+// No undefined-behavior case executes. Sizes assume a 64-bit target.
+module examples.inheritance;
+
+let mut events: u64 = 0;
+let mut skipped_drops: i32 = 0; // Counts a drop that `forget` must skip.
+
+fn note(digit: u64) -> void {
+    events = events * 10 + digit;
+}
+
+// ---------- A plain hierarchy: no hidden pointer and no table ----------
+
+struct [base] Point2 {
+    let x: f32;
+    let y: f32;
+
+    fn sum(&self) -> f32 {
+        return self.x + self.y;
+    }
+}
+
+struct Point3 : Point2 {
+    let z: f32;
+
+    fn init(&mut self, x: f32, y: f32, z: f32) : base = Point2(x, y), z = z {
+    }
+}
+
+// ---------- A virtual hierarchy with a virtual drop ----------
+// Events: 1 Shape.init, 2 Circle.init, 3 Shape.drop, 4 Circle.drop,
+//         5 Shape.kind, 6 Circle.kind.
+
+struct [virtual] Shape {
+    let mut sides: i32;
+
+    fn [virtual] kind(&self) -> i32 {
+        note(5);
+        return 0;
+    }
+
+    fn init(&mut self, sides: i32) : sides = sides {
+        note(1);
+        self.kind(); // Shape's version: the object is a Shape here.
+    }
+
+    fn [abstract] area(&self) -> i32;
+
+    fn doubled_area(&self) -> i32 {
+        return self.area() * 2; // Dispatched: self may be a derived object.
+    }
+
+    fn [virtual] drop(&mut self) -> void {
+        note(3);
+    }
+}
+
+struct Circle : Shape {
+    let radius: i32;
+
+    fn init(&mut self, radius: i32) : base = Shape(0), radius = radius {
+        note(2);
+    }
+
+    fn [override] kind(&self) -> i32 {
+        note(6);
+        return 1;
+    }
+
+    fn [override] area(&self) -> i32 {
+        return 3 * self.radius * self.radius;
+    }
+
+    fn base_kind(&self) -> i32 {
+        return self.base.kind(); // Shape's own version; no dispatch.
+    }
+
+    fn drop(&mut self) -> void {
+        note(4);
+    }
+}
+
+fn kind_of(shape: Shape*) -> i32 {
+    return shape->kind(); // Dispatched through the object's table.
+}
+
+// ---------- A virtual base that is not abstract: slicing ----------
+
+struct [virtual] Account {
+    let mut balance: i64;
+
+    fn [virtual] fee(&self) -> i64 {
+        return 0;
+    }
+}
+
+struct Savings : Account {
+    let rate: i64;
+
+    fn init(&mut self, balance: i64, rate: i64)
+        : base = Account(balance), rate = rate {
+    }
+
+    fn [override] fee(&self) -> i64 {
+        return 1;
+    }
+}
+
+fn fee_of(account: Account*) -> i64 {
+    return account->fee();
+}
+
+fn replace_part(account: mut Account*, balance: i64) -> void {
+    *account = Account(balance); // Replaces the Account part only.
+}
+
+fn slice(account: Account*) -> Account {
+    return *account; // Basic: copies the Account part.
+}
+
+// ---------- Converting an Advanced value up ----------
+// Events: 7 Handle.drop, 8 Log.drop, 9 Buffer.drop.
+
+struct Buffer {
+    let mut used: i32;
+
+    fn init(&mut self) {
+    }
+
+    fn drop(&mut self) -> void {
+        note(9);
+    }
+}
+
+struct [base, nocopy] Handle {
+    let fd: i32;
+
+    fn init(&mut self, fd: i32) : fd = fd {
+    }
+
+    fn drop(&mut self) -> void {
+        note(7);
+    }
+}
+
+struct Log : Handle {
+    let mut pending: Buffer;
+
+    fn init(&mut self, fd: i32) : base = Handle(fd) {
+    }
+
+    fn drop(&mut self) -> void {
+        note(8);
+    }
+}
+
+fn to_handle(mut log: Log) -> Handle {
+    return as<Handle>(log); // Log.drop, then pending; the Handle part moves.
+}
+
+// ---------- Rebuilding only the base, then `forget` ----------
+
+struct BufferedAccount : Account {
+    let mut pending: Buffer;
+
+    fn drop(&mut self) -> void {
+        skipped_drops += 1; // Must never run in this example.
+    }
+}
+
+struct Vault {
+    let mut inner: BufferedAccount;
+}
+
+fn main() -> i32 {
+    // A plain hierarchy adds only fields.
+    if (size_of<Point2>() != 8 || size_of<Point3>() != 12) {
+        return 1;
+    }
+    let point: Point3 = Point3(1.0, 2.0, 3.0);
+    let flat: Point2 = as<Point2>(point); // Basic: copies the base part.
+    if (flat.sum() != 3.0 || point.sum() != 3.0 || point.z != 3.0) {
+        return 2;
+    }
+
+    {
+        // Construction goes base first. A virtual call in Shape.init reaches
+        // Shape's method.
+        events = 0;
+        let circle: Circle = Circle(2);
+        if (events != 152) {
+            return 3;
+        }
+
+        // A call through a base pointer reaches the override.
+        events = 0;
+        if (kind_of(&circle) != 1 || events != 6) {
+            return 4;
+        }
+
+        // An inherited method dispatches to the override of area.
+        if (circle.doubled_area() != 24) {
+            return 5;
+        }
+
+        // self.base.kind() is Shape's own version.
+        events = 0;
+        if (circle.base_kind() != 0 || events != 5) {
+            return 6;
+        }
+        events = 0;
+    } // Destruction goes derived first: Circle.drop, then Shape.drop.
+    if (events != 43) {
+        return 7;
+    }
+
+    {
+        // A virtual drop destroys the whole object through a base pointer.
+        if (size_of<Circle>() > 32 || align_of<Circle>() > 8) {
+            return 8;
+        }
+        let [align(8), nozero] mut storage: u8[32];
+        let circle: mut Circle* = ptr_as<mut Circle*>(&storage[0]);
+        construct_at(circle, Circle(1));
+        let shape: mut Shape* = circle; // Converts up; the address is kept.
+        if (ptr_as<usize>(shape) != ptr_as<usize>(circle)) {
+            return 9;
+        }
+        events = 0;
+        destruct_at(shape);
+        if (events != 43) {
+            return 10;
+        }
+    }
+
+    {
+        // Slicing: a copy through a base pointer is exactly the base.
+        let mut savings: Savings = Savings(100, 2);
+        if (fee_of(&savings) != 1) {
+            return 11;
+        }
+        let part: Account = slice(&savings);
+        if (fee_of(&part) != 0 || part.balance != 100) {
+            return 12;
+        }
+
+        // An assignment through a base pointer keeps the object a Savings.
+        replace_part(&savings, 5);
+        if (fee_of(&savings) != 1 || savings.balance != 5 ||
+            savings.rate != 2) {
+            return 13;
+        }
+
+        // A Basic value conversion copies the base part; the source stays.
+        let whole: Account = as<Account>(savings);
+        if (fee_of(&whole) != 0 || whole.balance != 5 || savings.rate != 2) {
+            return 14;
+        }
+    }
+
+    {
+        // An Advanced value conversion cleans up the derived part first.
+        events = 0;
+        let handle: Handle = to_handle(Log(3));
+        if (events != 89 || handle.fd != 3) {
+            return 15;
+        }
+        events = 0;
+    } // Handle.drop runs once.
+    if (events != 7) {
+        return 16;
+    }
+
+    {
+        // After only a base was built over its base part, the local is no
+        // longer a BufferedAccount. `forget` ends it and touches nothing.
+        events = 0;
+        let mut owner: BufferedAccount = BufferedAccount();
+        let base_ptr: mut Account* = &owner;
+        construct_at(base_ptr, Account(5)); // Only the base was rebuilt.
+        destruct_at(&owner.pending);        // The derived field is still live.
+        destruct_at(base_ptr);              // Destroy the new Account.
+        forget owner;                       // Never run BufferedAccount.drop.
+    }
+    if (events != 9 || skipped_drops != 0) {
+        return 17;
+    }
+
+    {
+        // The same, when the object is a field of the local that is ended.
+        events = 0;
+        let mut vault: Vault = Vault();
+        let base_ptr: mut Account* = &vault.inner;
+        construct_at(base_ptr, Account(6));
+        destruct_at(&vault.inner.pending);
+        destruct_at(base_ptr);
+        forget vault;
+    }
+    if (events != 9 || skipped_drops != 0) {
+        return 18;
+    }
+
+    return 0;
+}
+
+// Negative variants. Each must fail to compile:
+// 1. Remove [base] from Point2: a leaf cannot be a base.
+// 2. Write `let flat: Point2 = point;`: a value needs as<Point2>(point).
+// 3. Mark Point2's sum as [virtual]: a plain structure has no table.
+// 4. Declare `let shape: Shape = Shape(4);`: Shape is abstract.
+// 5. Remove [override] from Circle's kind: it has an inherited name.
+// 6. Mark Circle's drop as [virtual]: Shape's drop is already virtual.
+// 7. Define Shape.area in an impl: an abstract declaration must have no body.

@@ -15,7 +15,7 @@ struct Node {
     let links: Links<Node>;
 }
 
-struct Ticket {
+struct [nocopy] Ticket {
     let mut value: i32;
 
     fn drop(&mut self) -> void;
