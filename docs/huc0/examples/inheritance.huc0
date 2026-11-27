@@ -24,7 +24,7 @@ struct [base] Point2 {
 struct Point3 : Point2 {
     let z: f32;
 
-    fn init(&mut self, x: f32, y: f32, z: f32) : base = Point2(x, y), z = z {
+    fn init(&mut self, x: f32, y: f32, z: f32) : Point2(x, y), z = z {
     }
 }
 
@@ -59,7 +59,7 @@ struct [virtual] Shape {
 struct Circle : Shape {
     let radius: i32;
 
-    fn init(&mut self, radius: i32) : base = Shape(0), radius = radius {
+    fn init(&mut self, radius: i32) : Shape(0), radius = radius {
         note(2);
     }
 
@@ -73,7 +73,7 @@ struct Circle : Shape {
     }
 
     fn base_kind(&self) -> i32 {
-        return self.base.kind(); // Shape's own version; no dispatch.
+        return self.Shape::kind(); // Shape's own version; no dispatch.
     }
 
     fn drop(&mut self) -> void {
@@ -99,7 +99,7 @@ struct Savings : Account {
     let rate: i64;
 
     fn init(&mut self, balance: i64, rate: i64)
-        : base = Account(balance), rate = rate {
+        : Account(balance), rate = rate {
     }
 
     fn [override] fee(&self) -> i64 {
@@ -147,7 +147,7 @@ struct [base, nocopy] Handle {
 struct Log : Handle {
     let mut pending: Buffer;
 
-    fn init(&mut self, fd: i32) : base = Handle(fd) {
+    fn init(&mut self, fd: i32) : Handle(fd) {
     }
 
     fn drop(&mut self) -> void {
@@ -204,7 +204,7 @@ fn main() -> i32 {
             return 5;
         }
 
-        // self.base.kind() is Shape's own version.
+        // self.Shape::kind() is Shape's own version.
         events = 0;
         if (circle.base_kind() != 0 || events != 5) {
             return 6;

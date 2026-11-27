@@ -626,7 +626,10 @@ printing time. The printer then makes each target explicit:
   structure is complete, in HUC1 and HUC0 alike. So every position sees
   the same inits. The backend gives each init its own symbol, for example
   from its position in the structure. No other symbols need to tell apart
-  functions with the same name.
+  functions with the same name. Because HUC0 chooses the init again, the
+  printer keeps the type of every argument of a structure with several
+  inits: a compiler value prints with its suffix, and a function value or a
+  typed null prints inside `as<T>(...)` (HUC1 specification section 5.12.6).
 - **Comments.** The printer adds a one-line comment before each printed
   declaration of a specialization or a renamed overload. This includes
   forward declarations and the `impl` blocks of structure specializations.

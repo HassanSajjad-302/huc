@@ -637,6 +637,15 @@ counts nesting depth and stops at the limit of section 4.3.
 - Parse interleaved `*` and `[N]` suffixes left to right. HUC0 counts are
   integer literals; HUC1 counts accept compile-time expressions and print as
   literals.
+- Parse a function type as a type primary: `fn`, an optional attribute list,
+  a parenthesized list of types, `->`, and the result type. The result type
+  takes every suffix that follows; parentheses end the function type early.
+  Reject `mut` directly before it.
+- After `.` or `->`, parse a member path: a name, optionally followed by
+  `::` and more names. A path with more than one name must be followed by a
+  call.
+- In an initializer list, a first entry that does not start with an
+  identifier and `=` is the base entry.
 - Array literals are nonempty comma-separated lists in brackets. Attributes
   follow declaration/statement keywords, so an expression beginning with `[`
   is unambiguous.
@@ -1407,8 +1416,13 @@ parentheses, or a literal that gets another type. Two measures cover this:
 - *Print defensively.* Print the canonical name of every resolved
   declaration. Parenthesize every substituted or generated subexpression.
   Print a materialized value so that its type cannot change with the context:
-  where the surrounding code does not already fix the type, use a suffixed
-  literal such as `12u32`.
+  where the destination does not have exactly the value's type, use a
+  suffixed literal such as `12u32`. An `f32` value keeps its suffix in an
+  `f64` destination, because a bare literal would be read as another
+  number. For a structure with several inits, keep the type of every
+  argument, and of every compiler value inside an argument. A function
+  value or a typed null that needs its type prints inside `as<T>(...)`
+  (HUC1 specification section 5.12.6).
 - *Compare in tests.* A test mode compares what HUC1 held with what the HUC0
   translator builds from the printed text: for each retained body, the same
   resolved declarations by canonical name, the same type for each expression,
@@ -1537,17 +1551,26 @@ storage and initialized element ranges explicitly.
 
 **`Take`.** `Take` of a Basic type lowers to `LoadCopy`, including ordinary
 bit-field or under-aligned loads. It leaves the source unchanged. For Advanced
-`T`, retain the place address, relocate the old value into a separate result,
-then `ConstructInPlace` with `T()` in the old slot before yielding that result.
+`T`, retain the place address and relocate the old value straight into the
+destination that the enclosing expression supplies: a local or a field, a
+parameter, the caller's result slot for `return take src`, or the slot of
+`construct_at(dst, take src)`. Then `ConstructInPlace` with `T()` in the
+old slot. Never create a temporary between the source and that destination.
+When the enclosing expression needs a temporary, that temporary is the
+destination itself and follows the ordinary full-expression cleanup rules.
+Examples are a discarded `take src;` and a receiver, as in
+`print((take text).view());`.
 Do not drop the old value, clear its bytes, or change automatic source cleanup
-state. The constructor sees the source slot's actual address. The result has
-normal temporary cleanup if it is not consumed.
+state. The constructor sees the source slot's actual address.
 
-`Replace` treats Advanced `Take` as a fully prepared RHS, not a delayed
-constructor or call. Do not relocate directly into an assignment destination
-before its old value is destroyed: it may be the very slot being taken from.
-`x = take x` reconstructs `x`, drops that replacement, then transfers the
-prepared result back. These operations must keep their order without inlining.
+`Replace` treats Advanced `Take` as a retained source, like an existing
+place. Prepare it by evaluating and keeping the source place. After the old
+destination is destroyed, relocate the source straight into the destination,
+and emit the default construction in the source slot immediately after it.
+Do not allocate a second result, and do not branch on address equality when
+the two pointers might alias: an overlapping `x = take x` is undefined
+behavior (HUC0 specification section 6.6.1). These operations must keep
+their order without inlining.
 
 **`InitializeAt` and `DestructAt`.** `InitializeAt` represents `construct_at`:
 evaluate the pointer once, then initialize its slot from the second operand
@@ -2900,8 +2923,8 @@ Elaboration handles the operations as follows:
 - extraction through `*pointer` requires `mut T*`, not a writable pointer
   binding, and does not modify the pointer's address value;
 - direct field and element extraction has the same meaning as `*(&place)`;
-- `take` becomes a Basic copy or Advanced extraction into a separate result
-  followed by default construction in the source slot;
+- `take` becomes a Basic copy, or an Advanced relocation straight into the
+  actual result slot followed by default construction in the source slot;
 - Advanced assignment retains a preparation plan, drops the old destination
   if it remains active, then performs the outer operation in its slot;
 - `destination = copy source` retains source, drops destination, then runs
@@ -3083,7 +3106,9 @@ Basic byte copy does not.
 | Pointer/integer conversion | Target-supported conversion preserving HUC's specified address round trip |
 | Basic binding | Scalar or aggregate copy; source remains active |
 | Advanced relocation | Representation transfer without source clearing; update cleanup state only for tracked-root sources |
-| `take place` | Basic read, or Advanced extraction followed by in-slot default construction; no source cleanup-state change |
+| `take place` | Basic read, or Advanced relocation into the final result slot followed by in-slot default construction; no source cleanup-state change |
+| Call through a plain function value | One indirect call, with the signature and convention of the function type |
+| Call through a `fn [virtual]` value | Load the hidden pointer, load the entry at `table + value - 1`, and call it (section 13.9) |
 | `copy value` | Resolved `copy` method call when required by the source type |
 | `construct_at(pointer, value)` | Prepare inputs, end any old lifetime without cleanup, initialize in place; result is `void` |
 | `destruct_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
@@ -3401,21 +3426,25 @@ receiver place is exact (HUC0 specification section 4.10.5).
 - A call on an inexact place loads the hidden pointer from the object, loads
   the entry, and calls it with the object's address. The receiver needs no
   adjustment.
-- `self.base.method()` binds directly to the base's version.
+- A call that names its structure, such as `self.Base::method()` or
+  `pointer->Base::method()`, binds to that structure's version while the
+  call is checked. Emit a direct call, with no load from the table
+  (HUC0 specification section 4.10.5).
 - A dispatched call may become a direct call when the dynamic type is proven.
   That changes no behavior.
 
 **Storing the hidden pointer.**
 
 - Each `init` of a virtual structure stores its table's address after its
-  `base` entry and before its own fields.
+  base entry and before its own fields.
 - Each destruction step stores it before that structure's `drop` body.
 - A generated `copy` method stores it after its base part is copied and
   before its own fields are.
 - The optimizer removes most of these stores.
 
-**Whole-value operations on a base part.** These rules cover an inexact place
-and a `base` part (HUC0 specification section 4.10.7). Exact places need none
+**Whole-value operations on a base part.** These rules cover an inexact
+place, including one written as `*as<mut Base*>(&object)`
+(HUC0 specification section 4.10.7). Exact places need none
 of them.
 
 - A read, a Basic copy, or a relocation out gives the result the hidden
@@ -3423,10 +3452,10 @@ of them.
   all bytes and then store it, as long as no user code sees the wrong table.
   An Advanced `copy` still calls the `copy` method.
 - An assignment and an Advanced `take` keep the object's hidden pointer. Load
-  it before the old value is cleaned up, and store it back when the
-  replacement is complete. When the object's structure is known, as for
-  `savings.base`, store that structure's table directly. A Basic assignment
-  can simply skip the pointer.
+  it before the old value is cleaned up, and store it back when the replacement
+  is complete. When the object's structure is known, as for `*as<mut
+  Account*>(&savings)`, store that structure's table directly. A Basic
+  assignment can simply skip the pointer.
 - `construct_at` never reads an old hidden pointer. It builds exactly its
   pointee type.
 
@@ -3447,10 +3476,87 @@ undefined cases are diagnostics there (HUC1 specification section 5.11).
 
 **HUC1.** A generic structure's base clause is kept as an opaque span and
 resolved when a specialization is prepared (section 5.5). The printer writes
-base clauses, attributes, `base` entries, and `as` casts unchanged.
+base clauses, attributes, base entries, calls that name their structure, and
+`as` casts unchanged.
 
-Nothing here needs function types, run-time type information, or a new linker
-feature.
+**The pointer cast.** `as<P>(pointer)` emits no code. The root checks look
+through it wherever they look through `&` (HUC0 specification section 6.12).
+They do not follow a saved pointer.
+
+Nothing here needs run-time type information or a new linker feature.
+
+### 13.9 Function values
+
+HUC0 specification section 4.11 defines two kinds of function type. They
+lower differently, and neither needs a tag or a generated forwarding
+function.
+
+**The type.** The canonical type key is the kind (plain or virtual), the
+calling convention, the parameter list, and the result type. Parameter
+names, binding `mut`, and function attributes such as `noalias` are not part
+of it.
+
+**Plain values.**
+
+- A plain value is a code address. Null is the null address.
+- A non-virtual method value uses the method's existing entry point, with
+  the receiver first. No adapter is needed.
+- An indirect call takes its signature and its convention from the function
+  type. A result destination is passed as for a direct call.
+- A `callconv(c)` call through a value uses Clang's lowering of the
+  signature, as a direct C call does.
+- A function whose code address is used is emitted even if it has no direct
+  calls. An `inline` function that is used as a value also gets a body of
+  its own.
+- Raw pointers of every type lower to one pointer type. So two function
+  types that differ only in pointers lower to one signature, and a call
+  through the other type needs no extra code
+  (HUC0 specification section 4.11.12). This is a promise to keep: the
+  backend must pass all raw pointers alike. In a test with Clang, a function
+  that takes a `Window*` and a call through a type that takes a byte pointer
+  both had the LLVM signature `void (ptr)`.
+
+**Virtual method names.** Resolve a name by the place where it stands
+(HUC0 specification section 4.11.6): to the selected implementation's
+existing entry point where a plain value is asked for, including in
+`ptr_as`, and to its slot everywhere else. `as<F>` emits no code: its
+operand is resolved as for a destination of type `F`. Naming an abstract
+slot does not require a method body.
+
+**Slot values.**
+
+- A `[virtual]` function value is the byte offset of the method's entry in
+  the table, plus one. So null is zero, as for a pointer, and the default of
+  a slot is a zero fill, like every other scalar default. On x86-64, C++
+  stores a pointer to a virtual member function in the same way, but in a
+  full word.
+- The value is stored in 32 bits, with the size and alignment of a `u32`,
+  and it must be below 2^31. The compiler knows every offset when it lays
+  out a table. A table with an entry beyond that limit is a compile-time
+  error, so nothing is checked at run time. With eight-byte entries the
+  limit allows over 268 million methods.
+- A call loads the hidden pointer, widens the value to the width of an
+  address, loads the entry at `table + value - 1`, and calls it, with no
+  null check. Mark the widening as never negative (`zext nneg` in LLVM),
+  which the limit makes true.
+
+In tests with Clang 20 at `-O2`, against a full-word slot with the plain
+offset:
+
+| Cost in instructions | x86-64 | AArch64 | RISC-V 64 |
+|---|---|---|---|
+| The `- 1` of the encoding, for each call | 0 | 1 | 0 |
+| A 32-bit slot that is loaded from memory | 0 | 0 | 0 |
+| A 32-bit slot that arrives in a register | 1 | 0 | 0 |
+
+Storing the plain offset would save the AArch64 instruction, but zero would
+then name the first method and could not be null.
+
+**Targets with no indirect calls.** A target that cannot call through an
+address rejects a call through a function value with a diagnostic.
+
+**HUC1.** The HUC1 specification says how function values act as compiler
+values and how they are printed (HUC1 specification section 5.12).
 
 ## 14. Other backends and C++ interoperability
 
@@ -3829,8 +3935,17 @@ Compile and run small programs that record:
   bit-fields, and under-aligned fields, with no source changes;
 - Advanced `take` through locals, fields, pointers, and indexing, with one
   source evaluation, in-slot `T()`, and unchanged automatic source cleanup;
-- `destination = take source` order, including `x = take x`, and destruction
-  of discarded `take` results at the full-expression boundary;
+- `destination = take source` order: the old destination is destroyed, the
+  source moves in, and the source is then refilled. Unoptimized MIR for
+  `*p = take *q` has one relocation, no other `T`, and no branch on the two
+  addresses. Overlapping cases, including an Advanced `x = take x`, compile
+  and are not run. Discarded `take` results are destroyed at the
+  full-expression boundary;
+- function values (section 13.9): plain and `[virtual]` values in locals,
+  parameters, results, fields, array elements, and globals; method values;
+  a virtual method name in each place of HUC0 specification section 4.11.6;
+  calls through a type that differs only in pointers, on each supported
+  target; and the required errors;
 - `construct_at` from Basic, Advanced, explicit-copy, constructor, and function
   result initializers, with each operand evaluated once and no hidden copy;
 - construct/extract/reconstruct/destruct cycles, final constructor addresses,
@@ -3970,9 +4085,11 @@ Compile and run small programs that record:
 - inheritance, starting with
   [the standalone example](huc0/examples/inheritance.huc0): virtual calls
   through base pointers over two and three levels, direct calls on exact
-  places, `self.base.method()`, construction and destruction order with
+  places, `self.Base::method()` and `pointer->Base::method()`, the base
+  entry, construction and destruction order with
   virtual calls from `init` and `drop`, slicing reads and assignments through
-  a base pointer, `take` on a base part, `as<Base>(value)` for Basic and
+  a base pointer and through `as<mut Base*>(&object)`, `take` on a base
+  part, `as<Base>(value)` for Basic and
   Advanced values, and `destruct_at` with and without a virtual `drop`.
 
 Tests verify relocated values through the active destination, not by reading

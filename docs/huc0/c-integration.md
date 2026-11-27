@@ -561,7 +561,7 @@ Section 5.2 explains how to publish a macro value as an enumeration constant.
 | Enumeration type | Alias of an integer type | The integer type Clang chose for it |
 | Incomplete type | Opaque foreign type | Usable only behind pointers |
 | Global variable | Foreign place | Accessed through its address; `volatile` is kept by name (section 4.2) |
-| Function-pointer type | Foreign function-pointer type | Can be stored, passed, compared, and called (section 6.3) |
+| Function-pointer type | The HUC type `fn [callconv(c)] (...) -> R` when its signature is in the set of section 6.2; otherwise a foreign function-pointer type | Can be stored, passed, compared, and called (section 6.3) |
 
 HUC never recomputes a C layout. Sizes, alignments, field offsets, and
 bit-field positions always come from Clang.
@@ -621,8 +621,9 @@ Read it from the inside out: `(mut c8*)` is a pointer to writable `c8`, and the
 outer `mut ...*` is a writable pointer to that. A type alias can also name
 the inner pointer.
 
-**C types with no name.** HUC has no syntax for an unnamed C function pointer
-or an unnamed nested record, so code cannot write such a type down. A `typedef`
+**C types with no name.** HUC has no syntax for an unnamed nested record, or
+for a C function pointer whose signature is outside the set of section 6.2,
+so code cannot write such a type down. A `typedef`
 in the C block gives it a name. Clang supplies the real type:
 
 ```huc
@@ -636,10 +637,14 @@ extern "C" {
 fn [callconv(c)] on_interrupt(signal: i32) -> void { }
 
 let old: c::handler_fn = c::signal(c::my_sigint, on_interrupt);
+let same: fn [callconv(c)] (i32) -> void = old;    // one type, two spellings
 ```
 
-Use an existing typedef when one is available. Otherwise, declaring a local
-requires adding a typedef in the C block; HUC0 has no inferred local type.
+`handler_fn` has a signature in the set, so it is the HUC type
+`fn [callconv(c)] (i32) -> void` (HUC0 specification section 4.11.13), and
+the typedef is not needed only to declare the local. For a type that HUC
+cannot spell, use an existing typedef when one is available, or add one in
+the C block; HUC0 has no inferred local type.
 
 ### 4.2 Foreign places
 
@@ -945,6 +950,7 @@ type and the result type must be a type that the C-to-HUC mapping of section
 | `f32`, `f64` | `float` and `double` |
 | A raw pointer to a type that C can name: one of the above, a C type, an array of them, or another such pointer | The matching C data pointer |
 | `u8*` and `mut u8*` | Also `const void*` and `void*` |
+| A `fn [callconv(c)]` function type with such a signature | The matching C function pointer |
 | `void`, as a result only | `void` |
 
 A type alias is resolved first. A C enumeration type counts as the integer
@@ -960,7 +966,7 @@ Not allowed at first:
 
 - structures, unions, and arrays by value, whether HUC or C types;
 - `never` results and variadic parameter lists;
-- function-pointer parameters and results;
+- plain and `[virtual]` HUC function types, which do not use the C convention;
 - C calling conventions other than the target's default.
 
 These limits apply only to functions that HUC defines with `callconv(c)`.
@@ -1001,10 +1007,11 @@ c::qsort(ptr_as<mut u8*>(&items[0]), count, size_of<i32>(), compare);
 
 `qsort` calls the pointer, not the name, so C needs no prototype for `compare`.
 
-- **Where a function name becomes a pointer.** Only where a C function-pointer
-  type is expected: a C function-pointer parameter, a typed `let`, or a typed
-  assignment. This adds no general HUC function type, and unary `&` does not
-  take a function's address.
+- **A function name is a value.** The name of a `callconv(c)` function is a
+  value of the type `fn [callconv(c)] (...) -> R`, and so is the name of a C
+  function with a signature in the set, as in `c::abs`
+  (HUC0 specification section 4.11.13). Unary `&` does not take a function's
+  address. A variadic C function is not a value at first.
 - **One address.** Every binding of one function gives the same address, for
   the whole program. There is no separate entry point for each pair of
   function and C type. So C can store the pointer and compare it.
@@ -1068,7 +1075,15 @@ responsibility.
 
 Function-pointer values that come from C keep their C type. HUC code may store,
 pass, compare, and call them; a call is lowered using Clang's description of
-the signature. General HUC function types are a separate design.
+the signature. When the signature is in the set of section 6.2, that type is
+the HUC type `fn [callconv(c)] (...) -> R`. It never converts to or from a
+plain HUC function type, which uses HUC's own convention.
+
+HUC code may call a function value through a type that differs only in
+pointers (HUC0 specification section 4.11.12). C has its own rule, and it is
+stricter: a C call must use the function's own type. So for a callback that
+C will call, keep the `mut u8*` parameter and cast inside the function, as
+above.
 
 ### 6.4 Exports
 
@@ -1316,7 +1331,7 @@ text, and the dependency record holds the rest:
 - the target triple and calling-convention options;
 - the identity and version of the embedded Clang and LLVM.
 
-`huc lower` takes the record as an explicit input. Hand-written HUC0 with no
+`huc lower` takes the record as an explicit input. HUC0 that comes with no
 record takes these settings from the command line, and its imports are in its
 own text.
 
@@ -1418,7 +1433,7 @@ the platform's compiler.
 | Export | C calls an exported function by its C name, from a C block and from a separately compiled C file; a private exported function still has its C symbol, and `pub` does not change it; forward declarations and the definition select one symbol; an exported function stays in the output when no HUC code calls it; a C prototype with an `__asm__` label is checked against the definition; target symbol decoration; documented ownership |
 | Required errors: names and calls | `c::EOF` for a macro; a C name with no earlier or imported declaration; `size_of` or field access on a C structure whose definition comes only in a later C block; naming a `static` C function or global that arrives through an import; an external C function that reaches another module's section where its link name or type differs; calling `setjmp`; a `static` C function that HUC code or C code uses and its unit never defines; an inline-assembly operand that code generation rejects, reported as an error at its C line |
 | Required errors: imports and C units | two imports that define a macro differently, when it is used; redefining an imported macro without `#undef`; a changed header at the HUC0 stage; a C name declared where an import already brings a different one; two imports that bring different C declarations of one name, at the import, including two separate `static` definitions with the same text; mixing a declaration with no body with one of two disagreeing complete definitions; `#import` or `#pragma clang module import` in a C block; a header that loads a Clang module, including one that HUC built; a declaration that starts in one C block and ends in the next; a preprocessor conditional split over two C blocks; a changed `#embed` file; a header that now exists where `__has_include` found none; lowering at level 2 a program recorded at level 0 |
-| Required errors: C-ABI functions | an unmarked function where C expects a function pointer; a C function-pointer type or prototype that does not match the `callconv(c)` signature; a pointer to a HUC structure, a structure by value, a function pointer, or `never` in a `callconv(c)` signature; `callconv(c)` on a method or on `main`, or together with `callconv(gpu_kernel)`; `export` without `callconv(c)`; `callconv(c)` or `export` missing from a forward declaration; two exported functions with one name, even private ones in different modules; an exported function and a C definition of the same symbol; an exported name that is a C keyword |
+| Required errors: C-ABI functions | an unmarked function where C expects a function pointer; a C function-pointer type or prototype that does not match the `callconv(c)` signature; a pointer to a HUC structure, a structure by value, a plain or `[virtual]` HUC function type, or `never` in a `callconv(c)` signature; `callconv(c)` on a method or on `main`, or together with `callconv(gpu_kernel)`; `export` without `callconv(c)`; `callconv(c)` or `export` missing from a forward declaration; two exported functions with one name, even private ones in different modules; an exported function and a C definition of the same symbol; an exported name that is a C keyword |
 
 Targets, chosen because their calling conventions differ where this design is
 most likely to break:
@@ -1438,7 +1453,7 @@ the target supports them.
   record's format and command-line option. C blocks, the current `struct_stat`
   tag spelling, and the `callconv(c)` and `export` attributes are adopted.
 - **Richer C-ABI signatures.** Whether a `callconv(c)` function may later take
-  or return structures by value and function pointers (section 6.2).
+  or return structures by value (section 6.2).
 - **Imported static identity.** Section 3.2 accepts a common header through
   two imports, but rejects separate static definitions even when their text
   matches. The exact identity test between these cases needs specification,
@@ -1446,8 +1461,8 @@ the target supports them.
 - **Missing records.** A flattened file can retain C blocks but omit the
   original C-import graph. Decide how lowering diagnoses a missing required
   record; namespace sections alone cannot reconstruct that graph.
-- **Function types.** Whether HUC gains general function types beyond foreign
-  function pointers.
+- **Variadic C functions as values.** A variadic C function can be called,
+  but its name is not a function value at first.
 - **Bundled inputs.** Whether a later release can bundle headers or a
   preprocessed C unit with HUC0, so that it compiles without the original
   inputs (section 8).

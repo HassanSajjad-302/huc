@@ -79,7 +79,7 @@ let mut observer: mut T*; // reseatable field; writable T; defaults to null
 These are field forms. A fixed local requires an explicit initializer. Each
 constructor must initialize fixed fields that lack declaration initializers.
 Omitted mutable pointer fields default to null. HUC0 globals are restricted
-to drop-free Basic scalars and raw pointers.
+to drop-free Basic scalars, raw pointers, and function values.
 
 A fixed structure prevents assignment to its inline fields. A `mut T*`
 field still allows mutation of the separate pointee, but not replacement of
@@ -138,6 +138,9 @@ Basic types are:
 
 - scalar arithmetic and boolean types;
 - raw pointers;
+- function values, plain and `[virtual]` (specification section 4.11). A
+  function value is copied like a raw pointer. It owns nothing, and
+  destroying it does nothing;
 - arrays of Basic elements;
 - structures whose fields are all Basic, which declare neither a `copy` method
   nor `drop`, and which are marked neither `[nocopy]` nor `[norelocate]`.
@@ -312,7 +315,8 @@ struct ScaledPoint {
 
 ### 4.1 Construction with a base part
 
-A derived structure builds its base part first, with an entry named `base`
+A derived structure builds its base part first. The base part has no name,
+so its entry has none: the first entry is an expression alone
 ([specification section 4.10.9](huc0-specification.md#4109-construction)):
 
 ```huc
@@ -329,7 +333,7 @@ struct [virtual] Shape {
 struct Circle : Shape {
     let radius: f64;
 
-    fn init(&mut self, radius: f64) : base = Shape("circle"), radius = radius {
+    fn init(&mut self, radius: f64) : Shape("circle"), radius = radius {
         self.announce();          // Circle's version: prints "circle".
     }
 
@@ -346,7 +350,7 @@ order, then the `init` body. While `Shape`'s `init` runs, the object is a
 
 | Step | C++20 | HUC |
 |---|---|---|
-| Base part | The base-class initializer, which runs first | The `base = Shape(...)` entry, written first |
+| Base part | The base-class initializer, which runs first | The `Shape(...)` entry, written first and with no name |
 | No entry | The base's default constructor | The base's zero-argument `init`; an error if it has none |
 | Virtual call while the base is built | Reaches the base's version | The same |
 
@@ -1026,8 +1030,9 @@ let body: Buffer = take request.body; // leaves Buffer() in the writable field
 let item: Buffer = take items[index]; // leaves Buffer() in that element
 ```
 
-Evaluate the place once, relocate the old value out, construct `T()` directly
-in the old slot, then yield the extracted result. The replacement constructor
+Evaluate the place once, relocate the old value straight into its
+destination, and then construct `T()` directly in the old slot. No separate
+result exists in between. The replacement constructor
 observes the source slot's own address. This needs writable access, a live
 source, and a valid zero-argument constructor. No source `drop` runs during
 the extraction; normal cleanup later destroys the replacement.
@@ -1037,12 +1042,22 @@ default constructor or writable access is needed, and a raw pointer is not
 set to null. Reading a Basic bit-field or under-aligned packed field works
 without taking its address. The operand must still be a place.
 
-An Advanced `take` is fully evaluated before assignment destroys its old
-destination. In `current = take spare`, `spare` already holds its replacement
-when `current` is destroyed. Even `x = take x` can be valid: it destroys the
-replacement and puts the extracted value back. Ordinary Advanced `x = x`
-remains undefined. A discarded extracted result is cleaned up at the end of
-its full expression.
+An Advanced `take` gets the destination that a direct result gets. In
+`current = take spare`, the order is: destroy the old `current`, relocate
+`spare` into it, and then construct the replacement in `spare`. So the source
+and the destination must not overlap, and the source must still be there
+after the old destination was destroyed. Nothing checks either:
+
+```huc
+x = take x;                     // Undefined for an Advanced x.
+head = take head.node->next;    // Undefined: the old head frees the node.
+
+let mut rest: Link = take head.node->next;    // Valid: two statements.
+head = rest;
+```
+
+A Basic `x = take x` stays valid, because a Basic `take` only reads. A
+discarded extracted result is cleaned up at the end of its full expression.
 
 `take` does not track fields or preserve every enclosing-object invariant.
 The type's `T()` must be a suitable replacement; if not, use direct extraction
@@ -1260,7 +1275,7 @@ struct [base, nocopy] Handle {
 struct Log : Handle {
     let mut pending: Buffer;
 
-    fn init(&mut self, fd: i32) : base = Handle(fd) {
+    fn init(&mut self, fd: i32) : Handle(fd) {
     }
 
     fn drop(&mut self) -> void {
@@ -1312,7 +1327,7 @@ Two spellings look alike and differ in who cleans up:
 | Written | The derived part, `pending` | The source afterward |
 |---|---|---|
 | `as<Handle>(log)` | Cleaned up by the compiler | The whole object is inactive |
-| `log.base` | Left behind for the programmer | Only the base part is inactive |
+| `*as<mut Handle*>(&log)` | Left behind for the programmer | Only the base part is inactive |
 
 In C++, `Handle h = std::move(log);` compiles with no cast. It leaves `log`
 alive, and `log` is destroyed later as a whole `Log`. HUC ends the source at
@@ -1348,6 +1363,7 @@ What preparation does depends on the outer RHS operation:
 | Existing eligible Advanced place | Retain source location | Relocate into slot |
 | Array literal | Prepare every element's inputs left to right | Build elements in increasing index order |
 | `condition ? yes : no` | Evaluate condition once, then prepare only the selected arm by these rules | Finish that arm directly in the slot |
+| `take place` | Retain the source place, without taking | Relocate the source into the slot, then construct `T()` in the source |
 | Other expression | Evaluate the whole value | Relocate the result |
 
 Parentheses do not change the selected form. This does not delay every nested
@@ -1692,7 +1708,7 @@ type. Typed pointer arithmetic can traverse this byte region, including
 unused capacity, or form a one-past pointer. Neither taking the address nor
 casting it reads the bytes. `size_of<T>()` and `align_of<T>()` provide target
 layout constants in expressions. Array counts and alignment arguments require
-literals. A hand-written buffer must spell values suitable for its target.
+literals. So a buffer spells values that are suitable for its target.
 
 The byte array is Basic. Copying its bytes does not construct or transfer any
 payload objects. Relocating an enclosing Advanced value does transfer its
@@ -2273,7 +2289,7 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | Inactive source storage after relocation | Source remains alive after move construction | HUC source has no live object until reinitialized; C++ moved-from guarantees depend on the type, with standard-library types generally valid but unspecified |
 | Advanced binding from `*p`, including arguments and returns | Move construction from `std::move(*p)` | HUC ends the source lifetime without drop or source clearing; the programmer must prevent later source cleanup. Plain `T v = *p` in C++ normally copies instead |
 | Advanced binding from a writable field or element | Move construction from `std::move(object.field)` or `std::move(items[i])` | HUC ends the source lifetime without cancelling enclosing cleanup; it is the same unchecked extraction as `*(&place)` |
-| `take place` | Conceptually exchange with a default value for Advanced types | HUC constructs the replacement in the source slot after extraction; Basic values instead copy without resetting the source |
+| `take place` | Close to `std::exchange` with a default value for Advanced types | HUC moves the value straight into its destination and then constructs the replacement in the source slot. In an assignment the old destination is destroyed first, so the two must not overlap. Basic values instead copy without resetting the source |
 | `construct_at(p, value)` | `std::construct_at(p, arguments...)` | HUC takes one initializer, including guaranteed direct destination construction, returns `void`, and can end an old lifetime without cleanup; neither operation allocates storage |
 | `destruct_at(p)` | `std::destroy_at(p)` | Both perform destruction without deallocation; HUC does not cancel an aliased local's scheduled cleanup |
 | `T[N]`, `[e0, e1, ...]` | Fixed array / `std::array<T, N>` | HUC arrays are regular by-value types; category follows the element type and there is no pointer decay |
@@ -2332,7 +2348,11 @@ The compiler must reject:
 - a base that is not complete, or not marked `[base]` or `[virtual]`; a
   second base; `[virtual]` on a structure that has a base, or beside
   `[base]`; `pack` on a structure that is a base or has one;
-- a member with an inherited name, or a member named `base` in a hierarchy;
+- a member with an inherited name;
+- a base entry that is not the first entry, a base entry in a structure with
+  no base, and `object.Type::field`;
+- a function value of the wrong type, `&function`, `mut fn(...)`, and a
+  conversion between a plain and a `[virtual]` function type;
 - `[virtual]`, `[abstract]`, or `[override]` on a method of a plain
   structure; `[virtual]` or `[abstract]` in a leaf; an `[override]` that
   matches no inherited virtual method, or an override written without it;
@@ -2362,7 +2382,9 @@ Useful warnings include:
   or discarded;
 - `destruct_at` through a pointer to a virtual `[base]` structure that has no
   virtual `drop`;
-- `construct_at` given the address of the `base` part of a virtual structure;
+- `construct_at` given the address of the base part of a virtual structure;
+- an Advanced `take` whose source is its destination, or is written as a
+  path through it;
 - a generated `copy` used for a structure, or for a base part, whose written
   `drop` has a body that is not empty.
 
@@ -2415,10 +2437,12 @@ assuming LLVM provides HUC value lifetimes:
     relocation.
 16. Record source transfer before destination activation. Self-assignment
     therefore ends with Active bookkeeping without making its execution valid.
-17. Basic `take` is a read with no source changes. Advanced `take` extracts
-    once, then constructs `T()` in the source slot before yielding its result.
-    Keep that result separate from any retained assignment destination until
-    the old destination has been destroyed. Source cleanup state is unchanged.
+17. Basic `take` is a read with no source changes. Advanced `take` retains
+    its source place, relocates it straight into the actual result slot, and
+    then constructs `T()` in the source slot. In an assignment the old
+    destination is destroyed before that relocation. Do not allocate a
+    second result, and do not branch on address equality. Source cleanup
+    state is unchanged.
 18. A `[norelocate]` value is never moved by lowered code. Direct results,
     including by-value arguments and conditional temporaries, keep their final
     slots across calls.

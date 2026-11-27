@@ -169,14 +169,17 @@ fn main() -> i32 {
         let mut current: Probe = Probe();
         current.id = 9;
         events = 0;
-        current = take source; // reconstruct source before dropping current
-        if (events != 12 || current.id != 8 || source.id != 0 ||
+        current = take source; // drop current, move in, then refill source
+        if (events != 21 || current.id != 8 || source.id != 0 ||
             last_default != ptr_as<usize>(&source)) {
             return 10;
         }
 
+        // An Advanced `current = take current` is undefined, so it is not
+        // run. Two statements do the same job.
         events = 0;
-        current = take current; // drop the replacement, then restore old value
+        let mut held: Probe = take current; // current now holds Probe()
+        current = held; // drop the replacement, then move the value back
         if (events != 12 || current.id != 8 ||
             last_default != ptr_as<usize>(&current)) {
             return 11;

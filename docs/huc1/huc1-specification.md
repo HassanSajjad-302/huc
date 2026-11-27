@@ -132,7 +132,9 @@ A phase binder is `Name: auto` or `Name: Type`, with an optional default where
 permitted. Phase binders are not writable slots and do not take binding `mut`.
 `T: auto` binds a compiler entity whose kind is inferred from its uses; a binder
 used in a type position must hold a type. A typed binder such as `Count: usize`
-binds a compiler value of that type. Primary declarations may give trailing
+binds a compiler value of that type. That type may be a function type, as in
+`Less: fn(T*, T*) -> bool`; the binder then holds a named function, a
+virtual slot, or null (section 5.12.3). Primary declarations may give trailing
 defaults. Partial and full specializations must not introduce defaults.
 Open-ended phase packs are reserved for a later revision.
 
@@ -227,7 +229,8 @@ fn is_pointer<T: auto><mut T*>() -> bool {
 ```
 
 A body can then check `if1 (is_same<T, u8>())` without a compiler query.
-Pattern forms for function and pack types will follow those types.
+A pattern can match a function type, as in `fn(A) -> R`
+(section 5.12.1). Pattern forms for pack types will follow those types.
 
 ### 1.3 Selection and residual declarations
 
@@ -606,6 +609,11 @@ let folded: i32 = @choose<i32, false>(3, 5);
 
 Each argument of a compiler call determines its parameter's binding kind: an
 actual compiler value or a typed, unevaluated expression under section 1.7.1.
+A function's name used as a value follows the same three steps as a call: it
+selects a specialization, a call in the compiler needs its evaluation body,
+and only a use that stays in runtime code requests the printed function
+(section 5.12.2). A known-null function value as the callee of a retained
+call is a compile-time error (section 5.12.3).
 The call prepares the selected body in evaluation mode,
 executes it in the evaluator with those arguments, and returns the result.
 A compiler call never inserts code into its caller; code reaches a body only
@@ -677,6 +685,9 @@ compiler call, each **argument** decides how its parameter is bound:
 |---|---|---|
 | An actual compiler value, such as a `let1` object or a literal | Value | Ordinary value operations and supported method calls |
 | An expression referring to runtime storage, including locals, parameters, and module-level globals | Expression | Binding-kind query, text extraction, and unchanged forwarding |
+
+A function's name also supplies an actual compiler value: it names a
+declaration, not runtime storage (section 5.12.4).
 
 A runtime `let` therefore supplies an expression, while a `let1` supplies a
 value. A plain `let` **inside an executing compiler function** also holds an
@@ -980,7 +991,9 @@ operation, or dependency in the retained signature, storage, or executable
 body. An ordinary declaration without an angle header requests runtime
 preparation immediately, so use `<>` when a definition is intended only for
 compiler use. For example, `fn counter_decl() -> compiler::Code` without `<>`
-is rejected, because its runtime signature would be compiler-only. Ordinary
+is rejected, because its runtime signature would be compiler-only. A function
+type that uses a compiler-only type is compiler-only too, and a value of it
+lives only in the compiler (section 5.12.1). Ordinary
 methods and constructors inside a deferred type are processed in that type's
 requested context.
 
@@ -1266,7 +1279,9 @@ expression-bound parameter is not a read (section 1.7.1). The binding-kind query
 can inspect a parameter's metadata during preparation, not its value or text.
 A result flowing into residual runtime code must have an exact HUC0
 representation, such as a scalar, boolean, floating value, or string literal
-accepted at that location. Compiler handles, `compiler::Code` values,
+accepted at that location. A function value has one: it prints as the name
+of its function or method, with a cast when needed, or as `null`
+(sections 5.12.5 and 5.12.6). Compiler handles, `compiler::Code` values,
 compiler-only structures, and pointers to compile-time objects, including
 values that contain them, cannot be materialized as runtime values.
 
@@ -1399,6 +1414,10 @@ A concrete family specialization is identified by:
 - the target ABI and enabled language features;
 - hashes of imported or reflected declarations on which selection or preparation
   depended.
+
+A function value bound to a phase argument is part of the key, like any
+other phase argument. Its kind is part of it too: an exact implementation
+and a slot of one method are different values (section 5.12.3).
 
 Runtime argument values are not part of a normal function-specialization key.
 They are concrete evaluator inputs only for a forced generic call using `@`. Equivalent
@@ -2061,6 +2080,8 @@ The evaluator supports the runtime language, including:
   stable logical identity, not a host address;
 - raw pointers to compile-time objects: `&`, `*`, `->`, `null`, equality, and
   arithmetic and ordering within one object or allocation;
+- function values: naming, storing, comparing, and calling through a plain
+  or a `[virtual]` value (section 5.12.4);
 - arrays, byte-array backing storage, `construct_at`, `destruct_at`, `take`,
   and extraction through writable pointers, fields, and elements
   (HUC0 specification section 6.4, HUC0 specification section 6.6.1, HUC0 specification section
@@ -2093,8 +2114,24 @@ diagnostic with the evaluation call stack, never host undefined behavior:
   of a local whose parts are gone or rebuilt stays valid
   (HUC0 specification section 7.6);
 - deallocation errors and leaks (section 4.3);
+- calling a null function value, and calling a function through a type that
+  differs from its own type in more than pointers
+  (HUC0 specification section 4.11.12);
+- an executed Advanced `take` whose source overlaps its destination, or
+  whose source was invalidated by the cleanup of the old destination
+  (HUC0 specification section 6.6.1);
 - a reached `panic`. At run time it ends the process
   (HUC0 specification section 6.5). The compiler reports it and stops there.
+
+**Direct-result `take`.** The evaluator uses the result slot and the order
+of HUC0 specification section 6.6.1. For an Advanced `dst = take src`, it
+retains the places, drops the old destination if active, relocates directly
+into its slot, and constructs the default at the source address. It does not
+snapshot the source: a valid write to it by the old destination's destructor
+must be visible. `construct_at` uses the same boundary without dropping an
+old value. A Basic `take` remains a read. An untaken branch does not execute
+the operation, and merely preparing a runtime `take` does not require a
+proof that its operands are distinct.
 
 An ordinary function cannot name `let1 mut` storage, which has no run-time
 equivalent. It may still change compile-time objects through pointers it
@@ -2356,6 +2393,9 @@ types, and types with recursive inline layout are invalid operands.
 | `is_copyable<T>()` | Whether `copy` is supported |
 | `is_default_initializable<T>()` | Whether default initialization is supported |
 
+A function type, plain or `[virtual]`, is Basic, relocatable, and copyable,
+and it can be default-initialized, to null (section 5.12.1).
+
 The four property queries return constant `bool` values. They report facts;
 they do not declare traits or generate operations. Raw pointers are complete
 regardless of pointee completion. A pointer to a non-relocatable type is still
@@ -2593,6 +2633,11 @@ candidates. A method name cannot also name static functions. Overloads cannot
 differ only in receiver form. Rank distinct ordinary parameter lists first,
 then check the selected receiver's permissions and ownership; these checks
 never select a fallback overload.
+
+An overloaded function name is a value only where a function type is
+expected, and the overload with exactly that type is chosen. Competing
+parameters may supply different callback kinds to one virtual method name
+(section 5.12.2).
 
 An argument whose type depends only on literals, such as `1` or `1 + 2`, is
 matched before its type is fixed:
@@ -3010,21 +3055,101 @@ handles.push(&other_square);           // Converts the pointer; nothing is lost.
   object is no longer a derived one afterward. A helper that must keep the
   object assigns, or uses `take`.
 
+#### Naming the base structure
+
+No member names the base part. The base is named by its structure
+(HUC0 specification section 4.10.2), and `base` is an ordinary name. The
+same holds in HUC1.
+
+**The call that names its structure.** `object.Type::method()` picks one
+version of a virtual method, with no dispatch. Staging adds little:
+
+- **The structure may be a specialization or a binder.**
+  `cell->Cell<i32>::get()` names one specialization. In a generic body,
+  `value->T::describe()` is resolved when the body is prepared for a concrete
+  `T`.
+- **The rule is checked for each specialization.** The named structure must be
+  the structure of the object or one of its bases, and the method must not be
+  abstract there.
+- **Compiler execution** runs that version directly. It does not look at the
+  dynamic type that the compile-time object carries.
+- **Printing.** The call prints as written, with the concrete name of the
+  structure. HUC0 binds it in the same way.
+
+Generic code can use the call to skip the table when it knows that the objects
+are exactly `T`:
+
+```huc
+fn sum_areas<T: auto>(items: T*, count: usize) -> f64 {
+    let mut total: f64 = 0.0;
+    for (let mut index: usize = 0; index < count; index += 1) {
+        total += items[index].T::area();    // T's own version: a direct call
+    }
+    return total;
+}
+```
+
+**The base entry.** The first entry of an initializer list may be an expression
+alone, and it builds the base part:
+
+```huc
+struct Labeled<T: auto> : Box<T> {
+    let label: c8*;
+
+    fn init(&mut self, mut value: T, label: c8*)
+        : Box<T>(value), label = label {
+    }
+}
+```
+
+- **A generic base** is written with its arguments, as anywhere else.
+- **Printing.** The entry prints as an expression with the concrete name of the
+  base.
+- **Compiler execution** builds the base part first, as HUC0 does.
+
+**The base part as a value.** It is reached through a pointer to the base, in
+runtime code and in compiler execution alike. The rules of section 5.11 for a
+value read through a base pointer cover it.
+
+**Choosing the pointer type before deduction.** Suppose `Circle` derives from
+`Shape`, and `show<T: auto>` takes a `T*`. With a fixed `circle`:
+
+```huc
+show(&circle);                // T = Circle
+show(as<Shape*>(&circle));    // T = Shape: the argument is already a Shape*
+let shape: Shape* = &circle;
+show(shape);                  // T = Shape for the same reason
+show<Shape>(&circle);         // T is explicit; argument binding converts up
+```
+
+No deduction rule changes. The explicit pointer upcast checks the base
+relationship and write permission; it does not slice or transfer `circle`.
+Print it as a checked `as`, not a `ptr_as` or a saved pointer, so HUC0 sees the
+same root for its syntactic lifetime checks
+(HUC0 specification section 4.10.6).
+
+**The cast in generic code.** The target of the cast may use a binder, as in
+`as<Base*>(pointer)` with a binder `Base`. In some specializations `Base` is
+then the pointer's own structure, and not one of its bases. The cast accepts
+that too, because it accepts whatever a binding accepts
+(HUC0 specification section 4.10.6). So generic code needs no special case.
+
 #### Compile-time execution
 
 - The compiler runs virtual calls like any other call. Each compile-time object
   carries its dynamic type, including while `init` and `drop` run.
-- A whole value read through a base pointer or from a `base` part is exactly
-  the base. A copy has the dynamic type of its own structure, not of its
-  source. An assignment to a live base part keeps the dynamic type of the
-  object.
+- A whole value read through a base pointer is exactly the base. That covers
+  the base part of a named object, which is reached as `*as<Base*>(&object)`. A
+  copy has the dynamic type of its own structure, not of its source. An
+  assignment to a live base part keeps the dynamic type of the object.
 - `construct_at` builds exactly its pointee type, whatever was there before.
   Building only a base over the base part of a virtual derived object does
   not repair that object. As at run time, `forget` may still end the local
   that is this object or that contains it. `forget` after the whole local was
   destroyed stays a diagnostic (section 4.1). Basic `take` leaves the source
   unchanged. Advanced `take` builds a default base part and keeps the
-  object's dynamic type.
+  object's dynamic type. It moves the value straight into its destination
+  (section 4.1).
 - `as<Base>(derived)` leaves a Basic source unchanged. For an Advanced source
   it destroys the derived part and moves the base part to the result.
 - `destruct_at` through a base pointer follows the HUC0 rule. Without a
@@ -3044,9 +3169,10 @@ handles.push(&other_square);           // Converts the pointer; nothing is lost.
 
 - A structure prints with its base clause and its attributes unchanged. A
   specialization prints under its concrete name, and so does its base.
-- `base` entries, `self.base`, virtual calls, and `as<Base>(value)` print as
-  written. HUC0 applies the same exact-place rule, so a call that HUC1 bound
-  directly stays direct.
+- Base entries, calls that name their structure, the pointer cast
+  `as<Base*>(pointer)`, virtual calls, and `as<Base>(value)` print as written,
+  with concrete names. HUC0 applies the same exact-place rule, so a call that
+  HUC1 bound directly stays direct.
 
 #### Left for later
 
@@ -3055,6 +3181,416 @@ handles.push(&other_square);           // Converts the pointer; nothing is lost.
   and if one structure derives from another.
 - **Patterns.** Whether a specialization pattern can match "any structure
   derived from `B`".
+
+### 5.12 Function types and function values
+
+HUC0 specification section 4.11 defines function types. HUC0 has the whole
+feature, so function types and function values are printed as they are. Staging
+adds three things: function types in generic code, a function as a phase
+argument, and function values in compiler execution.
+
+#### 5.12.1 Function types in generic code
+
+- **A function type may use binders.**
+
+```huc
+fn apply<T: auto>(operation: fn(T) -> T, mut value: T) -> T {
+    return operation(value);
+}
+
+let doubled: i32 = apply(twice, 21);    // deduces T = i32
+```
+
+- **Deduction matches a function type part by part.** The kind (plain or
+  virtual), calling convention, parameter types, and result type must match
+  exactly. For a bare virtual method name, a parameter pattern starting with
+  `fn` or `fn [virtual]` supplies the kind before the signature is matched.
+  Deduction never changes the kind of an already-formed value.
+- **A pattern can match a function type.** section 1.2 leaves this form open
+  until function types exist. A pattern such as `fn(A) -> R` matches a function
+  type with that number of parameters and the same kind and calling convention.
+  Its binders receive the parameter types and the result type:
+
+```huc
+fn takes_one<F: auto>() -> bool {
+    return false;
+}
+
+fn takes_one<R: auto, A: auto><fn(A) -> R>() -> bool {
+    return true;
+}
+```
+
+- **One pattern matches one parameter count.** A pattern for every count needs
+  packs, which are not designed yet.
+- **A local may be inferred.** `let operation: auto = twice;` gives the local
+  the function's type.
+- **The type queries.** A function type is Basic, relocatable, and copyable,
+  and it can be default-initialized, to null (section 5.3).
+- **A function type that uses a compiler-only type is compiler-only.**
+  `fn(usize) -> compiler::Code` is the type of a code builder. A value of that
+  type lives only in the compiler, like every compiler-only value
+  (section 1.8).
+
+#### 5.12.2 Naming a function as a value
+
+- **A specialization is a function, so its name is a value.** `convert<i32>`
+  names one function. The request must fix every binder, with explicit
+  arguments or defaults. No call arguments exist to deduce from.
+- **A family name alone is not a value.** `convert` names many functions.
+- **Naming is not printing.** HUC1 already keeps three steps apart for calls
+  (section 1.7). Function values follow the same steps:
+
+| Use of a specialization | What it needs |
+|---|---|
+| Its name, as a value | The specialization is selected and its type is fixed. No body is prepared. |
+| A call in the compiler, by name or through a value | Its evaluation body, as for any compiler call |
+| A value or a call that stays in runtime code | The function, printed in HUC0 (section 5.12.5) |
+
+- **A helper that only the compiler uses is never printed.** Compiler code may
+  store it in a function value, pass it, call it, and return a plain number.
+  Such a helper may use compiler-only types, which could not be printed at all.
+- **An ordinary function** has no such steps. It is printed in any case
+  (section 1.7).
+- **An overloaded name needs a typed destination.** HUC1 allows ordinary
+  overloads (section 5.7). Such a name is a value only where a function type is
+  expected. The overload with exactly that type is chosen. With no expected
+  type, or with no exact match, the use is a diagnostic.
+- **Methods.** `Cell<i32>::get` names a method of one specialization. In a
+  generic body, `T::method` is resolved when the body is prepared for a
+  concrete `T`. A method family is named with its own arguments, as in
+  `Type::method<i32>`.
+- **Overloaded registration functions.** Each candidate supplies its own
+  expected callback type. If one takes a plain callback and another a virtual
+  callback, a method name that fits both matches both exactly. If the other
+  arguments do not break the tie, the call is ambiguous. Passing an ordinary
+  typed local resolves it without a cast (section 5.12.8). So does
+  `as<F>(name)` with the wanted type (HUC0 specification section 4.11.11).
+
+#### 5.12.3 A function as a phase argument
+
+A typed binder binds a compiler value of its type (section 1.2). With function
+types, that type may be a function type. Its value is known while the body is
+prepared: a named function, a virtual slot, or null. For example:
+
+```huc
+fn sort_by<T: auto, Less: fn(T*, T*) -> bool>(
+    items: mut T*,
+    count: usize,
+) -> void {
+    // ...
+    if (Less(items + right, items + left)) {
+        // ...
+    }
+}
+
+fn by_age(left: Person*, right: Person*) -> bool {
+    return left->age < right->age;
+}
+
+sort_by<Person, by_age>(people, count);
+```
+
+- **The call is a call by name.** In the printed function, `Less(...)` is a
+  call to `by_age` by name. No function value exists at run time. For an
+  ordinary function such as `by_age`, the call is direct and can be inlined.
+- **The binder preserves the selected call.** With `Shape::describe` as the
+  argument, a virtual binder prints `Shape::describe(pointer)`, which
+  dispatches like `pointer->describe()`. A plain binder selects Shape's
+  implementation and prints `pointer->Shape::describe()` instead. It is an
+  error if that method is abstract in `Shape`. Both use existing HUC0 calls,
+  evaluate the receiver once before the other arguments, and need no forwarding
+  function.
+- **A binder that holds a cast address.** When the signatures differ only in
+  raw pointers (HUC0 specification section 4.11.12), print the named call and
+  convert the differing pointer arguments and result with `ptr_as`. Here
+  `Window::handle` is not virtual:
+
+```huc
+// Handler holds ptr_as<fn(mut u8*, Event*) -> void>(Window::handle).
+Handler(target, event);                                // as written
+Window::handle(ptr_as<mut Window*>(target), event);    // as printed
+```
+
+- **A cast binder that holds an exact implementation.** If `Window::handle` is
+  virtual, the same binder holds `Window`'s own version, and the named call
+  above would dispatch instead (HUC0 specification section 4.11.6). Print the
+  call that names its structure, and convert the receiver in the same way:
+
+```huc
+ptr_as<mut Window*>(target)->Window::handle(event);    // as printed
+```
+
+- **Why this is right.** It is what a call through the cast value means
+  (HUC0 specification section 4.11.12). A printed
+  `Window::handle(target, event)` would be a type error in HUC0, because
+  `target` is a `mut u8*`. For any other signature mismatch, keep the cast on
+  the callee. Staging must not turn an invalid call into a valid call to the
+  original function.
+- **Identity.** The bound function value is part of the specialization's
+  identity, like any other phase argument (section 1.11).
+- **The binder's type may use earlier binders,** as `Less` uses `T` above.
+- **An `auto` binder may hold a function value too.** When the binder takes a
+  value but supplies no callback type, a bare virtual method name supplies the
+  slot. A later use cannot change that choice.
+- **Targets with no indirect calls.** They accept this form whenever they
+  accept the same call written by name. A call that dispatches is an indirect
+  call in every form, so the binder does not make it available there.
+
+A parameter and a binder answer different needs:
+
+| | A parameter of function type | A binder of function type |
+|---|---|---|
+| The function is chosen | At run time | While the code is prepared |
+| The call for an ordinary function | Through the stored address | Directly by name |
+| Copies of the code | One | One for each function |
+
+**Null is a value, not a callee.** A typed function binder may be null. It can
+be stored, passed, or compared. If preparation substitutes a known null value
+for the callee of a retained call, the call is a compile-time error. There is
+no function or slot to call; do not emit a null call or a run-time check.
+
+```huc
+fn maybe<F: fn() -> void>() -> void {
+    if1 (F != null) { F(); }
+}
+
+fn gated<F: fn() -> void>(run: bool) -> void {
+    if (run) { F(); }
+}
+```
+
+`maybe<null>()` is valid: the arm containing the call is not prepared.
+`gated<null>(false)` is an error: a runtime `if` retains both paths, so
+preparation checks the call even here. This is substitution, not analysis of
+runtime values. A callback parameter loaded at run time can still be null;
+calling it is undefined behavior if the call executes
+(HUC0 specification section 4.11.4). The same distinction holds for a virtual
+slot.
+
+#### 5.12.4 Compiler execution
+
+- **A function's name supplies a value.** In a compiler call, a function name
+  is an actual compiler value: it names a declaration, not runtime storage
+  (section 1.7.1). A runtime local of a function type supplies an expression,
+  like any runtime local.
+- **The compiler calls through function values.** A non-null plain value
+  identifies a function, not a machine address. A virtual value identifies its
+  slot, not an override for a particular object.
+- **A plain value keeps its own type.** After `ptr_as` to another function
+  type, the type of the value differs from the type of its function. The
+  compiler keeps both, and the printer needs both (section 5.12.6).
+- **Comparison works.** Like HUC0, compare values of the same type by function
+  identity or by virtual slot; either kind can be compared to null.
+- **No address.** `ptr_as<usize>` on a function value is an error in compiler
+  execution, like the address of any compile-time object (section 4).
+- **A call through another type** follows the HUC0 rule
+  (HUC0 specification section 4.11.12). When the two types differ only in
+  pointers, the call runs, and each pointer still refers to its compile-time
+  object. Using a pointer for an object of the wrong type is a diagnostic, as
+  after any `ptr_as` (section 4.1).
+- **A slot dispatches** on the compile-time object's dynamic type. A plain
+  value formed from the same method name calls the selected body, regardless of
+  that dynamic type. The evaluator keeps the two kinds distinct, including in
+  specialization keys.
+- **A function with no HUC body,** such as a C function, can be held, compared,
+  and printed (section 5.12.6). It cannot be called in the compiler, under the
+  existing rule.
+- **A `callconv(c)` function with a HUC body** can be held in a
+  `fn [callconv(c)]` value and called through it
+  ([C integration during staging](c-integration-staging.md), section 5).
+- **The undefined cases are diagnostics** (section 4.1): calling a null
+  function value, and calling a function through a type that differs from its
+  own type in more than pointers.
+
+#### 5.12.5 Function values that enter the program
+
+A compiler value that flows into runtime code needs an exact HUC0 form
+(section 1.9). A function value prints as a function or method name, with a
+cast when needed (section 5.12.6). Null is written as `null` in a value
+position; using it directly as the callee is covered by section 5.12.3.
+
+```huc
+type Filter = fn(i32) -> i32;
+
+fn pick_filter<>(fast: bool) -> Filter {
+    if (fast) {
+        return quick;
+    }
+    return careful;
+}
+
+let1 filter: Filter = @pick_filter(true);
+
+fn run(value: i32) -> i32 {
+    return filter(value);    // printed as a direct call to quick
+}
+```
+
+- **The choice costs nothing at run time.** The printed program names the
+  chosen function directly.
+- **A function value that enters the program requests its function.** This is
+  the step that needs the function in HUC0 (section 5.12.2). `pick_filter`
+  above ran only in the compiler, so it is not printed.
+- **The request can fail,** as any runtime request can. A function whose body
+  needs the compiler cannot be printed (section 1.7). A value of a
+  compiler-only function type cannot enter the program at all (section 5.12.1).
+- **A table of functions** built in the compiler can initialize runtime data in
+  the same way, one name for each element.
+
+#### 5.12.6 Printing
+
+- **A function type** prints in its HUC0 form, with concrete types.
+- **A function value prints as the name of its function.** A specialization
+  prints under its concrete name, and an overload prints under the name of the
+  chosen function. A method value prints as `Type::method`, with the concrete
+  type and the expected callback kind preserved. Null prints as `null`.
+- **A cast is printed.** When the type of a plain value is not the type of the
+  printed name, the printer writes `ptr_as<F>(name)`, where `F` is the type of
+  the value. Without the cast, HUC0 would reject the value, because function
+  types do not convert by themselves. Section 5.12.3 gives the rule for calling
+  a cast binder. A cast exact implementation prints in the same way: in
+  `ptr_as`, HUC0 reads a virtual method name as its implementation
+  (HUC0 specification section 4.11.11). A slot is never cast.
+- **Preserve the value even without a typed destination.** HUC0 reads a bare
+  virtual method name by the place where it stands, and as a slot where nothing
+  else decides (HUC0 specification section 4.11.6). So print the bare name of
+  an exact implementation only into a destination of its own plain type.
+  Anywhere else, print `as<F>(Type::method)` with the type of the value as `F`,
+  as in `as<fn(Shape*) -> void>(Shape::describe)`. This is the checked form,
+  and it converts nothing (HUC0 specification section 4.11.11). It is also a
+  constant initializer of a global (HUC0 specification section 4.11.14). Do not
+  emit a wrapper: its address would not be the selected implementation's
+  address.
+- **A structure with several inits: keep the type of every argument.** HUC0
+  chooses the init again from the printed arguments
+  ([Declarations and preparation](declarations-and-preparation.md), section
+  3.5). So each argument must show HUC0 the type that HUC1 used for the choice.
+  That is its type before any conversion to the parameter type. The printer
+  applies this to every argument of such a construction. It does not look for
+  the smallest set of typed spellings that would select the same init. The rule
+  also holds inside an argument: every compiler value that is printed there
+  keeps its type. With inits for `u8[1]` and `i32[1]`, and a compiler value `n`
+  of type `u8`, `Sink([n])` prints as `Sink([7u8])`. `Sink([7])` would select
+  the `i32[1]` init.
+
+  | The argument | How it prints |
+  |---|---|
+  | An expression of runtime code that has a type, such as a variable | Unchanged |
+  | A literal that the source wrote with no type | Unchanged. HUC0 matches it as HUC1 did |
+  | A compiler value that is a number | With its suffix: a `u8` value prints as `7u8`, not as `7` and not as `7i32` |
+  | A function value whose type is the type of its name: an exact implementation, a slot, or an ordinary function | `as<F>(name)`, with the type of the value as `F` |
+  | A plain function value whose type differs from the type of its name | `ptr_as<F>(name)`, as everywhere |
+  | A null function value or a null data pointer | `as<T>(null)`, with its type as `T` (HUC0 specification section 4.11.11 and HUC0 specification section 4.10.6) |
+
+  ```huc
+  Sink(saved, 0i32);    // `saved` is a variable, so it has its type
+  Sink(as<fn [virtual] (Shape*) -> void>(Shape::describe), 0i32);
+  ```
+
+  Without this, a bare `Shape::describe` is a tie between an init that takes a
+  plain callback and one that takes a slot. A bare `7` is worse: between inits
+  for `u8` and `i32`, HUC0 picks `i32` and reports nothing.
+- **A structure with one init stays short.** Its parameter types fix each
+  argument, so a value of exactly that type prints bare there, as in every
+  other typed destination. Printed HUC0 is not written by hand, but people read
+  it.
+- **Keeping the init is not enough: keep the value too.** A compiler value
+  prints bare only where the destination has its type. If the types differ, it
+  keeps its suffix, in every destination and not only in an argument. Take an
+  `f32` compiler value made from `0.1`, and one init that takes an `f64`. HUC1
+  widens the `f32`, which gives `0.10000000149011612`. A printed `Only(0.1)`
+  would let HUC0 read `0.1` as an `f64`, which is another number, and nothing
+  would report it. `Only(0.1f32)` keeps the value and its conversion.
+- **A runtime `take`** stays a `take` in its original result position. Do not
+  introduce a temporary that moves extraction ahead of destination cleanup. An
+  explicit temporary written by the user keeps its order.
+
+#### 5.12.7 Names in another module's section
+
+A function value can be printed outside the module that named it. Two ways lead
+there: the value is a phase argument of another module's family, or it enters
+code that is printed in another module's section.
+
+- **A HUC function is safe.** Its name prints in full, so it means the same
+  function in every section. Privacy does not get in the way: in a flattened
+  program it is per file (HUC0 specification section 2.1).
+- **A C function is looked up again.** It prints as its `c::` name, and HUC0
+  looks that name up in the C context of the section where it stands. So the
+  existing rule for `c::` names in another module's section applies
+  ([C integration during staging](c-integration-staging.md), section 2 and 4).
+  The name must mean the same function there, with the same link name and
+  compatible types. Otherwise the use is a compile-time error.
+- **A `static` C function** is never printed outside its own module.
+- **The check is made where the value is printed,** not where it was named. A
+  value that stays in its own module, or in the compiler, needs no check.
+
+For example, a library module declares the family
+`Owned<T: auto, Close: fn [callconv(c)] (T) -> i32>`, and its `drop` calls
+`Close`. A program that includes `<stdio.h>` then writes:
+
+```huc
+let log: Owned<mut c::FILE*, c::fclose> = adopt(file);
+```
+
+The code of this `Owned` is printed in the library's section, and it calls
+`c::fclose` there. If the library does not declare the same `fclose`, the
+request is an error. A HUC function of your own always works, because its name
+prints in full:
+
+```huc
+fn [callconv(c)] close_file(file: mut c::FILE*) -> i32 {
+    return c::fclose(file);
+}
+
+let log: Owned<mut c::FILE*, close_file> = adopt(file);
+```
+
+#### 5.12.8 `fn [virtual]` types
+
+The place where a virtual method name stands decides whether it gives an
+implementation address or a slot (HUC0 specification section 4.11.6 and
+HUC0 specification section 4.11.10).
+
+- **Generic code.** A `[virtual]` function type may use binders, and deduction
+  matches it part by part. A plain type and a `[virtual]` type never match each
+  other. A pattern such as `fn [virtual] (A) -> R` matches `[virtual]` types
+  only.
+- **Inference without an expected kind.** If `Widget::on_key` names a unique
+  virtual method, `let handler: auto = Widget::on_key;` infers its
+  `fn [virtual]` type. Abstract methods and leaf overrides follow the same
+  rule. A non-virtual method name gives a plain type. Overload selection still
+  follows section 5.12.2.
+- **As a phase argument.** A typed binder supplies its expected kind like a
+  runtime parameter. A slot already held by an inferred local or an `auto`
+  binder cannot subsequently bind to a plain parameter. Calling the selected
+  value follows sections 5.12.3 and 5.12.4, including the null rules.
+- **Entering the program.** Use the same name with the same expected kind in
+  HUC0. A named call, an exact callback call, and a slot call must each keep
+  their own dispatch behavior (section 5.12.6).
+- **Type queries.** They answer as for a plain function type (section 5.12.1).
+
+#### 5.12.9 Left for later
+
+- **Families as phase values.** `map<sum_at>` passes a whole family, and the
+  body applies it as `Body<V>(...)`. That is a larger design than passing one
+  function.
+- **Packs.** A function type over a pack of parameter types, and a pattern that
+  matches any parameter count.
+- **Deduction from the destination.** Whether
+  `let convert_i32: fn(i32) -> i32 = convert;` may pick the specialization from
+  the expected type.
+- **Function literals.** A function written in place. Staging can already
+  generate a named function; a short form needs its own design, and capturing
+  variables depends on a function value that carries an object
+  (HUC0 specification section 4.11.15).
+- **C functions in another module's section.** The printer could declare a
+  forwarder in the module that owns the C function, and print its full name
+  elsewhere. A generated alias does this for a foreign type
+  ([C integration during staging](c-integration-staging.md), section 4). It
+  would also let a `static` C function be passed.
+- **Reflection.** How the future `compiler::` library describes a function type
+  and a function value.
 
 ## Appendix A: Consolidated example
 

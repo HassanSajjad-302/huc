@@ -107,6 +107,14 @@ There is still no user-defined relocation hook. `take storage[index]` instead
 leaves a live default replacement for an Advanced element; it is not the same
 as removing a slot from the container's live range.
 
+An Advanced `take` moves its value straight into its destination, at run time
+and in compiler execution alike (HUC0 specification section 6.6.1). In
+`*dst = take *src`, the old destination is destroyed first, so the two slots
+must not overlap. When the compiler executes such a `take` with overlapping
+slots, it reports the undefined behavior as a compile-time error
+(HUC1 specification section 4.1). The printer keeps a runtime `take` in its
+original result position, and adds no temporary and no alias check.
+
 `Vector<T>` owns an allocation, but its fields are only a pointer and counts.
 Its `drop` does not prevent a generated shallow copy. The library writes an
 element-wise `copy` for copyable elements and emits `[nocopy]` otherwise.

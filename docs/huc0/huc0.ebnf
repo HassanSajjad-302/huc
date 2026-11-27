@@ -67,10 +67,17 @@ constructor-decl-0
                     ( [ constructor-initializer-list-0 ], block-0 | ";" ) ;
 
 constructor-initializer-list-0
-                  = ":", field-initializer-0,
+                  = ":", ( base-initializer-0 | field-initializer-0 ),
                     { ",", field-initializer-0 }, [ "," ] ;
+base-initializer-0
+                  = conditional-expression-0 ;
 field-initializer-0
                   = identifier, "=", conditional-expression-0 ;
+
+(* A first entry that starts with an identifier and "=" is a field entry. An
+   expression cannot contain "=" at that level, so the choice needs one token
+   after the identifier. Any other first entry is the base entry: it builds
+   the base part (HUC0 specification section 4.10.9). *)
 
 struct-decl-0     = "struct", [ attribute-list-0 ], identifier,
                     ( [ base-clause-0 ], "{", { struct-member-0 }, "}", [ ";" ]
@@ -95,9 +102,9 @@ lifecycle-method-decl-0
 
    A base clause names one base structure, which must be marked base or
    virtual. A forward structure has none. base, virtual, abstract, and
-   override are attribute names, not keywords. The base entry of an init and
-   self.base use the ordinary field productions; base as a member name is a
-   semantic rule (HUC0 specification section 4.10). *)
+   override are attribute names, not keywords. No member names the base
+   part, and base is an ordinary member name
+   (HUC0 specification section 4.10). *)
 
 field-decl-0      = "let", [ attribute-list-0 ], [ "mut" ], identifier,
                     ":", type-0,
@@ -119,7 +126,17 @@ c-block           = "extern", string-literal, "{", ? C text ?, "}" ;
 (* ---------- Types ---------- *)
 
 type-0            = [ "mut" ], type-primary-0, { type-suffix-0 } ;
-type-primary-0    = builtin-type | symbol-path | "(", type-0, ")" ;
+type-primary-0    = builtin-type | symbol-path | function-type-0
+                  | "(", type-0, ")" ;
+function-type-0   = "fn", [ attribute-list-0 ],
+                    "(", [ type-0, { ",", type-0 }, [ "," ] ], ")",
+                    "->", type-0 ;
+
+(* A function type lists parameter types only, and its result type takes
+   everything that follows it: fn(i32) -> i32* returns an i32*. Parentheses
+   end it early, as in (fn(i32) -> i32)[4]. mut is never written directly
+   before a function type. Its attribute list holds callconv(c) or virtual
+   (HUC0 specification section 4.11). *)
 type-suffix-0     = "*" | "[", integer-literal, "]" ;
 
 builtin-type      = "bool" | "c8"
@@ -238,8 +255,14 @@ postfix-expression-0
                   = primary-expression-0,
                     { argument-list-0
                     | "[", expression-0, "]"
-                    | ".", name
-                    | "->", name } ;
+                    | ".", member-path-0
+                    | "->", member-path-0 } ;
+member-path-0     = name, { "::", name } ;
+
+(* When a member path has more than one name, all but the last name a
+   structure, and a call must follow: shape->Shape::describe() calls that
+   structure's own version (HUC0 specification section 4.10.5). A function
+   value is called with the ordinary argument list. *)
 argument-list-0   = "(", [ expression-0,
                     { ",", expression-0 }, [ "," ] ], ")" ;
 primary-expression-0

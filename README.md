@@ -321,9 +321,9 @@ when the source
 says `copy`.
 
 The staging pipeline produces readable HUC0 that can be inspected,
-tested and passed through the same public runtime translator as
-handwritten code. The goal is metaprogramming power without making generated
-runtime code a private compiler secret.
+tested and passed through the public runtime translator on its own. HUC0
+is meant to be generated, not written by hand. The goal is metaprogramming
+power without making generated runtime code a private compiler secret.
 
 The planned reflection API starts with the code's immediate context.
 Reserved future syntax such as `@this` may expose the narrowest enclosing
@@ -388,7 +388,7 @@ translators and LLVM, testing compiled execution and compile-time evaluation
 early. **HUC1 to HUC0 first** remains an alternative, but evaluating ordinary
 functions still needs the shared frontend, HIR, and MIR for the selected subset;
 it postpones native code generation, not semantic analysis. The exact release
-subset is still open. HUC0 remains independently usable for handwritten code.
+subset is still open. The HUC0 translator remains independently usable.
 
 ## Short positioning statement
 

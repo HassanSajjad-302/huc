@@ -478,15 +478,18 @@ visible in source; optional warnings must not become required errors.
 Implement unary `take` in both parsers. Basic `take` is an ordinary read:
 the source stays unchanged, including fixed values and raw pointers, and no
 default constructor is required. For Advanced `T`, require a writable place
-and `T()`. Evaluate its address once, extract into a separate result, then
-construct `T()` in the source slot before yielding the result. No source
+and `T()`. Evaluate its address once, relocate the value straight into the
+destination that the `take` is given, and then construct `T()` in the source
+slot. No separate result exists in between. No source
 `drop`, source clearing, or automatic cleanup-state change is added.
 Preserve the final source-slot address seen by `init`. A discarded result has
 normal full-expression cleanup.
 
-In destroy-first assignment, `take` is fully evaluated during RHS preparation.
-Destroy the assignment destination only after source reconstruction, then
-relocate the prepared result. Cover `x = take x` without an alias branch.
+In destroy-first assignment, `take` only retains its source place during RHS
+preparation. Destroy the assignment destination, relocate the source into
+it, and then reconstruct the source. Add no alias branch and no fallback
+temporary: an overlapping source and destination, as in an Advanced
+`x = take x`, is undefined behavior (HUC0 specification section 6.6.1).
 
 Copying/cloning an indirectly reached value remains valid when it is live
 and supports logical copying. Any eligible source may replace a valid
@@ -825,8 +828,37 @@ HUC0 specification section 4.10 gives the rules. In short:
 - Construction goes base first, and destruction goes derived first. While a
   structure's `init` or `drop` runs, virtual calls reach its own methods.
 
-Nothing here needs function types, run-time type information, or a new linker
+- No member names the base part. A call names the base by its structure, as
+  in `self.Base::method()`, and binds to that structure's version with no
+  dispatch. The first entry of an initializer list may be the base entry,
+  an expression with no name. The base part of a named object is reached
+  through `as<mut Base*>(&object)`, and the root checks look through that
+  cast.
+
+Nothing here needs run-time type information or a new linker
 feature. Architecture section 13.8 describes the lowering.
+
+### 5.11 Function values
+
+HUC0 specification section 4.11 gives the rules. In short:
+
+- `fn(A, B) -> R` is a plain function type. A value holds a code address,
+  and it is Basic and nullable. A function's name is a value, with no `&`.
+- `Type::method` is a function value whose first parameter is the receiver.
+  A free function with the same parameter list has the same type.
+- `fn [virtual] (mut S*, A) -> R` holds a virtual method's slot, in 32 bits.
+  A call through it dispatches on the receiver that is supplied later.
+- A virtual method name is contextual: a plain destination takes the named
+  structure's implementation, and a `[virtual]` destination takes the slot.
+  `as<F>(name)` gives the name its type where no destination does.
+- Function types do not convert to each other. `ptr_as` converts between
+  plain function types, and a call through the result is defined when the
+  two types differ only in pointers.
+- `fn [callconv(c)] (...) -> R` is the type of a C function pointer.
+- A function value holds no object and captures nothing.
+
+Architecture section 13.9 describes the lowering, and section 13.6 of this
+plan lists the tests.
 
 ## 6. HUC1 phase semantics
 
@@ -1644,8 +1676,8 @@ Implement:
   argument ranges;
 - hierarchies (HUC0 specification section 4.10): one base marked `[base]` or
   `[virtual]`; the plain or virtual kind of each structure; inherited member
-  lookup with no hiding; the `base` member; virtual-method tables fixed by
-  the structure body; abstract structures; exact and inexact places;
+  lookup with no hiding; calls that name their structure; virtual-method tables
+  fixed by the structure body; abstract structures; exact and inexact places;
   conversion of a pointer to a base pointer; and `as<Base>(value)`;
 - structure layout with `align` and `pack`, explicit alignment through
   inline fields, and under-aligned field rules; bit-field layout from
@@ -1834,7 +1866,10 @@ Implement:
 - user `drop`;
 - reverse field cleanup;
 - raw-pointer copying without pointee cleanup;
-- Basic `take` as a copy; Advanced `take` as extraction then in-slot construction;
+- Basic `take` as a copy; Advanced `take` as relocation into the final result
+  slot, then in-slot construction;
+- calls through plain and `[virtual]` function values (architecture
+  section 13.9);
 - `construct_at` and `destruct_at` with manual destination lifetime and cleanup;
 - base-first construction and derived-first destruction, with the hidden
   pointer stored by each `init` and each destruction step;
@@ -1867,8 +1902,9 @@ Acceptance:
   read-only access or from fixed fields remains rejected for Advanced types;
 - lifetime misuse after field/element extraction has no required error or
   runtime check, including direct source paths;
-- Advanced `take` reconstructs its source before yielding the old value;
-  Basic `take` leaves its source unchanged and needs no `T()`;
+- Advanced `take` moves its source straight into the destination and then
+  reconstructs the source; in an assignment the old destination is destroyed
+  first. Basic `take` leaves its source unchanged and needs no `T()`;
 - manual construction has no old-value drop, intermediate value parameter,
   or automatic destination cleanup registration;
 - manual destruction performs full drop/field cleanup without deallocation;
@@ -2578,8 +2614,9 @@ Include:
   and one arm of `?:`; `as<Base>(value)` to an abstract structure, of a
   `[norelocate]` structure, or from a fixed Advanced local; `[abstract]` or
   `[override]` on `drop`; `[virtual]` on a `drop` below one that is already
-  virtual; `Savings**` to `Account**`; a member named `base`; a direct call to
-  an abstract method from its own structure's `init`; `self.base.method()`
+  virtual; `Savings**` to `Account**`; `object.base` in a structure that
+  declares no member named `base`; a direct call to
+  an abstract method from its own structure's `init`; `self.Base::method()`
   when the method is abstract in the base; in HUC1, a virtual method family
   and an overloaded virtual method name;
 - resource-limit exhaustion;
@@ -2643,8 +2680,9 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   constructor, bit-fields, and packed fields, with no source mutation;
 - Advanced `take` default construction at the source address, single operand
   evaluation, unchanged source cleanup, and exactly-once result cleanup;
-- `destination = take source`, including self-take assignment, and discarded
-  `take` results, tested at `-O0` and with optimization;
+- `destination = take source` with separate slots, and discarded
+  `take` results, tested at `-O0` and with optimization; an Advanced
+  self-take assignment compiles and is never run;
 - single evaluation and pointer-before-initializer ordering for `construct_at`;
 - live-slot construction: prepare inputs before ending the old lifetime, no
   old-value cleanup, no result pointer, and no enclosing-lifetime end;
@@ -2700,12 +2738,12 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - inheritance, with the standalone example
   `docs/huc0/examples/inheritance.huc0` as the first case: a virtual call
   through a base pointer reaching the override, over two and three levels;
-  `self.base.method()` reaching the base's version while
-  `(&self.base)->method()` dispatches; construction base first, with a virtual
-  call from the base's `init` reaching the base's method; destruction through
-  a base pointer with and without a virtual `drop`; a pointer converted up
-  keeping its address and null, and never gaining `mut`; sizes and offsets of
-  plain and virtual hierarchies;
+  `self.Base::method()` reaching the base's version while
+  `as<Base*>(&self)->method()` dispatches; construction base first, with a
+  virtual call from the base's `init` reaching the base's method; destruction
+  through a base pointer with and without a virtual `drop`; a pointer converted
+  up keeping its address and null, and never gaining `mut`; sizes and offsets
+  of plain and virtual hierarchies;
 - slicing: a copy through a base pointer, and one from `base`, that is exactly
   the base, with the original unchanged; an assignment through a base pointer,
   including `*p = copy b` for an Advanced base, after which the override is
@@ -2787,6 +2825,248 @@ Test diagnostic classification separately: invalid generated HUC syntax
 indicates a compiler bug, while invalid C inline assembly discovered only
 during code generation remains a user diagnostic. Run the compiler itself
 under ASan and UBSan; generated-program sanitizer support is a separate feature.
+
+### 13.6 Function values, base access, and direct-result `take`
+
+These tests cover HUC0 specification sections 4.11, 4.10.5 to 4.10.9, and
+6.6.1. Architecture section 13.9 describes the lowering. Compile and run
+each positive case at unoptimized and optimized settings.
+
+Compile and run each positive case at unoptimized and optimized settings.
+
+- The order of `dst = take src`: record the `drop` of the old `dst` and the
+  `init` of the new `src`. Use a `drop` that changes a separate source. The
+  destination then receives the changed value. With the two statements of
+  HUC0 specification section 6.6.1 it receives the original. Check the address
+  that the default constructor sees, and that each place expression runs once.
+- Unoptimized MIR for `*p = take *q` with separate slots has one relocation
+  straight into `*p`, no other `T`, and no branch on the two addresses. Compile
+  the cases with equal or overlapping slots, and do not run them.
+- The owning list of HUC0 specification section 6.6.1: the one-line form
+  compiles with no required diagnostic, and it is not run. The two-statement
+  form frees exactly the first node.
+- `return take *p`, a by-value argument, a selected arm of `?:`, an array
+  element, and `construct_at(pointer, take *p)` over live storage, which runs
+  no old `drop`. A discarded result is destroyed once. A Basic `x = take x` is
+  unchanged. Taking a `[norelocate]` value stays an error.
+- A function value in a local, a parameter, a result, a field, an array
+  element, and a global. Call it in each place.
+- One address: two uses of one name compare equal, and two different functions
+  compare unequal.
+- A mutable function value starts as null, and a condition tests it.
+- The function value is evaluated before the arguments.
+- An existing Advanced argument is relocated through a function value. A
+  direct-result argument is built in the parameter itself, also for a
+  `[norelocate]` type. A result is built in its final place. In both cases,
+  check the address that the constructor sees.
+- Method values for `&self`, `&mut self`, and an owned receiver. A free
+  function with the same parameter list is stored in the same variable.
+- `Type::method(object, arguments)` gives the same result as the method call.
+- An inherited method named through the base and through a derived structure
+  gives the same address for a method that is not virtual. `Base::method` cast
+  to the type of `Derived::method` compares equal to `Derived::method`, and a
+  call through it reaches the method.
+- Name one virtual method through its base and through a leaf. The two slot
+  types have different receivers; both calls on the same leaf object reach its
+  override. `Base::method(pointer)` also dispatches.
+- Put `Base::method` and a written dispatching wrapper in a plain callback
+  table. On the same derived object the first calls the base body and the
+  second reaches the override. Check unoptimized lowering of the first: the
+  stored address names the body itself, with no forwarding function.
+- A call through a type that differs only in pointers: a method cast to a type
+  that takes `mut u8*`, called with the object's address; a function that takes
+  a base pointer, called through a type with a derived pointer; a pointer
+  result under another pointer type. Run these on each supported target.
+- A call that names its structure: `pointer->Base::method()` on a derived
+  object reaches `Base`'s version, through a pointer and on a value; a version
+  from two levels up; a structure's own version through a pointer to that
+  `[base]` structure; a method that is not virtual. Unoptimized IR has a direct
+  call and no load from the table.
+- The base entry: a constructor expression, a call result, and an existing
+  value as the first entry; no base entry, with a base that has a zero-argument
+  `init`; an abstract base. The constructor of the base sees the address of the
+  object.
+- The base part through `as<mut Base*>(&object)`, and through a saved pointer
+  to the base: read, assign, `take`, `copy`, and `construct_at`, in a plain and
+  in a virtual hierarchy. Each acts on the base part only
+  (HUC0 specification section 4.10.7). For `take` in an assignment, check the
+  order of HUC0 specification section 6.6.1.
+- `as<P>(pointer)` to the same pointer type, to that type with `mut` dropped,
+  and to a pointer to a base. Each keeps the address, also for a null pointer.
+  Required errors: a conversion down, a conversion to an unrelated structure,
+  `Savings**` to `Account**`, and a conversion that adds `mut`.
+- With an Advanced local `x`, `*as<mut Base*>(&x) = make_base(x)` and
+  `f(as<Base*>(&x), x)` are required errors. The form with a saved pointer in
+  HUC0 specification section 4.10.6 compiles, and it is not run.
+- A field named `base` and a method named `base` in a structure that has a
+  base. Both work as ordinary members.
+- `fn [virtual]`: a value in a local, a parameter, a result, a field, an array
+  element, and a global. A call dispatches over two and three levels, also for
+  an abstract method. Two names of one method compare equal.
+- Test the first slot, a later slot, and null. Both methods compare unequal to
+  null, pass `if (handler)`, and dispatch to the expected override. A
+  default-initialized mutable callback and an explicitly null global compare
+  equal to null and fail that condition; do not call them. In unoptimized IR,
+  dispatch through a callback parameter uses two loads and one indirect call,
+  with no null branch and no forwarding function.
+- A named non-virtual call stays direct in unoptimized IR. Calling a plain
+  callback parameter uses one indirect call.
+- C: a `callconv(c)` value passed to C and returned from C; a C function name
+  as a value; a C `typedef` name and the HUC spelling used as one type.
+- `ptr_as` from a function value to `usize` and back.
+- A global of a function type, initialized with a name, with `ptr_as` of a
+  name, and with `null`.
+- Required errors: `&function`; a call with wrong arguments; an assignment
+  between function types that differ in `mut`, in a base pointer, or in the
+  calling convention; `init`, `copy`, `drop`, an intrinsic, or a `gpu_kernel`
+  function as a value; `object.method` or `object.Type::method` with no call;
+  `mut fn(...)`; a parameter of type `void`, `never`, or an abstract structure;
+  an attribute other than `callconv` and `virtual` in a function type; a
+  variadic C function as a value; an inherited method with an owned receiver
+  named through a derived structure; `<` between function values; a type alias
+  that uses itself; `as<F>` of a function value whose type is not `F`; a call
+  through a function value on a target with no indirect calls.
+- Required errors for a call that names its structure: a structure that is not
+  the object's structure or one of its bases; a method that is abstract in the
+  named structure; `object.Type::field`; an owned receiver on a derived object.
+- Required errors for the base entry: an entry with no name that is not first;
+  a base entry in a structure with no base; an expression of another type; no
+  base entry when the base has no zero-argument `init`; an expression that is
+  not a constructor expression, for an abstract base.
+- Required errors for the removed member, in a structure that declares no
+  member named `base`: `object.base`, `pointer->base`, `self.base.method()`,
+  and the entry `base = expression`.
+- Required errors for `fn [virtual]`: a free function, a static function, a
+  method that is not virtual, or a wrong receiver or signature as a value; a
+  receiver that is not a pointer to a virtual structure; `callconv` together
+  with `virtual`; a conversion to or from a plain function type; `ptr_as` of a
+  slot value, or to a `[virtual]` type.
+- Initialize, assign, pass, and return the same virtual method name with plain
+  and virtual destinations. Cover an inherited body, a leaf override, and a
+  borrowed writable receiver. Reject a plain callback for an abstract method, a
+  signature mismatch, or assignment from an already-formed slot.
+- A virtual method name in parentheses and in the arms of `?:`: two names with
+  a plain destination, two names with a virtual destination, and one name
+  beside a plain function. In `==`, compare the name with a plain value and
+  with a slot. Each use gives what HUC0 specification section 4.11.6 says.
+  Required error: a name beside a plain function in `?:`, with a virtual
+  destination.
+- A virtual method name in `ptr_as`: to `usize`, and through a leaf to a type
+  that takes a base pointer. Each result equals the same name stored in a plain
+  local and cast in the same way. A call through it reaches that body, with no
+  load from the table in unoptimized IR. Such a cast also initializes a global.
+  Required error: the name of a method that is abstract in the named structure.
+- Two `init` overloads that differ only in the kind of one callback parameter.
+  The bare name of a virtual method with an implementation is a required error.
+  A typed local of either kind picks its overload, and so does `as<F>(name)`
+  with either type. Beside it, the bare name of an abstract method picks the
+  `[virtual]` overload with no cast.
+- `size_of` and `align_of` of a `[virtual]` function type equal those of `u32`
+  on a 64-bit target. An array of slots has four-byte elements. In unoptimized
+  IR the slot is an `i32`, and the call widens it once. Test the table limit
+  in the layout calculator with synthetic offsets. For the range check
+  itself, an encoded value of `2^31 - 1` is accepted and `2^31` is a
+  required error. For a table of eight-byte entries, an entry at byte
+  offset `2^31 - 8` is accepted, and the next one, at `2^31`, is a required
+  error.
+- `as<F>` with a plain and with a `[virtual]` function type: of a virtual
+  method name, of an abstract method's name for the `[virtual]` type, of
+  `null`, and of a local of type `F`. Each result equals the same operand
+  stored in a typed local, and unoptimized IR holds no conversion. The form
+  also initializes a global. Required errors: an abstract method's name with a
+  plain `F`, a name whose type differs in the receiver structure, a plain local
+  with a `[virtual]` `F`, and a slot local with a plain `F`.
+- `as<P>(null)` for a raw pointer type `P` is a null of type `P`, and it picks
+  between two `init` overloads that take different pointer types.
+
+**Staging.** These tests cover HUC1 specification section 5.12 and the
+base-naming rules of HUC1 specification section 5.11:
+
+- A deferred helper that is only named and called in the compiler is not
+  printed. A helper that returns `compiler::Code` is stored in a function value
+  and called through it.
+- A function value that enters the program requests its function: the printed
+  HUC0 holds the definition, and it lowers.
+- A compiler value made with `ptr_as` to another function type prints with the
+  cast. The printed HUC0 lowers, and the call reaches the function.
+- A C function as a phase argument of another module's family: accepted when
+  that module declares the same function; an error when it declares none, or
+  one with another link name; an error for a `static` function whose name
+  would be printed in that module's section. A `static` function passed to
+  another module's compile-time helper that only compares it with null and
+  returns a `bool` is accepted, and no name is printed. A HUC wrapper is
+  accepted in each case.
+- A binder that holds an ordinary function prints a direct call. A virtual
+  binder holding a method named through a `[base]` structure prints a
+  dispatched call, and the call reaches the override. Pass the same name to a
+  plain binder: its call on the same receiver reaches the named structure's
+  body in both compiler execution and printed HUC0. Also test storing and
+  reprinting that address, including after a pointer-only cast.
+- A binder that holds a cast value, such as `Window::handle` cast to take a
+  `mut u8*`: the printed call names the method and converts the pointer
+  argument. The printed HUC0 lowers, and the call reaches the method. The same
+  with a pointer result. With an incompatible signature, check that the cast
+  remains on the callee; do not execute the invalid call.
+- The same cast binder with a virtual `Window::handle` and an object of a
+  derived structure: the printed call names the structure after `->` and
+  converts the receiver. It reaches `Window`'s own version in compiler
+  execution and in the printed HUC0, not the override.
+- An exact implementation that is printed outside a destination of its own
+  plain type, such as an operand of `==`: it prints as `as<F>` of the method
+  name, with no helper binding and no wrapper. The same form initializes a
+  printed global.
+- For plain and virtual binders, accept null as a value. Reject a substituted
+  null callee, even under an ordinary `if`; accept the `if1` guard in
+  HUC1 specification section 5.12.3 and print no call. A nullable runtime
+  parameter remains callable without an inserted check.
+- A call that names its structure, with a specialization and with a binder as
+  the structure: it prints with the concrete name and reaches that version. It
+  is an error for a specialization where the method is abstract, or where the
+  structure is not a base of the object.
+- The base entry with a generic base, such as `: Box<T>(value)`. It prints with
+  the concrete name of the base, and the printed HUC0 lowers.
+- The old spellings of the base member in a generic body: `object.base`,
+  `self.base.method()`, and `base = expression` are errors when the body is
+  prepared, unless the structure declares a member named `base`.
+- A read, an assignment, and `take` through a pointer to the base in compiler
+  execution give what HUC1 specification section 5.11 says.
+- Compare a destructor that mutates the source during compiler execution and in
+  the staged HUC0: both take the changed value. The explicit temporary takes
+  the original. Diagnose executed Advanced self-take in the evaluator, not an
+  untaken branch. Verify that printing the runtime assignment
+  `*dst = take *src` introduces no alias check or intermediate result object.
+- Check all four `show` requests in HUC1 specification section 5.11. A checked
+  upcast printed with concrete types retains the same root checks in standalone
+  HUC0. `as<Base*>(pointer)` with a binder `Base` is accepted in a
+  specialization where `Base` is the pointer's own structure.
+- `fn [virtual]`: deduction and a pattern; a value in compiler execution that
+  dispatches on a compile-time object; a value that enters the program and
+  prints as a name in a typed destination. Infer the slot type from a bare
+  virtual name with no expected type. Accept a leaf override by name in a plain
+  binder; reject an already-stored slot or an abstract method there. Test the
+  ambiguous overload pair of HUC1 specification section 5.12.2 and disambiguate
+  it with plain and slot locals respectively, and with `as<F>` of the name for
+  each type.
+- Printing a construction of a structure with several inits: a slot and an
+  exact implementation as compiler values, between inits that differ only in
+  the callback kind; a `u8` compiler value between inits for `u8` and `i32`; a
+  null slot; a null data pointer between two pointer types; a source literal
+  that the selected init typed. The printed HUC0 selects the same init in each
+  case. A structure with one init prints the same values bare. Also print a
+  `u8` compiler value inside an array literal argument, between inits for
+  `u8[1]` and `i32[1]`: it keeps its suffix.
+- An `f32` compiler value made from `0.1`, passed to the only init of a
+  structure, which takes an `f64`: it prints with its `f32` suffix, and the
+  printed HUC0 gives the same `f64` as compiler execution. An `f64` compiler
+  value prints bare there.
+- Deduction through a function type; a function-type pattern; an overloaded
+  name with and without a typed destination.
+- A `callconv(c)` function with a HUC body is called through a value in the
+  compiler.
+- Required errors: a family name alone as a value; `ptr_as<usize>` on a
+  function value in the compiler; a call through a null function value in the
+  compiler; a call in the compiler through a type that differs in more than
+  pointers; a value of a compiler-only function type that enters the program.
 
 ## 14. Documentation work
 

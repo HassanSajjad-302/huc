@@ -1986,6 +1986,39 @@ normally, its `drop` releases the buffer, as at run time. `lose_slots` keeps
 only a raw pointer, which owns nothing, so its allocation is unreachable when
 `@lose_slots()` finishes.
 
+### 6.9 A function as a phase argument
+
+A typed binder may hold a function (HUC1 specification section 5.12.3). The
+function is chosen while the code is prepared, so the printed call names it
+directly:
+
+```huc
+fn sort_by<T: auto, Less: fn(T*, T*) -> bool>(
+    items: mut T*,
+    count: usize,
+) -> void {
+    // ...
+    if (Less(items + right, items + left)) {
+        // ...
+    }
+}
+
+fn by_age(left: Person*, right: Person*) -> bool {
+    return left->age < right->age;
+}
+
+sort_by<Person, by_age>(people, count);
+```
+
+In the printed `sort_by`, `Less(...)` is a call to `by_age` by name. No
+function value exists at run time, and the call can be inlined.
+
+| | A parameter of function type | A binder of function type |
+|---|---|---|
+| The function is chosen | At run time | While the code is prepared |
+| The call for an ordinary function | Through the stored address | Directly by name |
+| Copies of the code | One | One for each function |
+
 ## 7. Text generation examples
 
 ### 7.1 Code returned to the caller's `#`

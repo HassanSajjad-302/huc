@@ -77,10 +77,15 @@ constructor-decl-1
                     ( [ constructor-initializer-list-1 ], block-1 | ";" ) ;
 
 constructor-initializer-list-1
-                  = ":", field-initializer-1,
+                  = ":", ( base-initializer-1 | field-initializer-1 ),
                     { ",", field-initializer-1 }, [ "," ] ;
+base-initializer-1
+                  = conditional-expression-1 ;
 field-initializer-1
                   = identifier, "=", conditional-expression-1 ;
+
+(* The first entry may be the base entry, as in the HUC0 grammar. A generic
+   base is written with its arguments, as in : Box<T>(value). *)
 
 struct-decl-1     = "struct", [ attribute-list-1 ], identifier,
                     ( [ base-clause-1 ], "{", { struct-member-1 }, "}", [ ";" ]
@@ -192,7 +197,12 @@ type-pattern      = [ "mut" ], type-pattern-primary,
 type-pattern-primary
                   = builtin-type
                   | symbol-path, [ phase-argument-list ]
+                  | function-type-pattern
                   | "(", type-pattern, ")" ;
+function-type-pattern
+                  = "fn", [ attribute-list-1 ],
+                    "(", [ type-pattern, { ",", type-pattern }, [ "," ] ], ")",
+                    "->", type-pattern ;
 
 (* A binder may appear more than once in one pattern; it then matches only
    identical arguments. A binder followed by a phase-argument-list in a
@@ -303,7 +313,15 @@ compiler-for-statement-1
 
 type-1            = [ "mut" ], type-primary-1, { type-suffix-1 } ;
 type-primary-1    = builtin-type | symbol-path, [ phase-argument-list ]
-                  | "(", type-1, ")" ;
+                  | function-type-1 | "(", type-1, ")" ;
+function-type-1   = "fn", [ attribute-list-1 ],
+                    "(", [ type-1, { ",", type-1 }, [ "," ] ], ")",
+                    "->", type-1 ;
+
+(* fn cannot start an expression, so a phase argument that starts with fn is
+   always a type. A call that names its structure needs no new production: a
+   postfix chain already allows "." or "->", a name, an angle list, "::", and
+   a name (HUC1 specification section 5.11). *)
 type-suffix-1     = "*" | "[", expression-1, "]" ;
 
 (* Pointer and array suffixes, mut, and parenthesized pointer types work as

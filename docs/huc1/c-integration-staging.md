@@ -129,10 +129,15 @@ Writing `return c::next();` there is an error. The specialization is printed in
 `library.reader`'s section, so app's `static` function would be named outside
 the module that owns it.
 
-A `static` C entity also cannot be passed as a generic argument to another
-module's family: the resulting code would name it outside its owning C context.
-The existing design for general function-valued generic arguments is still
-unresolved; this restriction does not itself add that feature.
+A `static` C entity is never printed outside its own module. So it cannot
+be a generic argument of another module's family when the resulting code
+would name it there, outside its owning C context. The check is made where
+the name is printed, not where it was passed
+(HUC1 specification section 5.12.7). A compile-time helper that only
+compares a `static` callback with null and returns a `bool` prints no name,
+so it is accepted: the `bool` can cross the boundary, and the private C
+name cannot. A C function as a function-valued generic argument follows the
+same rule for `c::` names.
 
 ## 3. Constants
 
@@ -274,8 +279,11 @@ A reader of HUC0 therefore sees C text, not a short list of signatures. That is
 the accepted cost of having only one description. A HUC0 author can write the
 same form by hand.
 
-HUC1 prints the concrete type of every inferred local. If a foreign type has
-no usable HUC spelling, such as an unnamed function-pointer type, inference
+HUC1 prints the concrete type of every inferred local. A C function-pointer
+type that HUC0 can spell prints as `fn [callconv(c)] (...) -> R`, with no
+`typedef` (HUC0 specification section 4.11.13). If a foreign type has
+no usable HUC spelling, such as an unnamed nested record or a function
+pointer that takes a structure by value, inference
 fails with a request to add a C `typedef`. Parenthesized pointer types preserve
 inner permissions: `mut T*` with `T = mut c8*` prints as `mut (mut c8*)*`.
 
@@ -303,12 +311,16 @@ concrete specialization. `export` is an error on a generic family and on an
 overloaded name, because each exported function needs one C name. The printer
 keeps an exported function's declared name and prints both attributes; it may
 choose the name of any other `callconv(c)` function as usual. Compile-time
-execution may call a `callconv(c)` function like any HUC function, but it
-cannot bind one to a C function pointer or call through one.
+execution may call a `callconv(c)` function like any HUC function. It may
+also hold one that has a HUC body in a `fn [callconv(c)]` value and call
+through it. A C function with no HUC body can be held, compared, and
+printed, but not called in the compiler
+(HUC1 specification section 5.12.4).
 
-An illustrative future `Owned<c::FILE*, c::fclose>` wrapper would need
-function-valued generic arguments, which are not added by C integration.
-Concrete wrappers work today.
+A wrapper such as `Owned<mut c::FILE*, c::fclose>` takes the C function as a
+function-valued generic argument. Its code is printed in the section of the
+module that declares `Owned`, so that module must declare the same `fclose`
+(HUC1 specification section 5.12.7).
 
 ## 6. Validation and open questions
 
