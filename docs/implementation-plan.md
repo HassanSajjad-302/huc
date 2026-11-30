@@ -228,8 +228,10 @@ pointer slot and a writable pointee. A writable method receiver is `&mut self`.
 
 HUC0 locals, parameters, fields, and globals require explicit types. It accepts
 neither `auto` nor omitted type annotations, type-first declarations, or
-destructuring. HUC1 alone adds local inference with
-`let name: auto = expression;` and prints the inferred type into HUC0.
+destructuring. HUC1 alone adds inference with
+`let name: auto = expression;` for a local, a `let1`, a global, and a field,
+also for a part of the type, and prints the full type into HUC0
+(HUC1 specification section 5.2.1).
 
 HUC has no `var` keyword and no `const` keyword. Values are fixed by default,
 and `mut` grants mutation.
@@ -253,10 +255,11 @@ global requires an initializer. In a structure, each fixed field without a
 declaration initializer must be supplied by every constructor; mutable pointer
 fields omitted by a constructor default to null.
 
-Runtime globals in HUC0 are limited to drop-free Basic scalars and raw
-pointers. Fixed globals require constant initializers. Mutable globals may omit
-an initializer and become zero or null. Advanced globals, structure
-globals, runtime initialization code, and global destruction are deferred.
+A runtime global in HUC0 follows the rules of a local: any type and any
+initializer. Globals are initialized in declaration order before `main` and
+destroyed in reverse order after `main` returns. A constant initializer
+needs no startup code. A build with no `main` rejects a global that needs a
+startup or shutdown step (HUC0 specification section 2.2.2).
 
 A fixed object prevents assignment to its fields and mutation of values
 stored inline in those fields. A `mut T*` field still allows
@@ -958,6 +961,15 @@ last, and a pattern pack expansion must also be last.
 Normal generic `fn` calls may infer binders by unifying runtime parameter types with
 runtime argument types. Compiler calls also deduce from an expression parameter's
 represented type (section 6.8.1). Non-deducible parameters must be supplied explicitly.
+
+A `let` with `auto` in its type is deduced the way a parameter is, with one
+unnamed binder for each `auto`. A `mut?` parameter takes its permission from
+the argument and gives the function two versions. The version is chosen
+before the body is prepared. A computed permission, `mut<E>`, is evaluated
+when the type that holds it is prepared, so a local's is evaluated when
+its declaration is reached. `type_of(expression)` works out a
+type without evaluating its operand
+(HUC1 specification sections 5.2.1, 5.13, and 5.14).
 
 ### 6.4 Specialization selection
 
@@ -3067,6 +3079,190 @@ base-naming rules of HUC1 specification section 5.11:
   function value in the compiler; a call through a null function value in the
   compiler; a call in the compiler through a type that differs in more than
   pointers; a value of a compiler-only function type that enters the program.
+
+### 13.7 Globals and type deduction
+
+These tests cover HUC0 specification section 2.2.2 and
+HUC1 specification sections 5.2.1, 5.13, and 5.14. Compile and run each
+positive case at unoptimized and optimized settings.
+
+#### Globals
+
+**Accepted**
+
+- A global array of a Basic structure, with an array literal of generated
+  inits: no startup code, at `-O0` and at `-O2`.
+- A mutable global array with no initializer: zero storage, no code.
+- A fixed global with a constant initializer is placed in read-only data.
+- A Basic global with a call as its initializer: the call runs once,
+  before `main`.
+- Two globals with visible effects in their initializers, in one file and
+  across the four-module example of
+  HUC0 specification section 2.2.2: the order of effects.
+- The same four modules as one flattened file give the same order.
+- An Advanced global: its `init` runs before `main` and its `drop` after
+  `main` returns, in reverse order with a second one.
+- A global that names an earlier global's address in its initializer.
+- A global of a type that cannot be relocated.
+- A global initializer that makes an Advanced temporary with a visible
+  `drop`: the temporary is destroyed before the next global's initializer
+  runs.
+- `let [nozero] mut counter: u32;` as a global: no startup code is emitted,
+  and the global is accepted in a build with no `main`.
+- Assigning to an Advanced global during the run destroys the old value
+  then, and the new one at the end.
+- `take` from an Advanced global leaves a live value; the end destroys it
+  once.
+- A local of `main` whose `drop` writes through a global logger: the
+  local is destroyed first, and the logger after it.
+- `let held: File = log_file;` from a `mut` global, followed by
+  `construct_at(&log_file, ...)`: one destruction of each value.
+- A program that calls `c::exit` runs no global destruction.
+- A program with only constant Basic globals has no startup or shutdown
+  function.
+
+**Rejected**
+
+- A fixed global with no initializer.
+- An initializer that names a later global.
+- `drop` or `forget` of a global.
+- In a build with no `main`: a global with a runtime initializer, and an
+  Advanced global.
+- In a build with no `main`: `let value: Outer = Outer();` where a field
+  of `Outer` has a type with a written `init`, and a global initialized
+  with `*(&earlier)`.
+- Moving out of a fixed global, and out of a global whose type cannot be
+  relocated.
+
+**Not diagnosed**
+
+- The early read through a function compiles. A test only checks that the
+  compiler accepts it and adds no check.
+
+#### Type deduction
+
+**`auto` in the type of a `let`**
+
+- `auto*` from a writable and from a read-only pointer; both give a
+  read-only pointer.
+- `mut auto*` from a read-only pointer is rejected.
+- `u8[auto]` and `auto[3]` from a literal; a wrong count is rejected.
+- `auto[3]` from `[1u8, 2, 3]` gives `u8[3]`.
+- `fn(i32) -> auto` from an overloaded name is rejected; from a name with
+  one function it is accepted.
+- A module-level `let1` with `auto` inside its type.
+- `Vector<auto>` accepts a `Vector<i32>` and rejects an `i32`.
+- `auto*` from a pointer to a derived structure keeps the derived type.
+- `auto` in a parameter or a result is rejected.
+- `pub let max_commands: auto = 64usize;` is `usize`, also when used from
+  another module.
+- A global table with `[auto]` is accepted, and the printed global has
+  the full array type.
+- A field with `[auto]` and a field with plain `auto`; the printed
+  structure holds the full types.
+- `let id: auto = next_id();` as a field: `next_id` does not run during
+  compilation; it runs once for each construction that uses the default,
+  and not for a constructor that supplies the field.
+- A constructor entry for an `[auto]` field with another count is
+  rejected; an entry that needs a numeric promotion is accepted.
+- `let bytes: auto = size_of<Parser>();` as a field of `Parser` is
+  accepted. A default whose type needs the finished layout is rejected.
+- A generic structure whose field default depends on `T`: two
+  specializations with different field types.
+- A local, a global, and a field with `auto` and no initializer are
+  rejected.
+- The printed HUC0 holds the full type and no `auto`.
+
+**The permission forms**
+
+- One `mut?` parameter: a writable and a read-only argument give two
+  printed functions with plain types; a function requested once prints
+  one.
+- `mut?` in a function with no angle list is rejected, with the hint
+  to add `<>`. With `<>`, a function that is never called prints nothing
+  and reports no error from its body.
+- The `pick` calls of HUC1 specification section 5.13.4: the fixed
+  receiver is accepted, and the
+  writable receiver with a read-only argument is rejected.
+- `mut<self>` and `mut<compiler::is_writable(self)>` in the same place
+  accept and reject the same calls.
+- The `store` call of HUC1 specification section 5.13.4 is rejected; the
+  same call with a
+  writable `p` is accepted.
+- The `either` function of HUC1 specification section 5.13.4 with all
+  four pairs of arguments.
+- An untyped `null` at the `mut?` position picks the read-only
+  version; with no other source for the pointee type it is rejected.
+- A captured expression at a position that follows, with another
+  permission than the chosen one, is rejected in a compiler call.
+- Storing the result of a writable call in a read-only pointer still runs
+  the writable version; `as<Robot*>(...)` on the input runs the read-only
+  one. A body with `if1 (compiler::is_writable(...))` shows the difference.
+- A `&mut? self` method called on a fixed and on a writable object.
+- A write through a `mut<name>` pointer fails only in the read-only
+  version; the same write under `if1 (compiler::is_writable(name))` is
+  accepted.
+- `compiler::is_writable` of a parameter with a fixed permission, of a
+  parameter that is not a pointer (rejected), and of a local (rejected).
+- `mut<name>` that names a parameter with a computed permission is
+  rejected.
+- A forward declaration and a definition with other parameter names
+  agree; a definition that moves `mut?` to another parameter is
+  rejected.
+- The name as a value: with a read-only and with a writable function type
+  it gives that version; with `auto`, or with a type that fits neither,
+  it is rejected.
+- A message about a failed call names the function without any extra
+  argument.
+- `mut?` on a virtual method is rejected. `export` on such a
+  function is rejected.
+- A `callconv(c)` function with `<>` and a `mut?` parameter is passed
+  as a C callback: the expected C function type selects one version, and
+  only that version is printed.
+- `fn view<>(p: mut<true> i32*) -> mut<p> i32*` is accepted, and its
+  result is `mut i32*`.
+- `Buffer<i32>::data` with no angle list, as a value, is rejected.
+- A second overload that differs only in that permission is rejected.
+- `-> mut? T*` is rejected, and the message says to name an input.
+- With a C `bool` named `mut`, `c::mut?1:0` is still the conditional
+  `c::mut ? 1 : 0`.
+- `p: mut ? T*` and `&mut ? self`, with a space, are rejected, and the
+  message says to write `mut?`.
+- The `SmallVector` structure of HUC1 specification section 5.13.5 with
+  its two calls; an
+  ordinary `data` beside `data<>` is rejected.
+- `mut<>` and `mut<auto>` are rejected.
+- `mut?` on an owned receiver, in a field, in a local,
+  and inside another type is rejected.
+- `mut<name>` with an unknown name, and outside its function, is rejected.
+- `Slice<i32, true>` and `Slice<i32, false>`: the field types, and `W`
+  deduced by a function that takes a `Slice<T, W>`.
+- `fn f<W: bool>(p: mut<W> i32*)` called with no explicit `W` is rejected.
+- `mut<...>` in a specialization pattern is rejected.
+- `Wrapper<mut<self> T*>` as a request in a body is accepted.
+- `mut<true> T*` and `mut T*` are the same type.
+- A local of type `mut<wide> i32*`, where `wide` is a `let1` declared on
+  the line above: accepted. The same local above the `let1` is rejected,
+  because the name is not declared yet.
+
+**`type_of`**
+
+- A local, a dereference, a call, and a literal as operands.
+- An operand with a call prints no call.
+- `type_of(*p)` with a read-only pointer to a structure that cannot be
+  copied gives the structure.
+- `type_of(make<T>())` where `make<T>` is used nowhere else: no body is
+  prepared and no function is printed.
+- `type_of(make<@next_count()>())`, where `next_count` adds one to a
+  `let1` counter: the counter rises by exactly one, the type uses the
+  returned count, and `make` neither runs nor is printed.
+- `@report(size_of<type_of(x)>())` with a runtime local `x`: `report` gets
+  a value binding.
+- `type_of` in a parameter type, a result type, a field, or a
+  specialization pattern is rejected.
+- `null` and an overloaded name are rejected.
+- An expression-bound parameter gives its represented type.
+- Use as a phase argument and as an array element type.
 
 ## 14. Documentation work
 

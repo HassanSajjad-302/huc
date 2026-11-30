@@ -2366,9 +2366,12 @@ A few names really are global:
   object file (section 15).
 
 Module-level variables are global variables with namespaced names, like
-`namespace app::log { int count; }` in C++. Today they are limited to plain
-scalars and pointers with constant starting values (HUC0 specification section 2.2), so C++'s
-static-initialization-order problem cannot happen.
+`namespace app::log { int count; }` in C++. They may have any type. They
+are initialized in declaration order across the whole program
+(HUC0 specification section 2.2.2).
+So the order is always known, unlike C++'s static initialization order
+between files. A read of a later global through a function is still
+undefined behavior.
 
 Rust works the same way: each crate's items live under the crate's name. Rust
 adds a prelude, a few standard names such as `Vec` and `Option` that every

@@ -291,12 +291,10 @@ declarations carry no attributes except function `callconv` and `export`;
 visibility and signatures must agree. Sections 2.2.1 and 4.6.2 give the
 complete rules.
 
-HUC0 runtime globals are
-restricted to drop-free Basic scalars, raw pointers, and function values
-(section 4.11.14). A fixed global requires
-a constant initializer; an omitted initializer is allowed only for mutable
-storage and produces zero or null. Advanced globals, structure globals,
-runtime initialization code, and program-exit global destruction are deferred.
+A global follows the rules of a local: it may have any type and any
+initializer that a local may have. Globals are initialized in declaration
+order before `main` and destroyed in reverse order after `main` returns.
+Section 2.2.2 gives the rules.
 
 #### 2.2.1 Function forward declarations
 
@@ -322,6 +320,197 @@ Function and parameter attributes go on the definition. The exceptions are
 `callconv` and `export`, which are part of the signature and must appear on
 every declaration. Callers need `callconv` before the definition; a
 `gpu_kernel` cannot be called directly.
+
+#### 2.2.2 Globals
+
+**A global follows the rules of a local.** A module-level `let` may have any
+type and any initializer that a local may have.
+
+```huc
+let commands: Command[2] = [
+    Command("help", show_help),
+    Command("quit", quit),
+];
+
+let mut counters: u64[256];
+
+let logger: Logger = Logger();
+let cache: Cache = Cache(&logger);
+```
+
+- **Type.** Any complete type that a local may have. This includes arrays,
+  structures, Advanced types, and types that cannot be relocated. A global
+  is built in place, and the address of its storage never changes.
+- **Initializer.** Any expression that may initialize a local of that type:
+  a literal, an array literal, a constructor call, or any other call.
+- **No initializer.** A mutable global is default-initialized, as a mutable
+  local is (section 7.2). A fixed global needs an initializer.
+- **Names.** An initializer may use only names declared above it. So it can
+  name earlier globals, and never later ones.
+
+`pub`, `mut`, and attributes such as `align` keep their meaning.
+`[nozero]` on a global has the meaning it has on a local (section 4.9.8).
+The program must write the scalar before it reads it, and a read before
+that is undefined behavior. The bytes may in fact be zero, but the program
+may not rely on that. No flag and no startup code is added, so such a global
+counts as one with a constant initializer. The rule to
+remember: **declare what you depend on first. It is initialized first and
+destroyed last.**
+
+**The order of initialization.** Globals are initialized one after another,
+in the order in which the program declares them. Each one is complete before
+the next begins. The order does not depend on the type, or on whether the
+initializer is a constant. Across files it is the order in which the compiler
+reads declarations (section 2.1):
+
+- An import is followed where it is written, depth first.
+- Each file is read once.
+- After an import, reading continues in the importing file.
+- In a file with several `module` lines, the order is from top to bottom. A
+  `module` line does not start it again.
+
+If `main` imports `parser` and then `renderer`, and both import `common`,
+the order is: `common`, `parser`, `renderer`, `main`.
+
+All of this happens before the first statement of `main`, on the thread
+that starts the program. There are no guards and no initialization on first
+use.
+
+**A global used too early.** An initializer cannot name a later global. It
+can still reach one through a function:
+
+```huc
+fn read_limit() -> i32;
+
+let first: i32 = read_limit();
+let limit: i32 = 42;
+
+fn read_limit() -> i32 {
+    return limit;
+}
+```
+
+`first` is initialized before `limit`, and its initializer reads `limit` too
+early. That read is undefined behavior. The compiler adds no check and does
+not reorder the globals. The rule is the same for every global, also for one
+with a constant initializer such as `limit`. The bytes `42` may already be in
+the program's data, but that is a detail of the build. A global may be used
+only from its place in the order onward.
+
+**Temporaries.** Each global's initializer is one full expression
+(section 6.5.1). Its remaining temporaries are destroyed after that global
+is initialized and before the next global's initializer begins. They are
+not kept until the end of startup.
+
+**A constant initializer costs nothing.** A global with a constant
+initializer is stored as data in the program. It needs no code at startup,
+at every optimization level. The test looks at everything the initialization
+would run, at every depth. An initializer is constant when each step is one
+of these:
+
+- a literal, `null`, or a string literal;
+- the address of a global or of a function, and a function's name used as
+  a value, with the forms that section 4.11.14 lists;
+- a result that this specification calls a constant, such as
+  `size_of<T>()` (section 6.7.4);
+- an arithmetic, bit, comparison, or logic operator applied to constants;
+- an array literal whose elements are constant;
+- a generated init of a Basic structure, when every argument is constant
+  and every field it fills in by itself is constant by this same test;
+- default initialization that writes only zero and null.
+
+Three things are never constant, wherever they stand:
+
+- a call of a written function, and so of a written `init`;
+- a read of a global's value, also through its address: `&limit` is
+  constant, and `*(&limit)` is not;
+- the default of a field whose type has a written `init`, because that
+  `init` runs even when nothing names it.
+
+```huc
+struct Outer {
+    let mut inner: Inner;       // Inner has a written init
+}
+
+let value: Outer = Outer();     // a runtime initializer
+```
+
+Everything that fails the test is a **runtime initializer**. This is a rule
+of the language, and it does not depend on what an optimizer can fold. A
+compiler may still turn a runtime initializer into data, but only when no
+visible effect is lost and none changes its place in the order. A program
+whose globals all have constant initializers and Basic types has no startup
+step and no shutdown step. The split changes only the cost. It does not
+change the order, or the rule about a global used too early.
+
+The `commands` table above is constant when `Command` is a Basic structure
+with a generated init: it holds only addresses of strings and functions.
+`counters` is constant too, because it is zero storage.
+
+**Destruction.** After `main` returns, the globals are destroyed in the
+reverse of the order of initialization. Each step is what the end of a scope
+does for a local: an Advanced global is destroyed (section 6.5), and a Basic
+global needs nothing, so no code is emitted for it. `main` finishes
+completely first. Its result is computed, and its temporaries and locals are
+destroyed. Only then are the globals destroyed. So a local of `main` may use
+any global in its `drop`, and above, `logger` is still live when `cache` is
+destroyed.
+
+The program must make sure of the following:
+
+- **A global must hold a live value when its turn comes.** Assigning a new
+  value during the run destroys the old one at that moment. It does not
+  move the global's place in the order.
+- **`take` keeps the global live.** It leaves a newly built value in the
+  source (section 6.6.1).
+- **Moving a value out of a global is unchecked extraction.** A named global
+  is an untracked place, like a writable field (section 6.4). So
+  `let held: File = log_file;` has the meaning of `*(&log_file)`. The global
+  must be `mut`, and its type must be relocatable. Its slot is then inactive,
+  and the compiler keeps no flag for it. Ordinary assignment does not repair
+  it, because assignment would first destroy the old value. `construct_at`
+  builds a new one.
+- **The slot must be live again before its next use and before its
+  destruction**, whichever comes first. The same holds after `destruct_at`.
+  The next use can come during shutdown, from the `drop` of a global
+  declared later.
+- **The `drop` and `forget` statements do not take a global** (section 7.6).
+  They need a state that the compiler tracks, and a global has none.
+- **Using a global after its destruction is undefined behavior.** This can
+  happen only in the `drop` of a global declared earlier, which runs later.
+
+Destruction runs only when `main` returns. It does not run when the program
+ends another way: through a function that never returns, such as `c::abort`,
+or through `c::exit`. A program that needs its cleanup returns from `main`.
+
+An Advanced global is destroyed at the end even when the operating system
+would free its memory anyway. Declaring it asks for that. A program that
+does not want the step keeps a pointer in the global. A pointer is Basic, so
+it has no cleanup, and the program frees the object where it chooses, or
+never.
+
+**A program with no `main`.** Some builds have no `main`: a library called
+from C, or a set of GPU entry points. Nothing there says when startup and
+shutdown would run. Such a build may use only globals that need no code: a
+constant initializer, and a type that needs no cleanup. A global that needs
+a startup or shutdown step is a compile-time error in such a build. The
+message names the global and the reason.
+
+**Lowering.** A constant initializer becomes the initializer of the LLVM
+global, and a fixed global with a constant initializer can go into read-only
+data. The compiler emits the program's entry as a small wrapper. The wrapper
+calls a startup function, then the written `main`, then a shutdown function,
+and returns the result of `main`. The startup function holds the runtime
+initializers in order, and the shutdown function holds the destructions in
+reverse order. Either is left out when it is empty. This needs nothing from
+the C runtime.
+
+**Left for later.**
+
+- A way for the host to run the two steps in a build with no `main`.
+- Running the shutdown step on `c::exit`. That would tie the order to the C
+  runtime.
+- Storage for each thread.
 
 ## 3. Lexical structure
 
@@ -497,7 +686,8 @@ reads.
 **The line.** The value is the number of the line that holds the first
 character of the intrinsic's name. Lines are counted from 1, and a line ends at
 each line feed. The result is a constant, like the result of `size_of<T>()`
-(section 6.7.4), so it may initialize a fixed global. It is not a literal
+(section 6.7.4), so it is a constant initializer for a global
+(section 2.2.2). It is not a literal
 token, so it cannot be an array count or an integer attribute argument
 (sections 4.7.1 and 4.9.2).
 
@@ -777,8 +967,8 @@ number or character, false for `bool`, and null for a pointer or a function
 value. An explicit
 `= 0` is ordinary initialization from a value. A structure's default
 initialization invokes `T()`; an array applies the defaults to each element.
-Fixed fields and locals require explicit initialization. Mutable globals
-have the separate restrictions of section 2.2.
+Fixed fields and locals require explicit initialization. A global follows
+the rules of a local (section 2.2.2).
 
 **Constructor entries.** Write `field = expression` in an initializer list:
 
@@ -3288,8 +3478,8 @@ fn install() -> void {
 
 #### 4.11.14 Globals
 
-For the rule on globals (section 2.2), a function type
-counts with the raw pointers. A plain function global has three constant
+A global of a function type follows the general rule for globals
+(section 2.2.2). A plain function global has three constant
 initializer forms: a name that supplies a code address, `ptr_as` of such a
 name to a plain function type, and `null`. None of them needs runtime
 initialization. `as<F>` of a name or of `null` is a constant as well, for
@@ -3860,6 +4050,9 @@ Relocation has two cleanup modes:
   automatic cleanup state, including that of an enclosing local. No runtime
   ownership lookup, per-field state, or per-element flags are added.
 
+A named global is a place of the second kind. Moving a value out of it is
+unchecked extraction, with the meaning of `*(&global)` (section 2.2.2).
+
 In both cases, the whole source value and all its fields become inactive.
 No source destructor runs, no source bytes are cleared or initialized to a
 replacement, and the destination receives the cleanup obligation. A source
@@ -3969,6 +4162,10 @@ by-value parameters are destroyed before the call returns to its caller.
 On return, the result is bound first, then return-expression temporaries are
 cleaned up, then the function's remaining locals and parameters.
 
+Globals are destroyed after `main` returns, in the reverse of their order of
+initialization. The locals and parameters of `main` are destroyed first
+(section 2.2.2).
+
 HUC has no exception unwinding. `panic` terminates the process after
 implementation-defined diagnostic output; it need not run pending destructors.
 
@@ -3993,6 +4190,7 @@ Its boundary is defined by the enclosing construct:
 | `for` initialization expression | After that expression finishes, before the first condition |
 | Each expression in a `for` update list | After that expression finishes, before the next update or condition |
 | Field initialization | After that field is initialized, before the next field initializer or the constructor body |
+| Global initializer | After that global is initialized, before the next global's initializer begins (section 2.2.2) |
 
 Each evaluation of a loop condition or individual update has its own boundary.
 A header binding is not a temporary; its lifetime follows section 7.3. The field
@@ -4985,7 +5183,8 @@ An omitted initializer on a mutable local performs default initialization
 (section 4.6); fixed locals require an initializer. Scalars receive zero,
 false, or null, unless `[nozero]` applies; structures invoke their zero-argument
 init, and arrays apply the element defaults in index order. No additional
-array-constructor spelling or repeat literal is provided.
+array-constructor spelling or repeat literal is provided. A global follows
+these rules too (section 2.2.2).
 
 ### 7.3 Conditions and loops
 

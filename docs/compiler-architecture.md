@@ -865,11 +865,14 @@ separate lookup environment per source file.
   sections share one file.
 - HUC1 foreign specializations use the single-declaration `specialize` prefix.
 
-**Globals.** The module checker admits runtime globals only for drop-free Basic
-scalars and raw pointers. It requires constant initializers for fixed globals,
-supplies zero/null only to omitted mutable initializers, and rejects
-structures, Advanced values, runtime initialization, and global cleanup in the
-current design.
+**Globals.** The module checker gives a runtime global the rules of a local:
+any type and any initializer (HUC0 specification section 2.2.2). It sorts each
+initializer as constant or runtime by the specification's test. Lowering emits
+constant initializers as data. It collects the runtime initializers, in
+declaration order, into a startup function, and the destructions, in reverse
+order, into a shutdown function. An entry wrapper calls startup, the written
+`main`, and shutdown. In a build with no `main`, the checker rejects a global
+that needs either step.
 
 **HUC1 additions.** HUC1 performs phase checking and selected-body preparation
 with declaration-before-use lookup.
@@ -881,8 +884,16 @@ with declaration-before-use lookup.
 - Resolve ordinary overloads once, record target IDs, and print distinct
   concrete names. HUC0 has no ordinary overload resolution; constructor
   selection uses the complete init set.
-- Resolve inferred locals to explicit types, and lower the four `is_*` queries
-  to boolean literals.
+- Resolve every `auto` in the type of a `let` to an explicit type, and lower
+  the four `is_*` queries to boolean literals.
+- Choose the version of a function with `mut?` parameters before its body is
+  prepared, and resolve the header's `mut<name>` forms from that choice.
+  Evaluate a computed `mut<E>` when the type that holds it is prepared; for a
+  local, that is when its declaration is reached. Every form becomes `mut` or
+  nothing. A function with `mut?` parameters keeps one hidden `bool` for
+  each in its specialization key, and prints each requested version under its
+  own name. `type_of` is resolved to a type and does not reach HUC0
+  (HUC1 specification sections 5.13 and 5.14).
 - Forwards and split definitions make printed names available without
   replaying lookup.
 

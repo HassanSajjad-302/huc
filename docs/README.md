@@ -35,7 +35,8 @@ Start with the [HUC0 README](huc0/README.md).
 | [Use cases](huc1/use-cases-and-examples.md) | Small and large worked examples |
 | [Grammar](huc1/huc1.ebnf) | Staging syntax; imports shared lexical/runtime productions from HUC0 |
 
-HUC1 retains local `auto`, the four property queries, and compiler expressions
+HUC1 retains `auto` in the type of a `let`, the permission forms `mut?` and
+`mut<...>`, `type_of`, the four property queries, and compiler expressions
 in layout positions. Its printer resolves them to concrete HUC0 types and
 literals. Its source namespace ownership stays stricter than HUC0's root-file
 rule. These are deliberate differences, not missing runtime features.

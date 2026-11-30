@@ -2791,20 +2791,14 @@ struct SmallVector<T: auto, Inline: usize> {
         return self.heap_values.values != null;
     }
 
-    fn data(&self) -> T* {
+    // One method for both permissions. A writable object gets a mut T*,
+    // and a fixed object gets a T* (HUC1 specification section 5.13.5).
+    fn data<>(&mut? self) -> mut<self> T* {
         if (self.using_heap()) {
             return self.heap_values.values;
         }
 
-        return ptr_as<T*>(&self.inline_values[0]);
-    }
-
-    fn data_mut(&mut self) -> mut T* {
-        if (self.using_heap()) {
-            return self.heap_values.values;
-        }
-
-        return ptr_as<mut T*>(&self.inline_values[0]);
+        return ptr_as<mut<self> T*>(&self.inline_values[0]);
     }
 
     fn reserve(&mut self, requested: usize) -> void {
@@ -2820,7 +2814,7 @@ struct SmallVector<T: auto, Inline: usize> {
 
         let mut index: usize = 0;
         while (index < self.size) {
-            let source: mut T* = self.data_mut() + index;
+            let source: mut T* = self.data() + index;
             construct_at(replacement.values + index, *source);
             index += 1;
         }
@@ -2831,7 +2825,7 @@ struct SmallVector<T: auto, Inline: usize> {
 
     fn push(&mut self, mut value: T) -> void {
         self.reserve(memory::checked_add(self.size, 1));
-        construct_at(self.data_mut() + self.size, value);
+        construct_at(self.data() + self.size, value);
         self.size += 1;
     }
 
@@ -2843,7 +2837,7 @@ struct SmallVector<T: auto, Inline: usize> {
     fn drop(&mut self) -> void {
         while (self.size > 0) {
             self.size -= 1;
-            destruct_at(self.data_mut() + self.size);
+            destruct_at(self.data() + self.size);
         }
         // heap_values later frees its allocation; inline_values adds no drops.
     }

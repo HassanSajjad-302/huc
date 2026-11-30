@@ -168,7 +168,9 @@ binders are deduced or defaulted. Deduction unifies ordinary parameter types
 with argument types. Value arguments permit the ordinary permission-dropping
 pointer conversion: `mut Robot*` to a `T*` parameter deduces `T = Robot`.
 Deduction never adds permission. Binding the whole pointer as `P` preserves
-its permission. Captured expression arguments still require exact types
+its permission. A parameter written `mut? T*` takes its permission from the
+argument and still names the pointee (section 5.13).
+Captured expression arguments still require exact types
 (section 1.7.1); no conversion wraps the captured expression. Explicit arguments
 and defaults supply the remaining binders; a binder that cannot be determined
 is a diagnostic. `answer()` and `answer<>()` select the same zero-binder primary.
@@ -1411,6 +1413,9 @@ A concrete family specialization is identified by:
 - the primary family's stable declaration identity and definition hash;
 - serialized explicit and deduced phase arguments;
 - for a normal generic `fn` call, its concrete runtime argument types;
+- for a function with `mut?` parameters, one hidden `bool` for each such
+  parameter, which says whether that version is writable there
+  (section 5.13.2);
 - the target ABI and enabled language features;
 - hashes of imported or reflected declarations on which selection or preparation
   depended.
@@ -2335,6 +2340,13 @@ family, including empty `<>`. Forms such as `fn0`, `fn1`, `fn2`, `struct1`,
 an unsupported-phase diagnostic. There are no compatibility aliases or `var`.
 `in` remains an identifier; `for1`, like `for`, has a three-part header.
 
+`mut?` is one token, like `let1` (section 5.13). No whitespace may stand
+inside it: `mut ? T*` is an error, and the message says to write `mut?`.
+After `::`, `.`, or `->`, a keyword is read as a name, so the word there is
+the name `mut` and no `mut?` token is formed: `c::mut?1:0` means
+`c::mut ? 1 : 0`. `type_of` is a reserved name, like `size_of`
+(section 5.14).
+
 Phase binder, pattern, and request lists allow one trailing comma, as ordinary
 argument lists do. An empty list has no comma. `@` has unary precedence;
 family requests have postfix precedence. Neither language has `++` or `--`;
@@ -2349,10 +2361,12 @@ are not promised to terminate.
 
 ### 5.2 Inference, arrays, and concrete output
 
-A local may use `: auto` only with an initializer. It deduces one type, not a
-reference or expression category. Runtime parameters, fields, and globals need
-explicit types; generic parameters have their own rules. An omitted `: Type`
-and destructuring declarations are not shorthand forms.
+A `let` may use `: auto` only with an initializer: a local, a `let1`, a
+global, or a field. It deduces one type, not a reference or expression
+category. `auto` may also stand for a part of the type (section 5.2.1).
+Runtime parameters and results need explicit types; generic parameters have
+their own rules. An omitted `: Type` and destructuring declarations are not
+shorthand forms.
 
 ```huc
 let number: auto = 5;                 // i32
@@ -2360,7 +2374,8 @@ let bytes: auto = [1u8, 2, 3];         // u8[3]
 let grid: auto = [[1, 2], [3, 4]];     // i32[2][2]
 ```
 
-The printer spells the exact concrete type of every inferred local. A foreign
+The printer spells the exact concrete type of every inferred declaration.
+A foreign
 type with no HUC spelling requires a C typedef, rather than leaving `auto` in
 the output. See [C staging](c-integration-staging.md).
 
@@ -2378,10 +2393,139 @@ with `#` to choose an option. `let1`, `import1`, `if1`, `for1`, and `while1`
 take no attribute lists. A generic `let` header has neither a list nor binding
 `mut`; its inner ordinary declaration supplies them.
 
+#### 5.2.1 `auto` inside the type of a `let`
+
+In the type of a `let` that has an initializer, `auto` may stand for a part
+of the type. Each `auto` is deduced from the initializer. The examples use
+locals; the list of places follows.
+
+```huc
+let view: auto* = &robot;            // Robot*, also when robot is writable
+let writer: mut auto* = &robot;      // mut Robot*; an error if robot is fixed
+let bytes: u8[auto] = [1, 2, 3];     // u8[3]
+let pair: auto[2] = [first, second]; // the count is checked
+let items: Vector<auto> = load();    // must be a Vector of something
+```
+
+**The local is deduced the way a parameter is.** A local with `auto` in its
+type acts like a parameter of a function with one unnamed binder for each
+`auto`. The initializer is the argument. So `let view: auto* = &robot;`
+deduces as `fn f<T: auto>(view: T*)` does for `f(&robot)`.
+
+No second set of rules is needed: it is the deduction of
+section 1.2. That gives these results:
+
+- **A permission may be dropped, never added.** `auto*` accepts a writable
+  pointer and gives a read-only one. `mut auto*` rejects a read-only pointer.
+- **Nothing is converted up.** With `Circle` derived from `Shape`,
+  `let shape: auto* = &circle;` is a `Circle*`
+  (section 5.11). A base pointer still needs its type
+  written.
+- **The known parts give literals a destination.** In `u8[auto]`, the
+  elements are `u8`, as for a parameter of type `u8[N]`. In `auto[3]`,
+  the elements are typed as in any array literal: `[1u8, 2, 3]` gives
+  `u8[3]`, because a typed element supplies the type. Literals take their
+  default type only when no element supplies one.
+- **`auto` never chooses an overload.** It matches a type that the
+  initializer already has. An overloaded function name has none until a
+  full function type is expected (section 5.12.2). So
+  `let f: fn(i32) -> auto = overloaded_name;` is an error, and writing the
+  result type resolves it.
+- **A mismatch is a compile-time error.** `let items: Vector<auto> = 5;`
+  names the expected form and the type found.
+
+Plain `let name: auto = value;` is the same rule with the whole type as the
+one unnamed binder. Its meaning does not change.
+
+**`auto` may stand in the type of any `let` that has an initializer at its
+declaration:** a local, a `let1`, a global, or a field. This holds for plain
+`auto` and for `auto` as a part of the type.
+
+- **A local.**
+- **A `let1`**, also at module level.
+- **A global:**
+
+```huc
+pub let max_commands: auto = 64usize;      // usize
+
+let commands: Command[auto] = [            // Command[2]
+    Command("help", show_help),
+    Command("quit", quit),
+];
+```
+
+- **A field with a default:**
+
+```huc
+struct Parser {
+    let keywords: Text[auto] = ["if", "else", "while"];   // Text[3]
+    let mut depth: auto = 0;                               // i32
+}
+```
+
+**Deduction never makes a declaration legal.** A declaration with `auto` is
+accepted only if it would be accepted with the deduced type written out.
+`Command[auto]` is short for `Command[2]`. It is never a way around a rule
+for storage or layout. The rules for a global are in
+HUC0 specification section 2.2.2.
+
+Four rules hold for a field:
+
+- **Only the type is taken from the default.** The default is not run to
+  find it. For `let id: auto = next_id();`, the type is the declared result
+  of `next_id`. The call still runs at each construction that uses the
+  default, and not where a constructor supplies its own value.
+- **The type is fixed once. The value is not.** A constructor's entry for
+  the field is checked against the deduced type by the ordinary rules of
+  initialization. For `keywords`, an array of four is an error. A value
+  that an ordinary initialization would convert, such as a numeric
+  promotion, is accepted.
+- **The type must be known while the structure is still incomplete.** The
+  layout needs it. A default is rejected only when finding its *type*
+  needs the finished layout. `let bytes: auto = size_of<Parser>();` is
+  accepted: its type is `usize` without the layout, and its value may wait
+  for completion.
+- **In a generic structure, the default is checked for each
+  specialization**, as the body is
+  (section 1.5).
+
+What stays out:
+
+- **A `let` with no initializer.** There is nothing to deduce from.
+- **A parameter and a result.** They have no initializer. They keep written
+  types. `fn f<T: auto>(value: T)` already deduces a parameter's type and
+  gives it a name. A written result lets a caller see the type without
+  reading the body, and allows a call before the body is prepared.
+- **A family name.** `auto<i32>` is an error.
+
+`auto` may stand as a type, as an argument of a family, or as an array
+count. Each `auto` is separate. Two of them may deduce different types.
+Code that needs two parts to be equal names a binder in a generic function.
+
+**The cost.** A reader may have to look at the initializer to know the type
+of a field or a `pub` global. With `Text[auto]` that is a small step. With
+plain `auto` it is a larger one, and the author chooses it.
+
+The printer writes the full type:
+`let view: Robot* = &robot;`. A field or a global is printed with its full
+type too, so HUC0 still has no `auto` and every count is a literal.
+
+**Left out.** Three related forms are not provided:
+
+- **Deducing a structure's arguments from its constructor call**, as in
+  `Vector(1, 2)`. It needs a rule to pick among `init` overloads before
+  the type is known. `let v: Vector<auto> = make();` covers the common
+  case.
+- **A named binder in a local's type.** `type_of` names any part afterward
+  (section 5.14).
+- **`mut` on a value type.** It would make two types of every type, and
+  deduction would need rules to strip it.
+
 ### 5.3 The six type queries
 
 All six take one complete runtime object type and no value arguments. They
-cannot be overloaded or used as function values. `void`, `never`, phase-only
+cannot be overloaded or used as function values. `type_of`, which takes an
+expression and gives a type, is in section 5.14. `void`, `never`, phase-only
 types, and types with recursive inline layout are invalid operands.
 
 | Query | Result |
@@ -2635,7 +2779,10 @@ then check the selected receiver's permissions and ownership; these checks
 never select a fallback overload.
 
 An overloaded function name is a value only where a function type is
-expected, and the overload with exactly that type is chosen. Competing
+expected, and the overload with exactly that type is chosen.
+No second overload may differ from a function only in the permission of a
+`mut?` parameter, because that function already covers both
+(section 5.13.2). Competing
 parameters may supply different callback kinds to one virtual method name
 (section 5.12.2).
 
@@ -3256,6 +3403,9 @@ fn takes_one<R: auto, A: auto><fn(A) -> R>() -> bool {
   overloads (section 5.7). Such a name is a value only where a function type is
   expected. The overload with exactly that type is chosen. With no expected
   type, or with no exact match, the use is a diagnostic.
+- **A function with a `mut?` parameter has two versions.** Its name, with
+  its angle list, is a value where an expected function type picks the
+  version. There is no default version (section 5.13.6).
 - **Methods.** `Cell<i32>::get` names a method of one specialization. In a
   generic body, `T::method` is resolved when the body is prepared for a
   concrete `T`. A method family is named with its own arguments, as in
@@ -3591,6 +3741,450 @@ HUC0 specification section 4.11.10).
   would also let a `static` C function be passed.
 - **Reflection.** How the future `compiler::` library describes a function type
   and a function value.
+
+### 5.13 A permission that follows the argument
+
+One rule of the runtime language stays as it is, and this section depends
+on it: `mut` before a name belongs to the binding and is never part of a
+type. Only a pointer type carries a permission, as in `mut T*`. So a
+deduced `T` is always a plain type.
+
+#### 5.13.1 The pieces
+
+One line states the design: **`mut?` chooses, a name follows, and a `bool`
+computes.** A permission flows from its source to its uses, never backward.
+
+| Written | Where | Means |
+|---|---|---|
+| `mut? T*`, `&mut? self` | A parameter's own pointer, or the receiver | Chooses: the argument supplies the permission |
+| `mut<name> T*` | The same function's parameters, result, and body | Follows: the permission of the parameter `name` |
+| `mut<E> T*` | Any type | Computes: `mut<true> T*` is `mut T*`, and `mut<false> T*` is `T*` |
+| `compiler::is_writable(name)` | The same function | The permission of the parameter `name`, as a `bool` |
+
+**`mut?` on a parameter's own pointer or on a borrowed receiver takes its
+write permission from the argument.** The permission is fixed before the
+function body is prepared. There is no test when the program runs, and
+`mut?` says nothing about null.
+
+```huc
+fn find<T: auto>(begin: mut? T*, end: T*, value: T*) -> mut<begin> T* {
+    let mut current: mut<begin> T* = begin;
+
+    while (current != end && *current != *value) {
+        current += 1;
+    }
+
+    return current;
+}
+
+let slot: mut Robot* = find(robots, robots + count, &wanted);
+let seen: Robot* = find(fixed, fixed + count, &wanted);
+```
+
+The first call passes a writable pointer and gets one back. The second
+passes a read-only pointer and gets a read-only one. Only `begin` decides
+this, and the signature says so. A reader need not look at the other
+arguments of a call.
+
+`T` is `Robot` in both calls. The permission never enters `T`.
+
+**No binder is written.** The function has no extra compile-time parameter.
+Its name stays `find<Robot>`, in requests and in error messages. The
+parameter types already show the permission.
+
+**The spellings.** The two sides of a signature answer two questions. Where
+does the permission come from? The `?` marks the source. Which permission
+does the result get? `mut<begin>` names it.
+
+- `mut<...>` always holds a value that the compiler knows: a parameter's
+  permission or a `bool`. It uses an angle list because HUC uses one for
+  every compile-time argument. It also parses without lookahead:
+  `mut (T*)*` is already a type, so parentheses would be ambiguous.
+- `mut?` is the only form that the caller decides, so it looks different.
+  It is one token (section 5.1). It stands only in a parameter list, never
+  inside an expression, so it cannot meet the `?:` operator.
+- There is one spelling for each job, and no alias.
+
+#### 5.13.2 Two versions of one function
+
+A function with a `mut?` parameter stands for two functions: one where
+that pointer is writable, and one where it is read-only. Each is a
+**version**.
+
+- **The function must be a generic family.** It has an angle list, which may
+  be the empty `<>`: `fn data<>(&mut? self) -> mut<self> T*`. Callers
+  still write `buffer.data()`. Without an angle list, `mut?` is an
+  error with a hint to add `<>`.
+- **So a version is prepared and printed only when it is requested**, as
+  for every family (section 1.7). The `<>` makes this
+  visible. An ordinary function is always prepared and printed, and that
+  rule does not change.
+- **The compiler records which version it is.** Each `mut?` parameter
+  adds one hidden `bool` to the function's identity
+  (section 1.11). It is not a binder: it is not in the
+  angle list, and no request can name it.
+- **The body is checked for each version**
+  (section 1.5). A write through a `mut<name>` pointer
+  is an error only in the read-only version.
+- **The printed functions are ordinary.** Each has `mut T*` or `T*` in its
+  types, and its own name.
+- **The limits of a family apply, and nothing more.** Such a method cannot
+  be virtual (section 5.11), and `export` is an error,
+  because an exported function needs one C name. A `callconv(c)` family
+  is allowed, as for any generic function. Its name can supply a C
+  callback where the expected C function type selects one version
+  (section 5.13.6).
+- **No second overload may differ only in that permission.** The function
+  already covers both.
+- **A forward declaration and its definition must agree** on which
+  parameters are `mut?` and on what each `mut<name>` refers to. They
+  are compared by parameter position, so the names may differ.
+
+#### 5.13.3 Which version a call picks
+
+Only the `mut?` position decides:
+
+| Argument at the `mut?` position | Version |
+|---|---|
+| A writable pointer, or a writable object for the receiver | Writable |
+| A read-only pointer, or a fixed object for the receiver | Read-only |
+| `null` with no type | Read-only |
+
+- **Nothing else has a vote.** Other arguments and the destination of the
+  result do not change the choice.
+- **Then the call is checked as an ordinary call**, with every permission
+  filled in. A value may drop a permission
+  (HUC0 specification section 6.8). A runtime expression captured by a
+  compiler call must match exactly
+  (section 1.7.1).
+- **An untyped `null` supplies no pointee type.** `T` must be known from
+  another argument or from the request.
+
+**Asking for the read-only version.** Storing the result in a read-only
+pointer does not do it. The writable version still runs, and its body may
+differ (section 5.13.7). The caller passes a read-only input:
+
+```huc
+let seen: Robot* = find(as<Robot*>(robots), robots + count, &wanted);
+let view: i32* = as<Buffer<i32>*>(&buffer)->data();
+```
+
+#### 5.13.4 `mut<name>`
+
+`mut<name>` is the permission of the parameter `name`. It is short for
+`mut<compiler::is_writable(name)>`, and the two spellings always behave the
+same. It reads the permission; it never changes it.
+
+- **The name** is a pointer parameter of the same function, or `self` for a
+  borrowed receiver. That parameter's own permission is `mut?`, `mut`,
+  or nothing. The literal forms count as fixed: `mut<true>` is `mut`, and
+  `mut<false>` is nothing. No other computed permission may be named. So
+  there are no chains and no cycles to resolve.
+- **In the result type.** `-> mut<begin> T*`. A header may name a parameter
+  only inside `mut<...>`.
+- **In another parameter**, also inside another type.
+- **In the body.** In a local's type, in a cast, or wherever a type may
+  stand.
+
+A parameter that follows must fit the permission that was chosen:
+
+```huc
+fn pick<>(&mut? self, other: mut<self> i32*) -> mut<self> i32* { ... }
+
+fixed.pick(&writable_number);   // read-only version; the argument drops
+writable.pick(&fixed_number);   // error: other must be writable here
+```
+
+The second call is rejected. `other` promises the permission of `self`, and
+`&fixed_number` cannot give it. The caller who wants this call passes a
+read-only receiver (section 5.13.3).
+
+The same rule keeps a read-only pointer out of a writable slot:
+
+```huc
+fn store<>(slot: mut (mut<p> i32*)*, p: mut? i32*) -> void {
+    *slot = p;
+}
+
+let fixed: i32 = 5;
+let mut number: i32 = 0;
+let mut held: mut i32* = &number;
+
+store(&held, &fixed);       // error
+```
+
+`&fixed` picks the read-only version. Its `slot` is a `mut (i32*)*`, and
+`&held` does not fit that type.
+
+**A function over two inputs.** A function that needs the permission common
+to two arguments gives each one `mut?` and computes the result:
+
+```huc
+fn either<T: auto>(first: mut? T*, second: mut? T*, use_first: bool)
+        -> mut<compiler::is_writable(first) && compiler::is_writable(second)> T*
+```
+
+This costs up to four versions (section 5.13.10). Functions that follow one
+input do not pay for it.
+
+#### 5.13.5 Receivers
+
+A borrowed receiver may be `&mut? self`. One method then replaces a
+pair. Without it, a structure needs two methods with the same body:
+
+```huc
+fn data(&self) -> T* { ... }
+fn data_mut(&mut self) -> mut T* { ... }
+```
+
+With `&mut? self` it has one. This method replaces both; an ordinary
+`data` beside it would be an error, because an overload set and a family
+cannot share a name:
+
+```huc
+struct SmallVector<T: auto> {
+    ...
+
+    fn data<>(&mut? self) -> mut<self> T* {
+        if (self.using_heap()) {
+            return self.heap_values.values;
+        }
+
+        return ptr_as<mut<self> T*>(&self.inline_values[0]);
+    }
+}
+```
+
+The two angle lists do different jobs:
+
+- **`<T: auto>` on the structure** declares `T`. Every method may use it.
+- **`<>` on `data`** declares no binder. It makes `data` a method family,
+  so its versions are prepared on request (section 5.13.2).
+
+The receiver has no rule of its own. A writable object counts as a writable
+pointer, and a fixed object as a read-only one:
+
+```huc
+let mut scores: SmallVector<i32> = ...;
+let limits: SmallVector<i32> = ...;
+
+let a: mut i32* = scores.data();    // &mut self, returns mut i32*
+let b: i32* = limits.data();        // &self, returns i32*
+```
+
+`T` is `i32` from the type of the object. The object's permission then
+picks the version. HUC0 gets two ordinary methods, or one if only one is
+requested.
+
+Only a borrowed receiver takes `?`. An owned receiver, `self` or
+`mut self`, has a binding `mut`, which is not part of a type.
+
+#### 5.13.6 The name as a function value
+
+Two steps stay separate:
+
+1. **The angle list fixes the family's ordinary arguments.** A family name
+   alone is not a value (section 5.12.2). So the name
+   is written with its angle list, also when that list is empty: `data<>`.
+2. **The expected function type picks the version.** The name is a value
+   only where a function type is expected, as for an overloaded name.
+
+```huc
+let reader: fn(Buffer<i32>*) -> i32* = Buffer<i32>::data<>;
+let writer: fn(mut Buffer<i32>*) -> mut i32* = Buffer<i32>::data<>;
+
+let unknown: auto = Buffer<i32>::data<>;  // error: no expected function type
+```
+
+A direct call still reads `buffer.data()`.
+
+The compiler does not try every version. It reads each `mut?`
+permission from the matching parameter of the expected type, forms that one
+signature, and checks that the two types are exactly equal.
+
+There is no default. A direct call chooses its version from the receiver. A
+stored value cannot do that, and the versions may behave differently. So no
+single version stands for "the call". `as<F>(name)` with the wanted type
+also selects one (HUC0 specification section 4.11.11).
+
+#### 5.13.7 A test in the body
+
+`compiler::is_writable(name)` gives the permission of a pointer parameter or
+a borrowed receiver, as a `bool`. It is known while the body is prepared, so
+`if1` may use it:
+
+```huc
+fn clear_or_count<>(&mut? self) -> usize {
+    if1 (compiler::is_writable(self)) {
+        self.reset();
+    }
+
+    return self.size;
+}
+```
+
+It follows `compiler::is_expr_param` (section 1.7.1): its
+operand is a parameter's name, it reads no value, and it is resolved before
+printing. For a parameter with a fixed permission, it is a constant. In a
+header it may stand only inside `mut<...>`.
+
+Code that wants two wholly different bodies can still write two overloads,
+one for `T*` and one for `mut T*`. A writable argument already prefers the
+`mut T*` overload, as an exact match
+(section 5.7).
+
+#### 5.13.8 `mut<E>` with a `bool`
+
+`mut<E>` takes any compile-time `bool`. It is computed, never deduced, and
+never solved backward. The main use is a structure over both permissions:
+
+```huc
+struct Slice<T: auto, W: bool> {
+    let first: mut<W> T*;
+    let count: usize;
+
+    fn at(&self, index: usize) -> mut<W> T* {
+        return self.first + index;
+    }
+}
+```
+
+Without it this takes two structures with the same methods. Here `W` is the
+structure's own binder. A field has no argument to follow, so the
+structure's name must say which permission it holds:
+`Slice<i32, true>` or `Slice<i32, false>`.
+
+A function that takes a `Slice<T, W>` deduces `W` as it deduces any family
+argument (section 1.2). A `mut<W>` in a pointer
+parameter deduces nothing; `mut?` is the form that chooses.
+
+**When a permission is resolved.** Two moments are kept apart:
+
+- **The `mut?` version is chosen before the body is prepared.** The
+  header's `mut<name>` forms follow from that choice.
+- **A computed permission is evaluated when the type that holds it is
+  prepared.** For a local, that is when its declaration is reached. So the
+  expression may use a `let1` declared above it, and compile-time effects
+  keep their source order.
+
+```huc
+fn fill<>(target: mut? i32*) -> void {
+    let1 wide: bool = compiler::is_writable(target);
+    let cursor: mut<wide> i32* = target;   // evaluated here, not earlier
+    ...
+}
+```
+
+#### 5.13.9 Where each form is allowed
+
+| Form | Allowed | Not allowed |
+|---|---|---|
+| `mut?` | A parameter's own pointer or a borrowed receiver, in a function with an angle list | A result, a field, a global, a local, a function type, inside another type |
+| `mut<name>` | The same function's parameter types, result type, and body | Anywhere outside that function |
+| `mut<E>` | Any type, including a type passed as a phase argument | A specialization pattern in a declaration |
+
+A specialization pattern has only two forms: `mut` or nothing. Code
+that must match both kinds of pointer writes two specializations.
+So selection still compares structure only
+(section 1.3).
+
+`mut?` in a result type is an error, because a result has no argument of
+its own. The message says to name the input that the result follows, for
+example `mut<self>`.
+
+A local needs no `mut?`. Plain `auto` keeps the whole pointer type,
+and `auto*` asks for a read-only pointer (section 5.2.1).
+
+#### 5.13.10 The cost
+
+- Each `mut?` parameter doubles the possible versions: two for one
+  such parameter, four for two. Only requested versions are printed.
+  Their bodies often produce the same machine code.
+- A function that only reads should take `T*`. Then one function serves
+  both kinds of caller. Nothing changes for code that does not
+  write `mut?`.
+
+#### 5.13.11 Printing
+
+The printer writes `mut T*` or `T*`. The versions get distinct names, as
+the targets of overloads do (section 5.7). The scheme for these names is
+not fixed yet; it belongs with the names of overload targets. No
+`mut<...>` and no `compiler::is_writable` reaches HUC0.
+
+#### 5.13.12 What is left out
+
+| Left out | Why |
+|---|---|
+| A `bool` binder deduced from a pointer's permission, as in `fn f<W: bool>(p: mut<W> T*)` | It adds a parameter to every header, request, and error message; `mut?` gives the same result without one |
+| `mut<...>` in a specialization pattern | Two specializations already do it, and selection stays structural |
+| A plain `T*` parameter that follows the argument by default | Every reading function would get two versions without asking |
+| Several arguments that choose one permission together | A reader could not tell from the signature which argument controls the result; `mut?` on each and a computed result says it openly |
+| A default version for a function's name used as a value | No version stands for the call, and the versions may behave differently |
+
+### 5.14 `type_of`
+
+`type_of(expression)` is a type: the type of the expression. Asking for a
+type initializes nothing. So it is the type that a local with `auto` would
+get, but the operand need not be usable as an initializer.
+
+```huc
+let first: auto = make_item();
+let mut second: type_of(first);          // same type, default-initialized
+
+fn total<P: auto>(items: P, count: usize) -> f64 {
+    let mut scratch: type_of(*items);    // the pointee, with no extra binder
+    ...
+}
+```
+
+- **The operand is not evaluated.** It makes no call, copy, or `take`, and
+  prints no code.
+- **Only its type is worked out.** Names are looked up, overloads are
+  chosen, and binders are deduced. The rules for using the value are not
+  applied. With `p: File*` and a `File` that cannot be copied,
+  `type_of(*p)` is `File`, although `let x: auto = *p;` is an error.
+- **A call needs only its declared result.** `type_of(make<T>())` selects
+  the specialization and reads its result type. It prepares no body and
+  requests no printed function, as for a function's name used as a value
+  (section 5.12.2).
+- **Compile-time parts of the operand run as they do anywhere.** A phase
+  argument or an `@` in the operand is evaluated in the usual way, once.
+  The type may depend on it: with `fn make<N: usize>() -> u8[N]`,
+  `type_of(make<@next_count()>())` runs `next_count` once and never runs
+  `make`. A change that `next_count` makes to compiler state comes from
+  the written `@`, not from `type_of`.
+- **It uses the operand's type, never its value.** So an expression built
+  only from it is known to the compiler, also when the operand is a
+  runtime local. In `@report(size_of<type_of(x)>())`, `report` receives a
+  `usize` value, not a captured expression
+  (section 1.7.1).
+- **An operand of literals only gives its default type.** `type_of(1)` is
+  `i32`.
+- **It is known during preparation.** A parameter's type is known then,
+  even though its value is not (section 1.7). For an
+  expression-bound parameter, it is the represented type
+  (section 1.7.1).
+- **It may stand in a body wherever a type may**, including a phase
+  argument, as in `is_same<type_of(value), i32>()`.
+- **It may not stand in a declaration's header or in a field or global.**
+  This covers parameter types, result types, and binder types. The
+  restriction is for the first version.
+- **An operand with no type of its own is an error:** `null`, a family
+  name, or an overloaded function name.
+- **The result is a plain type.** A type never carries a binding's `mut`
+  (section 5.13). For a writable
+  local `count: i32`, `type_of(count)` is `i32`.
+
+It takes an expression, so it uses parentheses. The six type queries take a
+type, so they use an angle list (section 5.3).
+
+The printer writes the type. `type_of` does not reach HUC0.
+
+**Left for later.** `type_of` in a function's header. A later version may
+allow a result type to name the parameters, as in
+`fn first<P: auto>(items: P) -> type_of(*items)`. That replaces most uses of
+an `auto` result. But the result type is then known only at each
+specialization.
 
 ## Appendix A: Consolidated example
 

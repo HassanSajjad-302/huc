@@ -78,8 +78,10 @@ let mut observer: mut T*; // reseatable field; writable T; defaults to null
 
 These are field forms. A fixed local requires an explicit initializer. Each
 constructor must initialize fixed fields that lack declaration initializers.
-Omitted mutable pointer fields default to null. HUC0 globals are restricted
-to drop-free Basic scalars, raw pointers, and function values.
+Omitted mutable pointer fields default to null. A global follows the rules
+of a local: it may have any type, it is initialized in declaration order
+before `main`, and it is destroyed in reverse order after `main` returns
+(specification section 2.2.2).
 
 A fixed structure prevents assignment to its inline fields. A `mut T*`
 field still allows mutation of the separate pointee, but not replacement of

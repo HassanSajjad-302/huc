@@ -6,7 +6,7 @@
    productions whose names end in "-1". Productions used here but not defined
    here are shared with standalone HUC0 and are defined in ../huc0/huc0.ebnf:
    module-decl, runtime-import, qualified-module-name, symbol-path, name,
-   c-block, builtin-type, receiver, end-statement, assignment-op, binary-op,
+   c-block, builtin-type, end-statement, assignment-op, binary-op,
    literal, and the lexical tokens.
 
    During indexing, a deferred-body is scanned only to find its matching outer
@@ -192,12 +192,14 @@ phase-argument-list
                     { ",", phase-argument }, [ "," ] ], ">" ;
 phase-argument    = type-pattern | expression-1 ;
 
-type-pattern      = [ "mut" ], type-pattern-primary,
-                    { "*" | "[", phase-argument, "]" } ;
+type-pattern      = [ permission-1 ], type-pattern-primary,
+                    { "*" | "[", ( phase-argument | "auto" ), "]" } ;
 type-pattern-primary
                   = builtin-type
                   | symbol-path, [ phase-argument-list ]
                   | function-type-pattern
+                  | "auto"
+                  | "type_of", "(", expression-1, ")"
                   | "(", type-pattern, ")" ;
 function-type-pattern
                   = "fn", [ attribute-list-1 ],
@@ -206,7 +208,14 @@ function-type-pattern
 
 (* A binder may appear more than once in one pattern; it then matches only
    identical arguments. A binder followed by a phase-argument-list in a
-   pattern stands for a family. These are semantic rules. *)
+   pattern stands for a family. These are semantic rules.
+
+   A phase argument is parsed as a type pattern, so a request such as
+   Wrapper<mut<self> T*> or is_same<type_of(value), i32>() parses. A
+   declaration's specialization pattern takes plain "mut" only, and no
+   "auto" and no type_of; these are semantic rules
+   (HUC1 specification sections 5.13.9 and 5.14). In a request, "auto" is
+   valid only inside the type of a let (HUC1 specification section 5.2.1). *)
 
 (* Open-ended phase packs are deferred pending a separate design. *)
 
@@ -219,7 +228,7 @@ function-type-pattern
    fn1 and struct1 are not declaration keywords. Fields and working locals
    use let; let1 explicitly declares storage used during preparation. *)
 
-let1-binding      = "let1", [ "mut" ], identifier, ":", ( type-1 | "auto" ),
+let1-binding      = "let1", [ "mut" ], identifier, ":", type-1,
                     [ "=", expression-1 ] ;
 let1-decl         = let1-binding, ";" ;
 global-let1-decl  = let1-decl ;
@@ -311,9 +320,31 @@ compiler-for-statement-1
 
 (* ---------- Types ---------- *)
 
-type-1            = [ "mut" ], type-primary-1, { type-suffix-1 } ;
+type-1            = [ permission-1 ], type-primary-1, { type-suffix-1 } ;
 type-primary-1    = builtin-type | symbol-path, [ phase-argument-list ]
-                  | function-type-1 | "(", type-1, ")" ;
+                  | function-type-1 | "(", type-1, ")"
+                  | "auto"
+                  | "type_of", "(", expression-1, ")" ;
+permission-1      = "mut" | "mut?" | "mut", "<", expression-1, ">" ;
+
+(* "mut?" is one token, like "let1": no whitespace may stand inside it. After
+   "::", ".", or "->", a keyword is read as a name, so the word there is the
+   name mut and no "mut?" token is formed; c::mut?1:0 is a conditional.
+
+   After "mut" in a type, "<" always opens the permission; no type starts
+   with "<". The angle list holds one expression and is never empty. A bare
+   name of a pointer parameter or self in it means that parameter's
+   permission; anything else is a bool expression. A comparison inside it
+   needs parentheses, as in every angle list. "mut?" is valid only on a
+   parameter's own pointer and on a borrowed receiver, in a function with an
+   angle list (HUC1 specification section 5.13.9).
+
+   "auto" is valid only in the type of a let that has an initializer: a
+   local, a let1, a field, or a global. There it may stand as a type, as an
+   argument of a family, or as an array count
+   (HUC1 specification section 5.2.1). A phase binder's "auto" is the binder
+   kind, not this form. type_of is a reserved name; it is valid in a body
+   only (HUC1 specification section 5.14). *)
 function-type-1   = "fn", [ attribute-list-1 ],
                     "(", [ type-1, { ",", type-1 }, [ "," ] ], ")",
                     "->", type-1 ;
@@ -322,7 +353,7 @@ function-type-1   = "fn", [ attribute-list-1 ],
    always a type. A call that names its structure needs no new production: a
    postfix chain already allows "." or "->", a name, an angle list, "::", and
    a name (HUC1 specification section 5.11). *)
-type-suffix-1     = "*" | "[", expression-1, "]" ;
+type-suffix-1     = "*" | "[", ( expression-1 | "auto" ), "]" ;
 
 (* Pointer and array suffixes, mut, and parenthesized pointer types work as
    in the HUC0 grammar. A count may be any compiler expression; HUC1 resolves
@@ -359,9 +390,14 @@ deferred-attribute-list
 
 (* ---------- Parameters and blocks ---------- *)
 
-parameter-list-1  = "(", [ ( receiver, { ",", parameter-1 }
+parameter-list-1  = "(", [ ( receiver-1, { ",", parameter-1 }
                           | parameter-1, { ",", parameter-1 } ),
                           [ "," ] ], ")" ;
+receiver-1        = [ "&" ], [ permission-1 ], "self" ;
+
+(* A borrowed receiver may be "&mut? self". On an owned receiver, any
+   permission form other than plain "mut" is a semantic error
+   (HUC1 specification section 5.13.5). *)
 parameter-1       = [ attribute-list-1 ], [ "mut" ], identifier, ":", type-1 ;
 
 (* No parameter marker distinguishes values from expressions. In compiler
@@ -394,7 +430,7 @@ statement-1       = block-1
 
 local-let-binding-1
                   = "let", [ attribute-list-1 ], [ "mut" ], identifier,
-                    ":", ( type-1 | "auto" ),
+                    ":", type-1,
                     [ "=", expression-1 ] ;
 local-let-decl-1  = local-let-binding-1, ";" ;
 if-statement-1    = "if", [ attribute-list-1 ], "(", expression-1, ")",

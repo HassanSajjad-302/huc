@@ -42,7 +42,9 @@ placement. It is not a pending proposal.
   removed. A function in a structure without a receiver is a static
   function, called through its type, as in `Counter::make(10)`
   (section 4.5). Deduction may drop `mut` from a pointer argument but
-  never adds it (section 3.1).
+  never adds it (section 3.1). A borrowed receiver may also be
+  `&mut? self`, which takes its permission from the object
+  (HUC1 specification section 5.13).
 - **Call depth.** Compile-time execution allows at most 512 active calls.
   The error shows the inner and outer call frames, skipping the middle
   (section 6).
