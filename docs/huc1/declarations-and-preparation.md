@@ -875,8 +875,9 @@ impl Parser {
   declaration still needs exactly one definition.
 - Constructor entries and function attributes go on the definition, as
   for forward-declared functions (section 3.3). The declaration in the
-  structure repeats only `callconv`, and `virtual` or `override` on a
-  virtual method.
+  structure repeats only `callconv`, `virtual` or `override` on a
+  virtual method, and `fieldcopy` on `drop`
+  (HUC0 specification section 6.6).
 - A virtual method is declared in the structure body. An `impl` cannot add
   one, because the body alone decides the table
   (HUC0 specification section 4.10.4).

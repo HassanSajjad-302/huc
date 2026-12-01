@@ -1663,8 +1663,10 @@ function cannot silently replace a differently defined function or variable.
 The specification has a narrow rule for sharing identical generated
 module declarations when their lexical naming contexts also match. This
 model does not remove it, broaden it to authored definitions, or apply it
-to `let1` initialization. Generated fragments are HUC0 and cannot declare
-`let1` in the first place.
+to `let1` initialization. Generated text is HUC1 source and may declare a
+`let1` (HUC1 specification section 3.4). Such a declaration is never
+shared: a second one with the same name is a duplicate-declaration error,
+also when its text is identical (HUC1 specification section 3.3).
 
 For example, two requests that generate the same helper may share it under
 that rule. Two helpers with the same name but different bodies must diagnose.
@@ -1713,7 +1715,9 @@ which ordinary names existed. Late ordinary names are therefore restricted:
   module finished is visible only to the preparation that generated it.
 - Other files cannot name it, even if it is marked `pub`.
 - Another preparation can name it only by generating the identical
-  declaration itself. Section 10.6's sharing rule then keeps one copy.
+  declaration itself, and only when that declaration can be shared.
+  Section 10.6's sharing rule then keeps one copy. A `let1` is never
+  shared, so a late-generated `let1` cannot be reached this way.
 
 An evaluation rejects module actions, so it cannot use a late-generated
 helper either. Otherwise `@read::read_value<T>(&item)` would work or fail
@@ -2263,6 +2267,7 @@ The implementation must pass these tests. None has run yet.
 | A specialization written in a type's file calls that file's private helper | Accepted; the body is checked in the file that wrote it |
 | A module action in such a specialization | Diagnostic; the family's namespace belongs to another file |
 | A deferred body adds a pub declaration to its finished module, and another file names it | Diagnostic, whatever the import order |
+| Two sites generate the identical module-level `let1 ticket: i32 = next_ticket();` | Duplicate-declaration diagnostic naming both origins; `next_ticket` ran once |
 | Two requests of one generic generate the same helper after its module finished | One shared declaration; each preparation may name it |
 | An evaluation calls a deferred body that uses a helper generated after its module finished | Diagnostic, whatever the import order |
 | That body takes another path in evaluation mode with compiler::emitting() | Accepted |
@@ -2286,7 +2291,7 @@ The implementation must pass these tests. None has run yet.
 | After 0.1: two packages were built against different versions of a library | Fingerprint diagnostic naming both packages |
 | After 0.1: a package used a dependency's compile-time result, and the dependency changed with no signature or layout change | Fingerprint diagnostic; the package must be rebuilt |
 | Two roots are compiled by one long-running process | Separate compilation state and globals |
-| Default lower receives the two-namespace source example from section 11 | Source ownership diagnostic, even with no imports |
+| HUC1 receives the two-namespace source example from section 11 as its root | Source ownership diagnostic, even with no imports |
 | lower receives a multi-namespace root | Accepted; file privacy and normal declaration checking remain active |
 | lower receives an import | Follow it; an imported file cannot reopen a foreign namespace |
 

@@ -2906,12 +2906,14 @@ derived operation, check whether the base part can be initialized or copied
 in place instead of consulting either whole-value query. Generate a `copy`
 method only for a structure that is not abstract, and only under
 HUC0 specification section 6.6: it is Advanced on its own, declares no `copy`
-method, is neither `[nocopy]` nor explicitly `[norelocate]`, and has copyable
-fields and a copyable base part, if any. A written `drop` does not block
-generation. Its body copies the base part, then the named fields in order
-directly into the destination fields. Skip a generated memberwise init that
-would relocate a non-relocatable field. The properties need no runtime
-metadata and must survive HUC0 printing.
+method, is neither `[nocopy]` nor explicitly `[norelocate]`, declares no
+`drop` or marks its `drop` `[fieldcopy]`, and has copyable fields and a
+copyable base part, if any. Record the mark from the `drop` declaration when
+the structure is completed; a definition that disagrees is a diagnostic,
+and a mark with no effect is ignored. Its body copies the base part, then
+the named fields in order directly into the destination fields. Skip a
+generated memberwise init that would relocate a non-relocatable field. The
+properties need no runtime metadata and must survive HUC0 printing.
 
 Elaboration handles the operations as follows:
 
@@ -3967,9 +3969,10 @@ Compile and run small programs that record:
 - destroy-first constructor, factory, and copy order, including final result
   addresses through nested factories and copies at `-O0` and without inlining;
 - explicit temporary preparation for intentional self-copying;
-- generated `copy` methods: base and field order, direct field copies even
-  with a written `drop`, suppression by `[nocopy]`, explicit `[norelocate]`,
-  or an uncopyable field or base part, and Basic structures staying Basic;
+- generated `copy` methods: base and field order, direct field copies with
+  a `drop` marked `[fieldcopy]`, suppression by an unmarked `drop`,
+  `[nocopy]`, explicit `[norelocate]`, or an uncopyable field or base part,
+  and Basic structures staying Basic;
 - `[norelocate]`: rejection of every relocation source, propagation through
   inline fields and arrays but not pointers, and final addresses for
   constructors, factories, `copy`, array literals, by-value arguments, and
@@ -4019,7 +4022,8 @@ Compile and run small programs that record:
 - evaluation-first/program-later preparation still publishing module output;
 - once-per-owner program publication, distinct emissions/iterations preserved,
   identical generated declarations inserted once, and other duplicates
-  diagnosed;
+  diagnosed, including a second identical generated `let1`, whose
+  initializer must not run;
 - `compiler::emitting()` in both modes;
 - unused angle-header bodies left opaque, requested bodies checked, and uncalled
   ordinary `fn` bodies prepared with module output immediately following their

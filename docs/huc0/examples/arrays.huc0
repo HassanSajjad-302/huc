@@ -9,7 +9,8 @@ struct Probe {
     fn init(&mut self, id: i32) : id = id {
     }
 
-    fn drop(&mut self) -> void {
+    // Each object records its own end, so a field-by-field copy is correct.
+    fn [fieldcopy] drop(&mut self) -> void {
         drop_order = drop_order * 10 + self.id;
     }
 }
@@ -123,7 +124,7 @@ fn main() -> i32 {
     drop_order = 0;
     {
         let mut source: Probe = Probe(7);
-        let duplicate: Probe = copy source; // generated despite drop
+        let duplicate: Probe = copy source; // generated: drop is [fieldcopy]
         let moved: Probe = source;          // relocation, not another copy
         if (duplicate.id != 7 || moved.id != 7 || drop_order != 0) {
             return 13;

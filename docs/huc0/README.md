@@ -59,10 +59,11 @@ configured target toolchain and the relevant C libraries.
 - Advanced values never copy implicitly. Binding an eligible existing source
   relocates it and leaves it inactive; if the type is non-relocatable, the
   binding is an error. Direct results still build in place.
-- `copy value` requests a logical copy if supported. `drop` does not suppress
-  generated copying. `take place` copies a Basic source unchanged; for an
-  Advanced source it needs relocation and a valid default replacement, and
-  it moves the value straight into its destination.
+- `copy value` requests a logical copy if supported. A written `drop` stops
+  the generated `copy`, unless it is marked `[fieldcopy]`. `take place`
+  copies a Basic source unchanged; for an Advanced source it needs
+  relocation and a valid default replacement, and it moves the value
+  straight into its destination.
 - `T*` observes; `mut T*` permits writes. Neither tracks the pointee's lifetime.
 - `init`, `copy`, and `drop` customize construction, copying, and cleanup.
   Relocation itself is fixed and cannot be overloaded.

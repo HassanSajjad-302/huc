@@ -73,9 +73,11 @@ text, so HUC never repeats a C declaration. See
 [C integration](docs/huc0/c-integration.md).
 
 Generated code is a value. Compile-time functions return `compiler::Code`,
-built with `compiler::local`, `compiler::module`, or `compiler::around`, and
-`#code;` inserts it where the `#` appears. `@` only computes values; a call such
-as `let x: i32 = @compute();` never inserts code into its caller. Inside an `@`
+built with `compiler::local` or `compiler::around`, and
+`#code;` inserts it where the `#` appears. `@` evaluates an expression; it does
+not insert the value that comes back, so `let x: i32 = @compute();` never
+inserts code into its caller. A direct module action, such as
+`@compiler::module(text);`, can publish declarations. Inside an `@`
 or `#` operand, and in code already running in the compiler, compiler calls
 need no further `@`.
 

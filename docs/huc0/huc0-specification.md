@@ -1130,8 +1130,8 @@ is complete as written: it must not have a body, inline or in an `impl`. An
 `[override]` method in a derived structure is a separate declaration with its
 own body. `impl` blocks contain definitions, not body-less declarations,
 fields, or type attributes. Constructor entries and function attributes go on
-the definition; the declaration repeats only `callconv`, and `virtual` or
-`override` on a virtual method.
+the definition; the declaration repeats only `callconv`, `virtual` or
+`override` on a virtual method, and `fieldcopy` on `drop` (section 6.6).
 
 Items are read sequentially. To call a later method, declare it in the
 structure. The compiler does not scan ahead for `impl` blocks. Changing a
@@ -1447,8 +1447,8 @@ the range is a diagnostic:
   the same attribute given twice.
 - **Hints are hints.** `cold`, `likely`, `unlikely`, and `unroll` never change
   what a program means. `align`, `pack`, `bits`, `callconv`, `export`,
-  `nocopy`, `norelocate`, `base`, `virtual`, `abstract`, and `override` do,
-  so they are part of the declaration's type or signature.
+  `nocopy`, `norelocate`, `fieldcopy`, `base`, `virtual`, `abstract`, and
+  `override` do, so they are part of the declaration's type or signature.
 
 #### 4.9.4 Built-in attributes
 
@@ -1457,6 +1457,7 @@ the range is a diagnostic:
 | `nozero` | Scalar or scalar-array `let` | Leave omitted scalar defaults unwritten (section 4.9.8) | Omit default stores |
 | `nocopy` | `struct` | Forbid `copy`; the type is Advanced (section 6.6) | None |
 | `norelocate` | `struct` | Forbid relocation; the type is Advanced (section 6.13) | None |
+| `fieldcopy` | `drop` declaration | This `drop` does not stop the generated `copy` (section 6.6) | None |
 | `base` | `struct` | Other structures can derive from it (section 4.10.1) | None |
 | `virtual` | `struct` with no base | Start a virtual hierarchy: a hidden pointer, and virtual methods (section 4.10.1) | A pointer at offset 0, and one read-only table for each structure |
 | `virtual`, `abstract`, `override` | Method of a virtual structure | Add a virtual method, add one with no body, or replace an inherited one (section 4.10.4) | A table entry |
@@ -2030,7 +2031,8 @@ structure's `[virtual]` attribute decides it.
   structure body. An `impl` cannot add one.
 - The body of a `[virtual]` or `[override]` method may be inline, or in an
   `impl` in the same file. Its definition in the `impl` repeats the attribute,
-  as for `callconv`. The same holds for a `drop` marked `[virtual]`. An
+  as for `callconv`. The same holds for a `drop` marked `[virtual]` or
+  `[fieldcopy]`. An
   `[abstract]` method has no such definition (section 4.6.3).
 
 #### 4.10.5 Which calls dispatch
@@ -2664,7 +2666,8 @@ The rules for a virtual `drop`:
   structure with no `drop` is covered too. Marking `drop` again below a
   virtual `drop` is an error.
 - A virtual `drop` is a `drop`, so the structure is Advanced
-  (section 4.10.11).
+  (section 4.10.11). Like every written `drop`, it stops the generated
+  `copy` unless it is also marked `[fieldcopy]` (section 6.6).
 - The pointer to free is the base pointer, because the base part is at
   offset 0.
 
@@ -2716,16 +2719,20 @@ structure Advanced. A virtual `drop` does, because it is a `drop`.
     field of that type would be.
   - An abstract base cannot declare `copy`, because the method would return a
     whole value of it. Its part is copied in place instead. A Basic part is
-    simply copied. An Advanced part must meet the four conditions for a
+    simply copied. An Advanced part must meet the five conditions for a
     generated `copy` method in section 6.6, as if it were not abstract, and
     it is then copied field by field. Its own base part is tested in the same
     way.
   - This in-place copy never makes an abstract value, and it never goes
-    around `[nocopy]`. A written `drop`, also a virtual one, does not prevent
-    it. For example, an abstract base may declare an empty virtual `drop` only
-    to make destruction dynamic. A derived structure that is not abstract can
-    still get a generated `copy`, if its base part and its fields can be
-    copied.
+    around `[nocopy]`. A written `drop`, also a virtual one, prevents it
+    unless that `drop` is marked `[fieldcopy]` (section 6.6). For example,
+    an abstract base may declare an empty virtual `drop` only to make
+    destruction dynamic. It writes `fn [virtual, fieldcopy] drop`. A derived
+    structure that is not abstract can then still get a generated `copy`, if
+    its base part and its fields can be copied.
+  - Each structure that writes a `drop` decides for itself. The mark is not
+    inherited: a derived structure with its own written `drop` needs its own
+    mark. A derived structure with no `drop` needs none.
   - In a virtual hierarchy each level sets its own hidden pointer after its
     base part is copied and before its own fields are. So a copy of a derived
     object dispatches to its own overrides, also through a pointer to its
@@ -2735,7 +2742,9 @@ structure Advanced. A virtual `drop` does, because it is a `drop`.
   not only its base part, declare a virtual method for it, as C++ programs do:
   `fn [abstract] clone(&self) -> mut Shape*;`.
 - **`[nocopy]` and `[norelocate]`** on a base apply to its derived structures,
-  as they would for a field.
+  as they would for a field. A base part that cannot be copied stops only
+  the generated `copy`. The derived structure may write a `copy` that builds
+  a new base part through `init`.
 
 #### 4.10.12 What is left out
 
@@ -3718,8 +3727,9 @@ operand's type keeps its own default type instead of failing rule 1. So
 ### 5.3 Pointer operations
 
 Raw pointer arithmetic and comparison have C-like preconditions, with the
-byte-storage-region rule in section 6.7.5. Pointers may
-alias unless an API explicitly uses a future `restrict` facility. Accessing an
+byte-storage-region rule in section 6.7.5. Raw pointers may alias.
+`[noalias]` restricts accesses to memory that is modified during the call
+(section 4.9.7). Accessing an
 object through an incompatible pointer type is undefined except through `u8*`
 or `c8*`. A pointer to a base of the object's structure is compatible
 (section 4.10.6).
@@ -4317,7 +4327,8 @@ structure that is not abstract, and only when:
 1. the structure is Advanced independently of the generated method;
 2. it declares no `copy` method;
 3. it is not marked `[nocopy]`, and not explicitly marked `[norelocate]`;
-4. every named field supports copying, and its base part, if any, can be
+4. it declares no `drop`, or its `drop` is marked `[fieldcopy]` (below);
+5. every named field supports copying, and its base part, if any, can be
    copied in place under section 4.10.11.
 
 The generated method initializes the destination's named fields in
@@ -4349,7 +4360,7 @@ even when all its fields are Basic. It is move-only if relocatable, and
 otherwise can be built only in place. Neither a written nor a generated
 `copy` is permitted; a `copy` expression on the type is rejected.
 A structure containing a `[nocopy]` field gets no generated method because
-that field does not support copying.
+that field does not support copying. It may still write its own `copy`.
 
 ```huc
 struct [nocopy] UniqueTicket {
@@ -4357,12 +4368,120 @@ struct [nocopy] UniqueTicket {
 }
 ```
 
-A written `drop` does not by itself forbid a generated `copy`. For example, a
-file descriptor held in an `i32` copies as an integer; that does not acquire
-a second descriptor. Its owner must use `[nocopy]` or write a `copy` that
-duplicates the resource. Implementations may warn about a generated copy of
-a structure with such a `drop` (section 8.4). Adding or removing copy support
-changes a public type's copying contract.
+**A written `drop` stops the generated `copy`.** A written `drop` usually
+means that the structure owns something. Copying its fields would then give
+two owners of one thing, and both would run `drop`:
+
+```huc
+struct File {
+    let mut descriptor: i32;
+
+    fn drop(&mut self) -> void {
+        c::close(self.descriptor);
+    }
+}
+
+let b: File = copy a;      // error: File has no copy
+```
+
+Nothing in this `drop` tells the compiler how to get a second descriptor,
+so the compiler generates no `copy`. The author needs no `[nocopy]` for
+that. A written `copy` that duplicates the descriptor makes `File`
+copyable: only the generated method is stopped. A structure that holds a
+`File` gets no generated `copy` either, by condition 5.
+
+**`[fieldcopy]`.** The attribute goes on a `drop` declaration and takes no
+arguments. It says that this `drop` does not stop the generated `copy`:
+
+```huc
+struct SecretKey {
+    let mut bytes: u8[32];
+
+    fn [fieldcopy] drop(&mut self) -> void {
+        wipe(&self.bytes[0], 32);
+    }
+}
+
+let session: SecretKey = copy master;   // two keys; each is wiped once
+```
+
+- **It is only a permission.** It removes one reason not to generate a
+  `copy`, and it never overrides another rule. The other four conditions
+  still decide.
+- **It changes nothing else.** The structure is Advanced because of its
+  `drop`, and destruction is the same with and without the mark.
+- **It is written on the declaration in the structure,** which is where
+  `drop` must be declared (section 4.6.3). An out-of-line definition
+  repeats it, as for a `drop` marked `[virtual]` (section 4.10.4). A
+  definition that disagrees with its declaration is an error. So whether a
+  type supports copying is known when the type is complete.
+- **`[virtual]` and `[fieldcopy]` on one `drop` are two separate
+  decisions.** Neither implies the other.
+
+The author promises this: after the fields are copied one by one, the two
+objects are independent, and this `drop` is correct for each of them. The
+compiler does not check the promise. The test is not "this `drop` owns
+nothing". Both structures below have a `drop` that only writes through a
+pointer:
+
+```huc
+struct Traced {
+    let log: mut Log*;
+
+    fn [fieldcopy] drop(&mut self) -> void {
+        self.log->note("destroyed");     // one line for each object: correct
+    }
+}
+
+struct Counted {
+    let live: mut u32*;
+
+    fn init(&mut self, live: mut u32*) : live = live {
+        *live += 1;
+    }
+
+    fn drop(&mut self) -> void {         // no mark
+        *self.live -= 1;
+    }
+}
+```
+
+`Traced` may be marked: each object reports its own end. `Counted` must not
+be. A generated `copy` runs no `init`, so it would not add one for the
+second object, and two objects would then subtract two. `Counted` needs a
+written `copy` that adds one. The question to ask is: does building the
+object do something that a field-by-field copy would skip, and that `drop`
+undoes?
+
+Other good uses are a virtual `drop` with an empty body, which exists only
+to make destruction dynamic (section 4.10.10), and a `drop` that only
+checks something.
+
+**A mark with no effect is ignored,** with no error and no warning.
+Everything else that decides about copying is stronger than the mark:
+
+| Together with | Result |
+|---|---|
+| `[nocopy]` on the structure | `[nocopy]` wins. No `copy` at all |
+| A written `copy` in the structure | The written `copy` is used |
+| `[norelocate]` on the structure | No generated `copy` (section 6.13) |
+| A field that cannot be copied | No generated `copy` |
+| A base part that cannot be copied, also a base marked `[nocopy]` | No generated `copy` |
+
+"No generated `copy`" leaves room for a written one. A derived structure
+whose base part cannot be copied may still write a `copy` that builds a new
+base part through `init`. `[nocopy]` on the structure itself is different:
+it forbids a written `copy` too.
+
+Only two things are errors: the mark on anything other than a `drop`
+declaration, and a declaration and definition that disagree. An unused
+mark changes nothing in the program. It does have a cost for the next
+reader. If `Counted` had the mark beside its written `copy`, deleting that
+method later would silently turn on field-by-field copying, and the count
+would go wrong. So leave `[fieldcopy]` beside a written `copy` only when
+field-by-field copying is meant as the fallback.
+
+Adding or removing copy support changes a public type's copying contract.
 
 #### 6.6.1 Taking a value while keeping its source live
 
@@ -4722,9 +4841,10 @@ Byte-array cleanup does not destroy payload objects. Ending its lifetime ends
 any remaining payload lifetimes without cleanup, potentially leaking resources.
 The owning container must destroy or extract the live elements before that
 happens. A length or tag is a library responsibility. Its `drop` normally
-handles this and makes the containing type Advanced. That does not prevent
-a generated copy from duplicating its bytes. Such an owner must mark itself
-`[nocopy]` or write a `copy` that constructs the live elements in fresh storage.
+handles this and makes the containing type Advanced. That written `drop`
+also stops a generated copy from duplicating its bytes (section 6.6). An
+owner that should be copyable writes a `copy` that constructs the live
+elements in fresh storage.
 
 One aligned slot plus a presence flag supports an inline optional. Separate
 byte arrays plus a tag support sum types without overlapping alternatives.
@@ -5503,19 +5623,6 @@ Implementations are also encouraged to warn about two inheritance mistakes:
   the object (section 4.10.7). The warning may also cover a pointer that the
   compiler saw converted from a derived pointer.
 
-Implementations are encouraged to warn when a `copy` expression uses
-generated field-wise copying for a structure or base part whose written
-`drop` has a nonempty body (sections 6.6 and 4.10.11). This is advice, not
-an error: a `drop` that only logs destruction can be correct for both
-copies. An empty `drop`, including an empty virtual one, does not trigger
-this warning.
-
-If field-wise copying would duplicate an owning handle, suggest `[nocopy]`
-or a written `copy` for a non-abstract structure. An abstract base cannot
-declare `copy`. Its author can mark it `[nocopy]` to prevent generated
-copying of its part. A non-abstract derived type that needs to be copyable
-can write its own `copy` and construct a valid new base part through `init`.
-
 The section 6.12 check on named locals and parameters is not one of these
 optional facilities. It is required in every compilation mode.
 
@@ -5706,6 +5813,8 @@ The closest C++ equivalents are conceptual, not the backend representation:
 | `take place` | For Advanced values, move the value straight into its destination and default-construct a replacement in the source. Unlike `std::exchange`, an assignment destroys the old destination before the value leaves the source (section 6.6.1). Basic values instead copy without resetting the source |
 | `fn copy(&self) -> T` | A copy constructor that runs only for an explicit `copy` |
 | `struct [nocopy] S` | `S(const S&) = delete;` |
+| A written `drop` with no `copy` | A destructor with `S(const S&) = delete;` |
+| `fn [fieldcopy] drop` | A destructor with `S(const S&) = default;` |
 | `struct [norelocate] S` | `S(S&&) = delete;`, with guaranteed elision for direct results |
 | `struct [base] B` with `struct D : B` | A class and a class derived from it; in C++ every class can be a base unless it is `final` |
 | `struct [virtual] S` | A class with a virtual function; C++ adds the hidden pointer without a mark |

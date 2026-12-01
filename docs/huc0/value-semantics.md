@@ -234,7 +234,9 @@ Their roles are:
 | Ending a local without cleanup | None | `forget name;` |
 
 Two attributes switch off default operations: `[nocopy]` forbids `copy`
-(section 6.5), and `[norelocate]` forbids relocation (section 7.2).
+(section 6.5), and `[norelocate]` forbids relocation (section 7.2). A third,
+`[fieldcopy]` on `drop`, allows the generated `copy` that a written `drop`
+would stop (section 6.4).
 
 This is deliberately smaller than C++'s special-member system. In particular,
 there is no user-defined move constructor, relocation constructor, or
@@ -270,7 +272,7 @@ applies when a constructor expression directly initializes:
 - the replacement slot after Advanced assignment destroys its old value.
 
 HUC guarantees this; it is not an optional optimization. `init` sees the final
-`this` address, and constructing a fixed Advanced value needs no writable
+address of `self`, and constructing a fixed Advanced value needs no writable
 temporary first. Direct calls, Advanced copies, array literals, and selected
 conditional arms also use their final result slots (section 8.2). Existing
 Advanced values still follow the normal transfer rules.
@@ -686,7 +688,8 @@ when it:
 1. is Advanced independently of the generated method;
 2. declares no `copy` method;
 3. is not marked `[nocopy]`, and not explicitly marked `[norelocate]`;
-4. has only fields that support copying and a base part, if any, that can
+4. declares no `drop`, or marks its `drop` `[fieldcopy]`;
+5. has only fields that support copying and a base part, if any, that can
    be copied in place (specification section 4.10.11).
 
 ```huc
@@ -701,12 +704,37 @@ let duplicate: Packet = copy packet; // generated copy method
 
 The generated method copies the base part first, then the named fields, each
 directly into the matching destination field. It runs no constructor or
-declaration initializer. A Basic structure stays Basic. A written `drop`
-makes a structure Advanced but does not block generation. If cleanup closes
-a handle or frees a buffer, copying the handle or pointer is not enough:
-mark the owner `[nocopy]` or write an independent logical copy. A compiler
-may warn when a generated copy is used for a structure whose `drop` is not
-empty (section 15).
+declaration initializer. A Basic structure stays Basic.
+
+**A written `drop` stops the generated method.** If cleanup closes a handle
+or frees a buffer, copying the handle or pointer is not enough, and nothing
+in the `drop` says how to get a second one. So the compiler generates no
+`copy` for such a structure, and for any structure that holds one. The
+owner needs no `[nocopy]` for that. To make it copyable, write an
+independent logical copy.
+
+Some `drop` methods are correct for a field-by-field copy: one that wipes
+its own bytes, one that reports the end of each object, or an empty virtual
+one. Mark such a `drop` `[fieldcopy]`, and the generated method is allowed
+again:
+
+```huc
+struct SecretKey {
+    let mut bytes: u8[32];
+
+    fn [fieldcopy] drop(&mut self) -> void {
+        wipe(&self.bytes[0], 32);
+    }
+}
+```
+
+The mark is a promise that the two objects are independent after their
+fields were copied, and that this `drop` is correct for each. A `drop` that
+lowers a count of live objects must not be marked: the generated method
+runs no `init`, so the second object was never counted. The mark is only a
+permission. `[nocopy]`, a written `copy`, and a field or base part that
+cannot be copied are all stronger, and a mark with no effect is ignored
+(specification section 6.6).
 
 Field-wise copying can also be wrong without a `drop`:
 
@@ -723,7 +751,7 @@ and copies `view` unchanged, so the duplicate's view still points into the
 original. Such a type needs a written `copy` method or `[nocopy]`. The type
 author remains responsible for relationships between fields. Rust instead
 requires an explicit `#[derive(Clone)]`; HUC deliberately chooses a more
-automatic default.
+automatic default for a structure with no written `drop`.
 
 ### 6.5 Opting out with `[nocopy]`
 
@@ -740,6 +768,9 @@ The attribute makes the type Advanced, even when all its fields are Basic.
 It forbids copying without granting relocation. No `copy` method is
 generated, a written one is an error, and a `copy` expression is rejected.
 A structure with a `[nocopy]` field gets no generated `copy` method either.
+A structure with a written `drop` does not need `[nocopy]` to stop the
+generated method. There the attribute says more: no `copy` may be written
+either.
 Adding or removing copy support changes a public type's copying contract,
 as changing its category does.
 
@@ -1717,9 +1748,9 @@ payload objects. Relocating an enclosing Advanced value does transfer its
 live payloads at the same offsets, without scanning slots or clearing the
 source. Pointers into the old region do not follow the relocation. A container
 must track its initialized range, destroy those objects in `drop`, and copy
-them explicitly if it offers a `copy` method. A `drop` makes a wrapper
-Advanced but does not stop a generated copy of its raw storage. Such an
-owner needs `[nocopy]` unless it implements a valid logical copy.
+them explicitly if it offers a `copy` method. A written `drop` makes a
+wrapper Advanced and stops a generated copy of its raw storage. Such an
+owner is copyable only when it implements a valid logical copy.
 Relocating an enclosing object that carries a live `[norelocate]` payload is
 undefined behavior, so an inline owner of such payloads should itself be
 `[norelocate]` (section 7.2).
@@ -2284,6 +2315,8 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `let b: Base = *p` through a base pointer | A slicing copy or move | Both are unchecked; in HUC an Advanced base part moves out and the derived fields stay behind |
 | `as<Base>(derived)` | `Base b = d;` or `Base b = std::move(d);` | HUC needs the cast; it ends an Advanced source and cleans up its derived part at once |
 | `struct [nocopy] S` | `S(const S&) = delete;` | The type still moves, by fixed relocation |
+| A written `drop` with no `copy` | A destructor with `S(const S&) = delete;` | C++ still generates the copy, which is deprecated there |
+| `fn [fieldcopy] drop` | A destructor with `S(const S&) = default;` | The generated copy is allowed again |
 | `struct [norelocate] S` | `S(S&&) = delete;` | Direct results still build in place; a written `copy` method stays allowed |
 | `drop x;` | No direct equivalent; ending the scope early | Runs cleanup now; a later use of `x` is a compile-time error |
 | `forget x;` | No direct equivalent; `release()` on an owning handle | Ends the whole object without cleanup |
@@ -2336,7 +2369,8 @@ The compiler must reject:
   applied to it or to one of its fields;
 - unary `&` applied to a non-place result, literal, type, or function symbol;
 - `ptr_as` with a source/target pair other than raw-pointer to raw-pointer,
-  raw-pointer to `usize`, or `usize` to raw-pointer;
+  raw-pointer to `usize`, `usize` to raw-pointer, or the pairs with a plain
+  function type (specification section 5.5);
 - `construct_at` or `destruct_at` with incorrect arity, a non-pointer or
   read-only pointer operand, or an invalid/incomplete pointee type;
 - `construct_at` with an incompatible initializer or ineligible Advanced source;
@@ -2386,9 +2420,7 @@ Useful warnings include:
   virtual `drop`;
 - `construct_at` given the address of the base part of a virtual structure;
 - an Advanced `take` whose source is its destination, or is written as a
-  path through it;
-- a generated `copy` used for a structure, or for a base part, whose written
-  `drop` has a body that is not empty.
+  path through it.
 
 Warnings do not turn HUC into a memory-safe language and may be disabled.
 

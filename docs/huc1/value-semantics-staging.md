@@ -116,22 +116,13 @@ slots, it reports the undefined behavior as a compile-time error
 original result position, and adds no temporary and no alias check.
 
 `Vector<T>` owns an allocation, but its fields are only a pointer and counts.
-Its `drop` does not prevent a generated shallow copy. The library writes an
-element-wise `copy` for copyable elements and emits `[nocopy]` otherwise.
-Omitting the method with `if1` alone would leave all fields copyable. The
-attribute entry uses ordinary staging (HUC1 specification section 5.5):
+Its written `drop` stops a generated shallow copy
+(HUC0 specification section 6.6). So the library only writes an
+element-wise `copy` for copyable elements, and omits it with `if1`
+otherwise. No attribute is needed:
 
 ```huc
-import1 compiler;
-
-fn vector_copy_attrs<>(can_copy: bool) -> compiler::Code {
-    if (can_copy) {
-        return compiler::local("");
-    }
-    return compiler::local("nocopy");
-}
-
-struct [#vector_copy_attrs(is_copyable<T>())] Vector<T: auto> {
+struct Vector<T: auto> {
     let mut data: mut T*;
     let mut length: usize;
     let mut capacity: usize;
@@ -166,7 +157,30 @@ struct [#vector_copy_attrs(is_copyable<T>())] Vector<T: auto> {
 ```
 
 `Vector<File>` is then valid and simply lacks the methods its element type
-can't support; only a use of a missing method is an error. Rust gets the same
+can't support; only a use of a missing method is an error.
+`is_copyable<Vector<File>>()` is false, because the structure has a written
+`drop` and no `copy`.
+
+A generic structure whose `drop` is correct for a field-by-field copy marks
+it once. The mark is only a permission, so one declaration serves every
+argument:
+
+```huc
+struct Logged<T: auto> {
+    let mut value: T;
+    let log: mut Log*;
+
+    fn [fieldcopy] drop(&mut self) -> void {
+        self.log->note("destroyed");
+    }
+}
+```
+
+`Logged<i32>` gets a generated `copy`. `Logged<File>` gets none, because its
+field cannot be copied. Neither is an error. The same holds for a base that
+depends on a parameter, and for a structure that writes its own `copy`
+under `if1` for some arguments: there the written method is used, and the
+mark is ignored. Rust gets the same
 effect from `impl<T: Clone> Clone for Vec<T>`. C++ declares the copy
 constructor of `std::vector<T>` for every `T`, so
 `std::is_copy_constructible_v<std::vector<std::unique_ptr<int>>>` is true and

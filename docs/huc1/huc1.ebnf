@@ -268,9 +268,10 @@ insertion-item    = "#", expression-1, ";" ;
    pub. *)
 
 (* A phase-expression-item evaluates its expression in the compiler; it must
-   have type void or never, and it inserts no code. An insertion-item's expression is
-   compiler code of type compiler::Code; the item inserts that code here (its
-   module parts after the insertion anchor). If the code has a hole, the next
+   have type void or never. It inserts no returned value; a module action that
+   it calls can still publish declarations. An insertion-item's expression is
+   compiler code of type compiler::Code; the item inserts that code here. A
+   code value holds local code only. If the code has a hole, the next
    source item must be a block-1, which fills it. Inside an @ or # operand,
    and in other compiler-only clauses, nested value calls need no further @.
    At compiler-call argument boundaries, runtime-dependent expressions instead

@@ -18,7 +18,8 @@ struct Count {
 struct [virtual] AbstractCounter {
     let mut entry: Count;
     fn [abstract] number(&self) -> i32;
-    fn [virtual] drop(&mut self) -> void {} // Does not block derived copy.
+    // The mark lets a derived structure copy this part in place.
+    fn [virtual, fieldcopy] drop(&mut self) -> void {}
 }
 
 struct Counter : AbstractCounter {

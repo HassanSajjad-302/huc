@@ -50,7 +50,8 @@ The following syntax and behavior describe language rules, not library proposals
 - constructors named `init`;
 - `copy` expressions, `copy` and `drop` methods, and the `drop` and `forget`
   statements;
-- the `[nocopy]` and `[norelocate]` type attributes;
+- the `[nocopy]` and `[norelocate]` type attributes, and `[fieldcopy]` on
+  `drop`;
 - family specialization with structural angle patterns;
 - `compiler::error(message)` for explicit compile-time diagnostics.
 
@@ -673,7 +674,7 @@ assignment, unchecked self-aliasing, and a complete image type, is in
 Fixed destructive relocation deliberately has no callback that can repair a
 value after its address changes. This matters for:
 
-- a structure that stores `this` in one of its own fields;
+- a structure that stores its own address in one of its fields;
 - an intrusive node referenced by address from neighboring nodes;
 - an object registered as callback user data in a C API;
 - a native object whose ABI requires a stable address.
@@ -1255,7 +1256,7 @@ if1 (building_linux) {
         return "linux";
     }
 } else {
-    &self branch is deliberately not valid HUC !!!
+    the skipped branch is deliberately not valid HUC !!!
     future_windows_syntax {
         tokens that the current parser does not understand;
     }
@@ -1825,7 +1826,7 @@ let1 prime_count: usize = primes.size(); // 25
 the vector through a pointer, exactly as it would at run time, and it remains a
 runtime function in HUC0. `extend_primes` names the `let1 mut`, so it is
 deferred. `primes.push(n)` is an ordinary method updating the vector through
-`this`.
+`self`.
 
 The vector's buffer is a compile-time allocation owned by `primes`, so it
 survives between the two calls, and the vector is destroyed at the end of the
@@ -2293,9 +2294,9 @@ Generated HUC0, with an illustrative concrete name for `Vector<Widget>`:
 fn sum_visible(widgets: Vector_Widget*) -> i32 {
     let mut total: i32 = 0;
     {
-        let __items_item: auto = (widgets);
+        let __items_item: Vector_Widget* = (widgets);
         for (let mut index: usize = 0; index < __items_item->size(); index += 1) {
-            let item: auto = __items_item->data() + index;
+            let item: Widget* = __items_item->data() + index;
             {
                 if (item->hidden()) {
                     continue;
@@ -2986,7 +2987,7 @@ Usefulness:
 - future structured generation can replace raw formatting without changing the
   two-stage architecture.
 
-`compiler::Text`, `compiler::format`, and construction of compiler-resident records
+`compiler::format` and construction of compiler-resident records
 belong to the future compiler-library proposal; this case study records the
 intended experience, not bootstrap API commitments beyond code values and `#`.
 

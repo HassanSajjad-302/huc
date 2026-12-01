@@ -675,7 +675,8 @@ section 4.1 does not make its emission demand-driven. Later optimization may
 remove unused runtime functions.
 
 Code inserted with `#` belongs to the body that contains the `#`, in that
-body's generation mode. Its module parts have a separate insertion anchor
+body's generation mode. A code value holds local code only. Module code is
+published by the module actions, which have a separate insertion anchor
 (section 3).
 
 ### 1.7.1 Value bindings and expression bindings
@@ -1522,9 +1523,10 @@ The module's declarations come from a versioned, inspectable generated
 interface unit loaded before user HUC1 modules, analogous to an always-included
 header. The explicit `import1 compiler` still binds its namespace and makes the
 phase dependency visible. The bootstrap interface declares only
-`compiler::Code`, its two local constructors, the void `compiler::module` and
-`compiler::module_before` actions, `compiler::expr(parameter)`,
-`compiler::is_expr_param(parameter)`, `compiler::emitting()`,
+`compiler::Text`, `compiler::Code`, its two local constructors, the void
+`compiler::module` and `compiler::module_before` actions,
+`compiler::expr(parameter)`, `compiler::is_expr_param(parameter)`,
+`compiler::is_writable(name)`, `compiler::emitting()`,
 `compiler::error(message)`, `compiler::allocate`, and `compiler::deallocate`;
 the object-model design remains separate.
 
@@ -1920,6 +1922,24 @@ module scope is compared within the same canonical namespace and resolved
 lexical naming context, not across different import aliases. Sharing must not
 change a lookup. Any other duplicate remains an ordinary duplicate-declaration
 error, reported with both origins.
+
+**A generated `let1` is never shared.** Its initializer runs in the compiler
+and may change compiler state, so sharing would hide whether it ran once or
+twice. A second generated module-level `let1` with the same name is a
+duplicate-declaration error, also when its tokens are identical:
+
+```huc
+fn ticket_decl<>() -> compiler::Text {
+    return "let1 ticket: i32 = next_ticket();";
+}
+
+@compiler::module(ticket_decl());
+@compiler::module(ticket_decl());   // error: `ticket` is declared twice
+```
+
+`next_ticket` runs once, for the first declaration. The error names both
+origins. A program that wants one such binding declares it once in its
+source, and the generated code names it.
 
 Sharing must not change a reported position either. A `source_file()` or
 `source_line()` value that is read through a shared declaration must be the
@@ -2561,7 +2581,9 @@ counts as a field. A true answer does not mean that a whole value of an
 abstract structure can exist.
 
 For a type that is not abstract, `is_copyable` is false for `[nocopy]` and for
-an Advanced structure without a written or generated `copy`. Default
+an Advanced structure without a written or generated `copy`. A structure
+with a written `drop` has a generated `copy` only when that `drop` is marked
+`[fieldcopy]` (HUC0 specification section 6.6). Default
 initialization is supported for scalars and pointers, structures with a
 written or generated zero-argument init, and arrays whose elements support
 it. Binding attribute `[nozero]` does not change the answer. Generated-copy
@@ -2615,9 +2637,12 @@ Without the first `if1`, `Tracked<File>` is invalid when `File` does not
 support copying, because its `copy` body is checked. With it, that
 specialization has no written `copy`; its inline `value: T` also prevents
 generation because `T` is not copyable. A pointer field would not impose
-that restriction. A pointer-backed owner that omits its deep-copy method must
-also prevent a shallow generated copy (see the
-[vector example](value-semantics-staging.md), section 1).
+that restriction, but the written `drop` does: it stops a shallow generated
+copy by itself (HUC0 specification section 6.6). So a pointer-backed owner
+that omits its deep-copy method needs nothing more (see the
+[vector example](value-semantics-staging.md), section 1). The `drop` of
+`Tracked` must not be marked `[fieldcopy]`: a generated `copy` would not
+count the new wrapper.
 The second `if1` omits `reset` when `T` cannot be default-initialized.
 
 `if1 (is_basic<T>())` can end a copied Basic source's lifetime without trying
@@ -2719,8 +2744,7 @@ fn [#gpu_attrs::kernel(Gpu)] saxpy<Gpu: bool>(...) -> void { ... }
 `fn saxpy(...)`.
 
 - **Result.** The inserted text must parse as zero or more attributes
-  separated by commas. The code value must be local code; module parts and
-  holes are diagnostics here.
+  separated by commas. A code value with a hole is a diagnostic here.
 - **Empty results.** The attributes from all entries form one list. An empty
   result contributes nothing, and its separator is dropped. If no attributes
   remain, the brackets are dropped too. HUC0 never contains `[]`.
@@ -2756,6 +2780,13 @@ changes to compiler state they make. Two identical calls run a builder twice.
 In evaluation mode, function and statement attributes are evaluated and
 checked, but they do not change what the call computes. Struct layout always
 comes from the canonical type.
+
+**`[fieldcopy]` belongs to the type.** The `drop` declaration in the
+prepared structure fixes the mark for that specialization, also when a `#`
+entry generates it. A later definition of the body must match. Running
+`drop` in a compiler call evaluates its attributes again, but that never
+changes what `is_copyable` reports
+(HUC0 specification section 6.6).
 ### 5.7 Ordinary overloads
 
 HUC1 permits overloading by arity and ordinary parameter types. HUC0 has no

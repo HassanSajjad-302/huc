@@ -898,12 +898,12 @@ value can reach C only by pointer, or through an export designed for it (section
 6.4).
 
 When a C API transfers ownership of a pointer or handle to HUC, wrap it in
-a structure whose `drop` releases it. Mark the wrapper `[nocopy]`, or write
-a `copy` that acquires ownership for the new wrapper. It can duplicate the
-resource or, for a reference-counted handle, retain the same handle once.
-Each wrapper can then release its own share without invalidating the other.
-A generated field-wise copy of the raw handle does neither; declaring
-`drop` does not prevent that copy (HUC0 specification section 6.6). The
+a structure whose `drop` releases it. That written `drop` stops a generated
+field-wise copy of the raw handle (HUC0 specification section 6.6). To
+make the wrapper copyable, write a `copy` that acquires ownership for the
+new wrapper. It can duplicate the resource or, for a reference-counted
+handle, retain the same handle once. Each wrapper can then release its own
+share without invalidating the other. The
 [value-semantics guide](value-semantics.md) shows resource-owning structures.
 
 ### 6.2 C-ABI functions
