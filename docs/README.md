@@ -23,6 +23,12 @@ Start with the [HUC0 README](huc0/README.md).
 | [C integration](huc0/c-integration.md) | C blocks, foreign names, types, calls, C-ABI functions, and exports |
 | [Grammar](huc0/huc0.ebnf) | Standalone runtime syntax |
 
+Under review, not adopted:
+[Covering what C can express](huc0/c-coverage-proposal.md) lists what C can
+express and HUC0 cannot, most important first: a restricted `goto`,
+`[uninit]` locals, `union`, thread-local globals, `switch`, and a closed
+`enum`.
+
 ## HUC1
 
 | Document | Scope |

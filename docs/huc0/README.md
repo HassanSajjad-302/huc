@@ -25,6 +25,14 @@ methods are in section 4.10, and function types are in section 4.11.
 All of these describe adopted design decisions. Open questions are identified
 explicitly; implementation milestones do not define different semantics.
 
+## Proposal under review
+
+- [Covering what C can express](c-coverage-proposal.md), most important
+  first: a restricted `goto` with labeled `break` and `continue`, `[uninit]`
+  locals, `union` as typed raw storage, thread-local globals, `switch` with
+  no fallthrough, a closed `enum`, and three small intrinsics. It also says
+  what to leave out, and compares each choice with other current languages.
+
 ## A small program
 
 Save this as `hello.huc0`:
