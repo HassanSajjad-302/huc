@@ -84,9 +84,9 @@ fn main() -> i32 {
     first = first.renew(); // Receiver transfer leaves no old value to destroy.
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish(); // Unchecked extraction, one cleanup.
-    construct_at(pointer, Ticket(3)); // Restore before first's tracked cleanup.
+    init_at(pointer, Ticket(3)); // Restore before first's tracked cleanup.
     let three: i32 = (*pointer).finish(); // Same rule as pointer->finish().
-    construct_at(pointer, Ticket(4));
+    init_at(pointer, Ticket(4));
     first.close(); // A tracked owned transfer, then explicit cleanup.
 
     let cell: Cell<i32> = Cell<i32>(7);

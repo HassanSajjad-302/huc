@@ -98,6 +98,9 @@ lifecycle-method-decl-0
    Forward structures have no attributes; forward functions have only callconv
    and export.
    impl members require bodies; lifecycle declarations must exist in the struct.
+   An init or a copy marked fieldwise ends at its semicolon and is complete
+   there: it has no initializer list and no body, in the struct or in an impl
+   (HUC0 specification sections 4.6 and 6.6).
    HUC0 has no ordinary overloads. Constructors are the sole exception.
 
    A base clause names one base structure, which must be marked base or
@@ -180,7 +183,8 @@ receiver          = [ "&" ], [ "mut" ], "self" ;
 (* Receivers occur only on member functions, first, without a type.
    No receiver means static. self and this are reserved; this is rejected
    with a migration hint.
-   drop/forget self require an owned mut self. Receiver-only overloads fail. *)
+   drop self and self.[active] require an owned mut self. Receiver-only
+   overloads fail. *)
 
 (* A slot's mut precedes its name; a pointee's mut stays inside the type.
    Variables and parameters always spell name: type. There is no auto form.
@@ -220,11 +224,11 @@ for-updates-0     = expression-0, { ",", expression-0 }, [ "," ] ;
 for-statement-0   = for-header-0, block-0 ;
 return-statement-0
                   = "return", [ expression-0 ], ";" ;
-end-statement     = ( "drop" | "forget" ), ( identifier | "self" ), ";" ;
+end-statement     = "drop", ( identifier | "self" ), ";" ;
 
-(* drop and forget are reserved statement keywords. The operand names one
-   local or by-value parameter; HUC0 specification section 7.6 gives the
-   remaining rules. *)
+(* drop is a reserved statement keyword. The operand names one local or
+   by-value parameter; HUC0 specification section 7.6 gives the remaining
+   rules. *)
 expression-statement-0
                   = expression-0, ";" ;
 
@@ -256,8 +260,15 @@ postfix-expression-0
                     { argument-list-0
                     | "[", expression-0, "]"
                     | ".", member-path-0
+                    | ".", "[", identifier, "]"
                     | "->", member-path-0 } ;
 member-path-0     = name, { "::", name } ;
+
+(* x.[active] names the active flag of a local; it is not a member. It
+   stands only as the whole destination of an assignment statement whose
+   right side is the literal true or false, as in x.[active] = false;.
+   active is the only name that the brackets accept, and it is not a
+   reserved word. HUC0 specification section 7.7 gives the rules. *)
 
 (* When a member path has more than one name, all but the last name a
    structure, and a call must follow: shape->Shape::describe() calls that
@@ -301,17 +312,17 @@ binary-op         = "||" | "&&"
    and T(), extracts the old value, then constructs T() in the source slot.
    Direct Advanced field and element sources use unchecked extraction, with
    the same permissions as *(&place) and no automatic cleanup-state changes.
-   construct_at(pointer, value) and destruct_at(pointer)
+   init_at(pointer, value) and drop_at(pointer)
    are compiler-known, non-overloadable ordinary call forms with unqualified
-   names. Semantic analysis checks their arity and operands. construct_at
+   names. Semantic analysis checks their arity and operands. init_at
    infers T from mut T*, treats value as an initializer for that slot rather
-   than a by-value parameter, and returns void. destruct_at requires mut T*
+   than a by-value parameter, and returns void. drop_at requires mut T*
    and returns void. They have no angle-delimited type operand.
    ptr_as has exactly one value operand. It permits raw-pointer to raw-pointer,
    raw-pointer to usize, and usize to raw-pointer casts; other pairs are rejected.
    size_of/align_of take no value operands and return target usize
    constants.
-   construct_at can end an old lifetime without cleanup; destruct_at still
+   init_at can end an old lifetime without cleanup; drop_at still
    requires a live pointee. Array literals have contextual or inferred types.
    volatile_load(pointer) and volatile_store(pointer, value) are compiler-known
    call forms as well; they infer T from the pointer.

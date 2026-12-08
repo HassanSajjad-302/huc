@@ -1,16 +1,16 @@
 module examples.array_inference;
 
-// Generated memberwise init, with fixed fields.
+// A fieldwise init is added: Point(x, y), for the two fixed fields.
 struct Point {
     let x: i32;
     let y: i32;
 }
 
-// Both memberwise Options(used) and default Options() are generated.
+// Both the fieldwise Options(used) and the default Options() are added.
 struct Options {
     let limit: i32 = 8;
     let mut used: usize;
-    let [nozero] mut scratch: u8[16];
+    let [noinit] mut scratch: u8[16];
 }
 
 fn sum<T: auto, N: usize>(values: T[N]) -> T {

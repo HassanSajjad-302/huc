@@ -41,7 +41,7 @@ for (const [file, text] of texts) {
 for (const [file, text] of texts) {
   if (file.startsWith('docs/huc0/') && /HUC1|huc1\//.test(text))
     report(file, 1, 'runtime documentation refers to staging');
-  if (/--(?:flattened|full)\b|bool flattened\s*=|\bfull_preprocessing\b|c-integration-proposal\.md|huc0-(?:full|simplification)-proposal\.md/.test(text))
+  if (/--(?:flattened|full)\b|bool flattened\s*=|\bfull_preprocessing\b|c-integration-proposal\.md|huc0-full-proposal\.md/.test(text))
     report(file, 1, 'obsolete proposal or input-mode reference');
   let fenced = false;
   for (const [i, line] of text.split('\n').entries()) {

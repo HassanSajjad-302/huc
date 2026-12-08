@@ -344,16 +344,12 @@ let cache: Cache = Cache(&logger);
 - **Initializer.** Any expression that may initialize a local of that type:
   a literal, an array literal, a constructor call, or any other call.
 - **No initializer.** A mutable global is default-initialized, as a mutable
-  local is (section 7.2). A fixed global needs an initializer.
+  local is (section 7.2). A fixed global needs an initializer. A mutable
+  global marked `[noinit]` is not initialized at all; see below.
 - **Names.** An initializer may use only names declared above it. So it can
   name earlier globals, and never later ones.
 
-`pub`, `mut`, and attributes such as `align` keep their meaning.
-`[nozero]` on a global has the meaning it has on a local (section 4.9.8).
-The program must write the scalar before it reads it, and a read before
-that is undefined behavior. The bytes may in fact be zero, but the program
-may not rely on that. No flag and no startup code is added, so such a global
-counts as one with a constant initializer. The rule to
+`pub`, `mut`, and attributes such as `align` keep their meaning. The rule to
 remember: **declare what you depend on first. It is initialized first and
 destroyed last.**
 
@@ -415,25 +411,48 @@ of these:
   `size_of<T>()` (section 6.7.4);
 - an arithmetic, bit, comparison, or logic operator applied to constants;
 - an array literal whose elements are constant;
-- a generated init of a Basic structure, when every argument is constant
-  and every field it fills in by itself is constant by this same test;
+- a constructor call that selects a fieldwise init (section 4.6), in a
+  Basic structure, when every argument is constant, and when everything
+  that the `init` fills in by itself is constant by this same test: the
+  base part, and each field that has no parameter;
 - default initialization that writes only zero and null.
+
+Default initialization of a structure is the call `T()` (section 4.6). So
+the entry for a fieldwise init also covers a global, a field, a base part,
+and an array element that has no initializer.
 
 Three things are never constant, wherever they stand:
 
-- a call of a written function, and so of a written `init`;
+- a call of a function, and a constructor call that selects any other
+  `init`: an ordinary one, or one in a structure that is not Basic;
 - a read of a global's value, also through its address: `&limit` is
   constant, and `*(&limit)` is not;
-- the default of a field whose type has a written `init`, because that
+- a default initialization that runs any other `init`, because that
   `init` runs even when nothing names it.
 
 ```huc
 struct Outer {
-    let mut inner: Inner;       // Inner has a written init
+    let mut inner: Inner;       // Inner's init is an ordinary one
+
+    fn [fieldwise] init(&mut self);
 }
 
 let value: Outer = Outer();     // a runtime initializer
 ```
+
+**The test reads the attribute, and never a body.** An ordinary `init` is
+never constant. That holds also when it only stores each parameter into
+the field of the same name and has an empty body, as the long form of a
+fieldwise init does (section 4.6). So a reader finds the answer in one
+word.
+
+- **The attribute is not enough by itself.** The structure must be Basic,
+  and the values must be constant, as the entry above says. So no value
+  that needs cleanup becomes data by this rule.
+- **A `[noinit]` field with no parameter is no step.** Nothing is stored.
+- **The test reads only text above the global.** A fieldwise init stands
+  in the structure body, and a structure is complete before a global of
+  its type is declared.
 
 Everything that fails the test is a **runtime initializer**. This is a rule
 of the language, and it does not depend on what an optimizer can fold. A
@@ -444,8 +463,37 @@ step and no shutdown step. The split changes only the cost. It does not
 change the order, or the rule about a global used too early.
 
 The `commands` table above is constant when `Command` is a Basic structure
-with a generated init: it holds only addresses of strings and functions.
-`counters` is constant too, because it is zero storage.
+and `Command(name, run)` selects a fieldwise init: it holds only addresses
+of strings and functions. `counters` is constant too, because it is zero
+storage.
+
+**A global that is built later.** `[noinit]` on a mutable global skips its
+initialization (section 4.9.8). The program builds the value itself, for
+example in `main`:
+
+```huc
+let [noinit] mut settings: Settings;    // no startup step
+
+fn main() -> i32 {
+    init_at(&settings, Settings(read_mode()));
+    return run();
+}                                       // destroyed after `main` returns
+```
+
+- **No startup step.** Nothing runs for the global before `main`, whatever
+  its type. So it counts as a global with a constant initializer. Its bytes
+  may in fact be zero, but the program may not rely on that.
+- **The compiler keeps no flag.** It treats the global as holding a value,
+  as it treats every global. The program builds the value before the first
+  use, in the way that section 4.9.8 gives for its type.
+- **Its place in the order is its declaration.** Building it is a use. So
+  the initializer of an earlier global must not build it, also not through
+  a function. A later initializer may build it, and so may `main`.
+- **Its destruction keeps its turn.** An Advanced `[noinit]` global is
+  destroyed in its turn after `main` returns, like every other global. So
+  it must hold a live value on every path that returns from `main`.
+- **A type that needs no cleanup needs no code at all.** Such a global may
+  be used in a build with no `main`.
 
 **Destruction.** After `main` returns, the globals are destroyed in the
 reverse of the order of initialization. Each step is what the end of a scope
@@ -468,14 +516,15 @@ The program must make sure of the following:
   `let held: File = log_file;` has the meaning of `*(&log_file)`. The global
   must be `mut`, and its type must be relocatable. Its slot is then inactive,
   and the compiler keeps no flag for it. Ordinary assignment does not repair
-  it, because assignment would first destroy the old value. `construct_at`
+  it, because assignment would first destroy the old value. `init_at`
   builds a new one.
 - **The slot must be live again before its next use and before its
-  destruction**, whichever comes first. The same holds after `destruct_at`.
+  destruction**, whichever comes first. The same holds after `drop_at`.
   The next use can come during shutdown, from the `drop` of a global
   declared later.
-- **The `drop` and `forget` statements do not take a global** (section 7.6).
-  They need a state that the compiler tracks, and a global has none.
+- **The `drop` statement and the active flag do not take a global**
+  (sections 7.6 and 7.7). They need a state that the compiler tracks, and a
+  global has none.
 - **Using a global after its destruction is undefined behavior.** This can
   happen only in the `drop` of a global declared earlier, which runs later.
 
@@ -511,6 +560,10 @@ the C runtime.
 - Running the shutdown step on `c::exit`. That would tie the order to the C
   runtime.
 - Storage for each thread.
+- A wider test for constant initializers: one that looks through an
+  ordinary `init` with an empty body, or that accepts a structure that is
+  not Basic. An empty container could then be data. The test would have to
+  follow every entry at every depth.
 
 ## 3. Lexical structure
 
@@ -554,9 +607,12 @@ range-based form; it uses a three-part, semicolon-separated header.
 without changing its source, or extracts an Advanced value and constructs a
 replacement in the source slot (section 6.6.1).
 
-`drop` and `forget` are reserved statement keywords (section 7.6). `copy` and
-`drop` are also lifecycle method names, so the declarations `fn copy(&self)` and
+`drop` is a reserved statement keyword (section 7.6). `copy` and `drop` are
+also lifecycle method names, so the declarations `fn copy(&self)` and
 `fn drop(&mut self)` have their own grammar forms, like `fn init`.
+
+`active` is an ordinary identifier, not a reserved keyword. It has a fixed
+meaning only inside the brackets of `x.[active]` (section 7.7).
 
 ### 3.2 Literals
 
@@ -630,7 +686,7 @@ uses them; line breaks do not replace them.
 ### 3.4 Core intrinsic names
 
 HUC intrinsics use unqualified compiler-known names, not `std::` names.
-`construct_at(pointer, value)` and `destruct_at(pointer)`
+`init_at(pointer, value)` and `drop_at(pointer)`
 use ordinary call syntax but cannot be overloaded or used as first-class
 function values. Semantic analysis checks their operands and argument counts.
 `as<T>` and `ptr_as<Target>` retain their explicit type operands. `ptr_as`
@@ -651,7 +707,7 @@ the position of their own call (section 3.5). They take no operands, and they
 cannot be overloaded or used as function values.
 
 Address-taking uses unary `&`, not a named intrinsic call. Section 6.7 specifies
-the manual-storage lifetime operations `construct_at` and `destruct_at`.
+the manual-storage lifetime operations `init_at` and `drop_at`.
 
 ### 3.5 Source location
 
@@ -817,8 +873,8 @@ struct [nocopy] Buffer {
 ```
 
 The compiler derives copying for Basic types field by field. Declaring a
-`copy` method makes the type Advanced so an ordinary fieldwise copy cannot
-bypass custom logical-copy behavior.
+`copy` method makes the type Advanced, so the ordinary copy of a Basic
+value cannot bypass custom logical-copy behavior.
 
 An Advanced value may be duplicated only by the explicit `copy` expression,
 when its type supports copying (section 6.6).
@@ -887,10 +943,12 @@ slot, not its pointee. If an integer address is needed, write
 `ptr_as<usize>(&place)` (section 5.5). This still evaluates the place once
 and applies the normal address-taking checks before casting the pointer.
 
-In particular, taking the address of a named Advanced root, or a field path
-through it, requires its tracked state to be Active (section 6.12). To manually
-reuse storage after a direct transfer, retain its pointer before the transfer,
-or use a byte array. Neither obtaining nor casting an address creates a live
+In particular, taking the address of a tracked local or parameter, or of a
+field or element path through it, requires its tracked state to be Active
+(section 6.12). A Basic local declared `[noinit]` is tracked too. To manually
+reuse storage after a direct transfer, retain its pointer before the
+transfer, set the active flag of the local first (section 7.7), or use a
+byte array. Neither obtaining nor casting an address creates a live
 value, extends storage lifetime, or changes automatic cleanup state.
 
 Each `mut` keeps its own meaning inside a structure. A fixed structure
@@ -938,7 +996,7 @@ structure may have one base, and it may have virtual methods (section 4.10).
 Construction selects an `fn init(...)`. A constructor expression
 `T(arguments)` constructs directly in the destination when it directly
 initializes a local, a constructor field entry, a by-value parameter, or a
-`return` result, is the value operand of `construct_at`, or supplies the
+`return` result, is the value operand of `init_at`, or supplies the
 replacement in Advanced assignment. No temporary `T` exists and no destructive
 relocation occurs between that constructor and its destination. This guaranteed
 destination construction lets `init` observe the final `&self` address; it is
@@ -952,14 +1010,16 @@ may use explicit destination pointers to preserve these guarantees.
 and default initialization establish every field before the body begins; the
 body may then mutate fields declared with `mut` before their names. Fixed
 fields are initialized by their declaration or initializer entry and cannot
-be assigned in the body.
+be assigned in the body. The one exception is a field marked `[noinit]`
+that has no entry: nothing establishes it, and the program builds it
+(section 4.9.8).
 
 An omitted mutable scalar initializes to zero, a mutable raw pointer
 to null, and a mutable structure through its zero-argument constructor. Fixed
 fields without declaration initializers must be initialized by each constructor.
 A mutable array default-initializes its elements in increasing index order.
-The `[nozero]` attribute skips omitted scalar zero/null defaults, including
-in arrays of scalars (section 4.9.8).
+The `[noinit]` attribute skips this default for a mutable field, of any
+type (section 4.9.8).
 
 **Initialization terms.** Default initialization is initialization when no
 value is supplied. Zero initialization is the scalar default: zero for a
@@ -968,7 +1028,9 @@ value. An explicit
 `= 0` is ordinary initialization from a value. A structure's default
 initialization invokes `T()`; an array applies the defaults to each element.
 Fixed fields and locals require explicit initialization. A global follows
-the rules of a local (section 2.2.2).
+the rules of a local (section 2.2.2). A fixed local marked `[noinit]` is the
+one exception: a later assignment gives it its value, once (section 7.2). A
+fixed field or global cannot be marked so (section 4.9.8).
 
 **Constructor entries.** Write `field = expression` in an initializer list:
 
@@ -986,39 +1048,120 @@ using the field's storage as the destination. The name before `=` names a
 field; the expression uses ordinary name lookup. Entries follow field
 declaration order and evaluate left to right. An omitted entry uses the
 field's declaration initializer or, for a mutable field, default initialization.
+A `[noinit]` field may have an entry, which builds it like any other field.
+With no entry it is left alone: nothing is stored and nothing is built.
 In a structure with a base, the first entry may be an expression with no name.
 It builds the base part (section 4.10.9).
 
-**Generated inits.** A structure with no declared `init` gets a generated
-memberwise init. It has one parameter per named field without a declaration
-initializer and without `[nozero]`, in declaration order, with that field's
-name and type. Advanced parameters are `mut` bindings so they can relocate
-into the fields. Other fields use their declaration initializers or remain
-unwritten when `[nozero]` applies. An initializer always takes precedence
-over `[nozero]`. Unnamed padding fields are not parameters. Fixed-field
-initialization requirements still apply. A memberwise init is not generated
-when it would relocate a `[norelocate]` field (section 6.13).
+**Declared inits.** A structure has the inits that it declares, and no
+others. The compiler adds none.
 
-It also gets a generated default init, with no arguments, if every named field
-has a declaration initializer or is mutable and can be default-initialized.
-Fields with declaration initializers use them; other fields use their defaults.
-The two generated inits overload by arity. If the memberwise init has no
-parameters, they are one function. Declaring any `init` suppresses both. A
-structure with a base gets no memberwise init (section 4.10.9).
+- `T(arguments)` selects one of the declared inits (section 7.5).
+- Default initialization runs the declared `init` that takes no arguments.
+- A structure that declares no `init` is still a valid type. It can be
+  named, pointed to, and measured with `size_of`. It cannot be built. A
+  constructor call `T(...)` is an error. So is every place that needs the
+  `init` with no arguments: a mutable local, field, global, or array
+  element with no initializer and no `[noinit]`; a base part with no base
+  entry; and `take` of an Advanced value (section 6.6.1).
+
+C types are not affected. A C type has no constructor (section 4.9.8).
+
+**The fieldwise init.** Many inits only pass each parameter to the field
+of the same name. `[fieldwise]` writes such an init in one line:
+
+```huc
+fn [fieldwise] init(&mut self, tag: i32, mut payload: HeapText);
+```
+
+A *fieldwise init* is an `init` marked `[fieldwise]`. The line does what
+this ordinary init does. This is its *long form*:
+
+```huc
+fn init(&mut self, tag: i32, mut payload: HeapText)
+    : tag = tag, payload = payload {}
+```
+
+These are two spellings of one init, and not two overloads. A structure
+declares one of them.
+
+- **The line is the whole definition.** It ends at its semicolon. It has
+  no entries and no body, and no `impl` defines it. An `init` without the
+  attribute that ends in a semicolon is a declaration that an `impl`
+  completes (section 4.6.3).
+- **It stands in the structure body,** and nowhere else. The attribute
+  takes no arguments.
+- **Each parameter names a field.** After the receiver, each parameter has
+  the name of a field that this structure declares itself. The parameters
+  stand in the order of those fields. A field may be left out.
+- **The field is declared above the init.** Names follow declaration
+  order, and name lookup does not wait for a later declaration
+  (section 2.2). So a parameter matches only a field that stands above
+  the init, as an entry of an ordinary init names only such a field. A
+  field below the init is a field without a parameter.
+- **Only the names are matched there.** A check that needs a complete
+  type waits until the structure is complete, as for any `init`
+  (section 4.6.2).
+- **A parameter that matches no field is an error,** also when it is the
+  last one. So a misspelled name is found, and it does not become an
+  argument that nothing uses. A field of a base and unnamed padding
+  cannot be matched. Neither can a field that is declared below the
+  init.
+- **The signature is written in full.** The attribute adds no parameter,
+  no type, and no `mut`. It removes only the entries.
+- **The long form is checked like any `init`.** A parameter converts to
+  the type of its field as in any entry. An Advanced parameter needs
+  `mut`, because its entry relocates it into the field. The argument of a
+  call goes into the parameter first, and never straight into the field.
+- **A field with a parameter gets its entry,** also when it has a
+  declaration initializer or is marked `[noinit]`.
+- **A field without a parameter follows the ordinary rules.** It gets its
+  declaration initializer or, for a mutable field, its default. A fixed
+  field with neither a parameter nor an initializer is an error. A
+  `[noinit]` field is left alone (section 4.9.8).
+- **There is no base entry.** So the base part is default-initialized, and
+  the base needs an `init` with no arguments. An init that passes
+  arguments to its base is written in the ordinary form (section 4.10.9).
+- **With the receiver alone, it is the init with no arguments:**
+  `fn [fieldwise] init(&mut self);`. Its long form is
+  `fn init(&mut self) {}`.
+- **Other function attributes may stand beside `fieldwise`,** as in
+  `fn [fieldwise, inline] init(&mut self, x: i32);`. The line is the
+  definition, and function attributes go on the definition
+  (section 4.6.3).
+
+An init that needs more is written in the ordinary form: another order of
+the arguments, a parameter that is not a field, or an entry that computes
+its value.
+
+At run time a fieldwise init and its long form do the same. They differ in
+one rule: the test for a constant initializer asks for a fieldwise init
+(section 2.2.2). A global that is built through a fieldwise init can have
+a constant initializer, and then it is sure to be data. A global that is
+built through an ordinary init has a runtime initializer, also when that
+init is the long form of a fieldwise one.
 
 ```huc
 struct Point {
     let x: i32;
     let y: i32;
+
+    fn [fieldwise] init(&mut self, x: i32, y: i32);
 }
-let point: Point = Point(1, 2); // generated memberwise init; no Point()
+let point: Point = Point(1, 2); // Point declares no init for Point()
 
 struct Options {
     let limit: i32 = 8;
     let mut used: i32;
+
+    fn [fieldwise] init(&mut self, used: i32);
+    fn [fieldwise] init(&mut self);
 }
-let mut options: Options; // generated default init: limit = 8, used = 0
+let mut options: Options; // the init with no arguments: limit = 8, used = 0
 ```
+
+The two inits of `Options` differ in their number of parameters, so a call
+selects by the number of its arguments (section 7.5).
 
 Methods and static functions may be defined inline or in `impl` blocks.
 Sections 4.6.2 to 4.6.4 define completion, member declarations, and receivers.
@@ -1118,20 +1261,21 @@ never ambiguous between a method call and a call of a function value held in
 a field (section 4.11.4).
 
 The structure must declare `init`, `copy`, and `drop` itself. Those declarations
-determine the type's category, copying support, and generated constructors.
+determine the type's category, its copying support, and its set of inits.
 An `impl` can supply their bodies, but cannot add a previously undeclared
 lifecycle member. Ordinary methods and static functions may instead be both
 declared and defined in an `impl`. A virtual method is declared in the
 structure too; an `impl` cannot add one (section 4.10.4).
 
 A body-less member declaration needs exactly one definition in an `impl` with
-the same signature, unless it is marked `[abstract]`. An abstract declaration
-is complete as written: it must not have a body, inline or in an `impl`. An
-`[override]` method in a derived structure is a separate declaration with its
-own body. `impl` blocks contain definitions, not body-less declarations,
-fields, or type attributes. Constructor entries and function attributes go on
-the definition; the declaration repeats only `callconv`, `virtual` or
-`override` on a virtual method, and `fieldcopy` on `drop` (section 6.6).
+the same signature, unless it is marked `[abstract]` or `[fieldwise]`. An
+abstract declaration is complete as written: it must not have a body, inline
+or in an `impl`. So are a fieldwise init (section 4.6) and a fieldwise copy
+(section 6.6). An `[override]` method in a derived structure is a separate
+declaration with its own body. `impl` blocks contain definitions, not
+body-less declarations, fields, or type attributes. Constructor entries and
+function attributes go on the definition; the declaration repeats only
+`callconv`, and `virtual` or `override` on a virtual method.
 
 Items are read sequentially. To call a later method, declare it in the
 structure. The compiler does not scan ahead for `impl` blocks. Changing a
@@ -1158,16 +1302,17 @@ receiver.
 Borrowed receivers transfer nothing and receive no cleanup on return. They are
 not tracked locals. Extracting an Advanced field through `&mut self` is
 unchecked pointer extraction; the method must restore the slot or otherwise
-arrange valid later use and cleanup. `drop self;` and `forget self;` are errors
-for borrowed receivers. Read-only access covers the object's fields, not objects
-reached through a writable pointer field: `*self.target = 5` may be valid even
-when `self.target = null` is not.
+arrange valid later use and cleanup. `drop self;` and an assignment to
+`self.[active]` (section 7.7) are errors for borrowed receivers. Read-only
+access covers the object's fields, not objects reached through a writable
+pointer field: `*self.target = 5` may be valid even when
+`self.target = null` is not.
 
 Owned receivers copy existing Basic values and relocate eligible existing
 Advanced values. An existing non-relocatable receiver is rejected. A named
 Advanced source needs binding `mut`. The parameter has ordinary tracked
-cleanup. Explicit `drop`, `forget`, and onward Advanced relocation need
-`mut self`; fixed `self` cannot be consumed again.
+cleanup. Explicit `drop`, an assignment to `self.[active]`, and onward
+Advanced relocation need `mut self`; fixed `self` cannot be consumed again.
 
 The receiver binds before ordinary arguments. `x.consume(x.field)` therefore
 uses an inactive root in the later argument when the receiver relocates `x`.
@@ -1277,7 +1422,7 @@ like a numeric literal (section 5.2.1):
 - **With a destination of array type**, the literal takes that type, and the
   count must equal `N`. The destination can be anything that gives a numeric
   literal its type: an initialization, assignment, argument, `return`,
-  `construct_at` value, or an element of an enclosing literal.
+  `init_at` value, or an element of an enclosing literal.
 - **Without one**, the literal takes its own type, `T[N]`, where `N` is the
   number of elements. `T` comes from the elements as if they were the
   operands of one operator (section 5.2.1, rule 1): typed elements must have
@@ -1447,17 +1592,18 @@ the range is a diagnostic:
   the same attribute given twice.
 - **Hints are hints.** `cold`, `likely`, `unlikely`, and `unroll` never change
   what a program means. `align`, `pack`, `bits`, `callconv`, `export`,
-  `nocopy`, `norelocate`, `fieldcopy`, `base`, `virtual`, `abstract`, and
+  `nocopy`, `norelocate`, `fieldwise`, `base`, `virtual`, `abstract`, and
   `override` do, so they are part of the declaration's type or signature.
 
 #### 4.9.4 Built-in attributes
 
 | Attribute | Applies to | Meaning | LLVM mapping |
 |---|---|---|---|
-| `nozero` | Scalar or scalar-array `let` | Leave omitted scalar defaults unwritten (section 4.9.8) | Omit default stores |
+| `noinit` | `let` with no initializer: a local, or a mutable field or global | Skip the initialization; the value is built later (section 4.9.8) | Omit the default stores and the call to `init` |
 | `nocopy` | `struct` | Forbid `copy`; the type is Advanced (section 6.6) | None |
 | `norelocate` | `struct` | Forbid relocation; the type is Advanced (section 6.13) | None |
-| `fieldcopy` | `drop` declaration | This `drop` does not stop the generated `copy` (section 6.6) | None |
+| `fieldwise` | `init` in a structure body | Each parameter initializes the field of the same name. The line has no entries and no body (section 4.6) | None |
+| `fieldwise` | `copy` declaration in a structure body | The `copy` goes field by field. The line has no body (section 6.6) | None |
 | `base` | `struct` | Other structures can derive from it (section 4.10.1) | None |
 | `virtual` | `struct` with no base | Start a virtual hierarchy: a hidden pointer, and virtual methods (section 4.10.1) | A pointer at offset 0, and one read-only table for each structure |
 | `virtual`, `abstract`, `override` | Method of a virtual structure | Add a virtual method, add one with no body, or replace an inherited one (section 4.10.4) | A table entry |
@@ -1542,13 +1688,16 @@ struct [pack(1)] Record {
 ```
 
 Ordinary natural alignment is not protected. A plain `u64` field in a
-`pack(1)` struct is allowed and becomes under-aligned.
+`pack(1)` struct is allowed. It becomes under-aligned on every target where
+`u64` needs an alignment above 1.
 
 A field is *under-aligned* when its alignment after the cap is smaller than its
-type's alignment. Reading and writing an under-aligned field by name is
-allowed; the compiler emits unaligned loads and stores. Forming its address is
-a diagnostic. That includes `&` on the field or on anything inside it, and
-calling a method on it. Copy the value into a local first.
+type's alignment. Alignment is a fact of the target (section 6.7.4), so a
+field can be under-aligned on one target and not on another. Reading and
+writing an under-aligned field by name is allowed; the compiler emits
+unaligned loads and stores. Forming its address is a diagnostic. That
+includes `&` on the field or on anything inside it, and calling a method on
+it. Copy the value into a local first.
 
 The compiler would also need the field's address to run a constructor or a
 destructor on it, so two more rules apply:
@@ -1704,35 +1853,201 @@ Thread-block clusters exist only on NVIDIA Hopper (`sm_90`) and later. On a
 target without clusters, no launch can exceed `K`, so a positive `K` has no
 effect. LLVM's `maxclusterrank` is emitted only for targets with clusters.
 
-#### 4.9.8 Skipping scalar defaults
+#### 4.9.8 Skipping initialization
 
-`[nozero]` applies to a `let` of scalar type or an array of scalars, including
-nested arrays. Scalars are integers, floating types, `bool`, `c8`, raw
-pointers, and function values. Other types are a diagnostic. It does not change
-the type or its Basic/Advanced category.
+`[noinit]` skips the initialization of a `let` that has no initializer. The
+place gets its value later. That is all the attribute does, in each of the
+three places where it may stand:
 
-When an initializer is omitted where omission is allowed, leave the scalar
-bytes unwritten instead of zero-initializing them. Explicit declaration or
-constructor-entry initializers still run normally. This attribute does not
-remove a fixed binding's obligation to be initialized. It does not suppress
-any user-written constructor.
+| Place | Allowed on | What the compiler knows |
+|---|---|---|
+| Local | A mutable or a fixed local, of any type | That no value is there yet. It tracks the local (section 7.2) |
+| Field | A mutable field, of any type | Nothing. It treats the field as holding a value |
+| Global | A mutable global, of any type | Nothing. It treats the global as holding a value |
+
+No store is made and no `init` runs, so the type needs no zero-argument
+`init`. The attribute does not change the type or its Basic/Advanced
+category.
 
 ```huc
-let [nozero] mut buffer: u8[65536];
-let count: isize = read(descriptor, &buffer[0], 65536);
+let [noinit] mut shape: Shape;               // a local: no value yet
+if (round) {
+    shape = Shape(radius);                   // built in place
+} else {
+    shape = make_square(side);
+}
+draw(&shape);                                // valid: every path built it
 
+struct Frame {
+    let mut count: usize;
+    let [noinit] mut points: Point[1024];    // no store when a Frame is built
+
+    fn [fieldwise] init(&mut self);
+}
+
+let [noinit] mut settings: Settings;         // a global: no startup step
+```
+
+These are errors:
+
+- **`[noinit]` on a fixed field or global.** Nothing may write it later.
+  The compiler does not track a field or a global, so it could not check
+  one assignment as it does for a local.
+- **`[noinit]` beside a declaration initializer.** The initializer gives
+  the value. An initializer entry for a `[noinit]` field stays valid
+  (section 4.6).
+- **`[noinit]` on a parameter.** The argument gives the value.
+
+**A local.** The compiler knows that no value is there: the local starts
+Inactive (section 6.12). The first whole assignment builds the value in
+place. Before that, a use is a compile-time error, and leaving the scope
+destroys nothing. Section 7.2 gives these rules, also for a fixed local.
+Section 7.7 says how the program sets the flag of a mutable local itself,
+for a value that is built through a pointer.
+
+**A field and a global.** They have no active flag, with or without this
+attribute. The compiler treats them as it always does: as places that hold
+a value. The program has one duty: build the value before it is used, and
+before its cleanup is reached.
+
+| Place | Where its cleanup is reached |
+|---|---|
+| Field | The destruction of the enclosing value |
+| Global | Its turn in the shutdown order, after `main` returns (section 2.2.2) |
+
+So a value is built in two ways under one attribute. A local has a flag,
+and the compiler waits for the first assignment. A field and a global have
+none, and the program builds the value itself. The address of the place may
+be taken at once, where the place has one. A bit-field and an under-aligned
+field still have none (section 4.9.5).
+
+**What counts as a value.** Two kinds of data differ:
+
+| Type | How a value comes to be there | Copying or relocating the enclosing value |
+|---|---|---|
+| A scalar, a C type, or an array of these | A store. Nothing has to be built | Allowed. Unwritten data travels along |
+| A HUC structure, Basic or Advanced | It must be built, by `init_at` or by an assignment that builds | Undefined behavior while it is not built |
+| An array of HUC structures | Every element must be built. This holds for nested arrays too | Undefined behavior while an element is not built |
+
+- **A scalar gets its value from a store.** Scalars are integers, floating
+  types, `bool`, `c8`, raw pointers, and function values. `*p = 42` and
+  `init_at(p, 42)` do the same thing. C code that writes through the
+  pointer does it too.
+- **A C type has no constructor in C either** (section 9). So a C function
+  that fills in a structure has done all there is to do.
+- **Without a store, scalar data is unwritten.** That holds at the
+  declaration, and again after `drop` or `drop_at` ended the value.
+  Reading unwritten scalar data is undefined behavior. Copying or
+  relocating a structure or an array as a whole may carry unwritten data
+  without reading it as scalar values, so a half-filled buffer may be
+  transferred.
+- **A HUC structure is not built field by field.** Writing its fields one
+  by one is not construction. A virtual structure also needs its hidden
+  pointer, and an `init` may do more than store fields. This holds for a
+  Basic structure too.
+- **An assignment to a local builds the value, unless the compiler knows
+  that the local is Active.** Where the local is Inactive, nothing is
+  destroyed first. Where it is MaybeActive, an Advanced assignment asks
+  the active flag at run time. In both cases the hidden pointer of a
+  virtual structure is set (section 4.10.11).
+- **Everywhere else the compiler takes an object to be there already:** in
+  a field, in a global, and in a local that is known to be Active. An
+  assignment there builds only a Basic structure that is not virtual. An
+  Advanced structure needs `init_at`, because the assignment would
+  first destroy an object that is not there. A virtual structure needs it
+  too, because only construction sets the hidden pointer.
+
+**A Basic field or global.**
+
+- Scalar data is unwritten until the program stores it.
+- A Basic HUC structure is not there yet, because no `init` ran. The
+  program builds it before it uses it, and before the enclosing value is
+  copied or relocated.
+- Nothing is ever destroyed, so no cleanup can come too early. A use still
+  can.
+
+**An Advanced field or global** holds no live value until the program
+builds one, and the compiler does not know that. The place starts as an
+inactive slot (section 6.4):
+
+- Build the value with `init_at(&place, value)`, or pass the address
+  to a function that does.
+- Do not assign before the value is built. An assignment first destroys the
+  old value, and there is none.
+- Build it before its first use, and before its cleanup is reached. For a
+  field, that is also before the enclosing value is copied or relocated.
+- Breaking one of these rules is undefined behavior. The compiler adds no
+  check and no flag.
+
+These are the rules that hold after a value was moved out of a field or a
+global. A `[noinit]` place simply starts in that state.
+
+**Copying the enclosing value.** A copy can build a destination. It cannot
+supply a source that is not there. So copying or relocating a value is
+undefined behavior while it holds a HUC structure that was not built. That
+covers the ordinary copy of a Basic value, a `copy` expression, and a
+relocation. This is the rule for an inactive slot (section 6.4), and here
+it covers a Basic structure too. The compiler does not check it.
+
+```huc
 struct Packet {
     let mut length: usize;
-    let [nozero] mut payload: u8[1500];
-    fn init(&mut self) {
-        // length is zero-initialized; payload remains unwritten.
+    let [noinit] mut payload: u8[1500];      // scalar data
+}
+
+let again: Packet = packet;          // fine: unwritten bytes may travel
+let other: Frame = frame;            // undefined behavior while only ten
+                                     // of the 1024 points were built
+init_at(&slot, copy source);         // fine when `source` is live
+```
+
+A `copy` method does not change this rule: `copy frame` is undefined
+behavior while a point is not built, whatever that method reads.
+So a `[noinit]` array of HUC structures suits a value that is fully built
+before it is copied or relocated. A container that is only partly filled
+keeps its elements in an aligned byte array instead (section 6.7.5):
+
+- Unused bytes are not fields that were not built, so they may travel.
+- Its `copy` has a body, which builds the live elements in new storage,
+  one by one.
+- That `copy` makes the container Advanced, so an ordinary binding does
+  not copy it. Where relocation is valid, it carries the live elements
+  along. It is undefined behavior while the storage holds a live element
+  of a non-relocatable type (section 6.13).
+
+**In a structure.** An `init` may build a `[noinit]` field with an
+initializer entry, or in its body:
+
+```huc
+struct Link {
+    let [noinit] mut reader: Reader;
+    let [noinit] mut writer: Writer;
+
+    fn init(&mut self, path: c8*) {
+        let pipe: Pipe = open_pipe(path);    // one call gives both ends
+        init_at(&self.reader, Reader(pipe.read_end));
+        init_at(&self.writer, Writer(pipe.write_end));
     }
 }
 ```
 
-Reading an unwritten scalar value is undefined behavior. Copying or relocating
-a structure or array as a whole may carry unwritten bytes without reading
-them as scalar values; a half-filled buffer may therefore be transferred.
+- **A fieldwise init** leaves a `[noinit]` field alone, unless a parameter
+  names the field (section 4.6).
+- **Every `init` decides for itself.** The compiler does not look into a
+  body. An `init` that leaves an Advanced field for later is the author's
+  responsibility. That holds for a fieldwise init too.
+- **Enclosing structures follow the ordinary rules.** A structure that
+  holds a `Link` gives that field a value in one of the usual ways: a
+  declaration initializer, an initializer entry, or a zero-argument `init`
+  of `Link`, if `Link` declares one. `take` needs a zero-argument `init`,
+  as it always does (section 6.6.1).
+
+**Storage that the compiler never destroys.** `[noinit]` removes the
+initialization and keeps the cleanup. A field or a global that holds a
+value only some of the time is something else: an aligned byte array, in
+which the program builds and destroys the value itself (section 6.7.5). A
+global that should not be destroyed at shutdown can keep a pointer
+(section 2.2.2).
 
 ### 4.10 Inheritance and virtual methods
 
@@ -1749,6 +2064,8 @@ extern "C" {
 
 struct [virtual] Shape {
     let name: c8*;
+
+    fn [fieldwise] init(&mut self, name: c8*);
 
     fn [abstract] area(&self) -> f64;
 
@@ -1804,7 +2121,7 @@ The design has nine rules:
    pointer to a `[base]` structure acts on the base part. The compiler does
    not check whether the object is a derived one. That is the programmer's
    job, as with other pointer hazards in HUC.
-8. **Destruction is dynamic only on request.** `destruct_at` through a base
+8. **Destruction is dynamic only on request.** `drop_at` through a base
    pointer destroys the base part. When a virtual structure marks its `drop`
    as `[virtual]` too, it destroys the whole object.
 9. **Construction goes base first, and destruction goes derived first.** While
@@ -2017,7 +2334,9 @@ abstract structure:
 
 - must be a `[base]` structure. So a leaf that forgets to override an abstract
   method is an error at its own definition;
-- cannot be the type of a local, parameter, result, field, or array element;
+- cannot be the type of a local, parameter, result, field, or array element.
+  The one exception is the result type of its own fieldwise copy
+  (section 4.10.11);
 - cannot be constructed with `Shape(...)`, except in the base entry of a
   derived structure's `init` (section 4.10.9);
 - can be pointed to, and `size_of<Shape>()` works.
@@ -2031,8 +2350,7 @@ structure's `[virtual]` attribute decides it.
   structure body. An `impl` cannot add one.
 - The body of a `[virtual]` or `[override]` method may be inline, or in an
   `impl` in the same file. Its definition in the `impl` repeats the attribute,
-  as for `callconv`. The same holds for a `drop` marked `[virtual]` or
-  `[fieldcopy]`. An
+  as for `callconv`. The same holds for a `drop` marked `[virtual]`. An
   `[abstract]` method has no such definition (section 4.6.3).
 
 #### 4.10.5 Which calls dispatch
@@ -2167,6 +2485,8 @@ abstract:
 struct [virtual] Account {
     let mut balance: i64;
 
+    fn [fieldwise] init(&mut self, balance: i64);
+
     fn [virtual] fee(&self) -> i64 { return 0; }
 }
 
@@ -2288,8 +2608,8 @@ The second rule describes the object when the operation has finished. While an
   own cleanup, which is never dispatched here, and builds the replacement in
   place. The derived fields are not touched, and the object keeps its dynamic
   type.
-- **`construct_at` builds exactly its pointee type.** For `p: mut Account*`,
-  `construct_at(p, Account(5))` sets the hidden pointer to `Account`'s table.
+- **`init_at` builds exactly its pointee type.** For `p: mut Account*`,
+  `init_at(p, Account(5))` sets the hidden pointer to `Account`'s table.
   It does not read the old hidden pointer, and it runs no old cleanup, whether
   the slot is fresh, inactive, or live (section 6.7.1). When `p` points to the
   base part of a `Savings`, the result at `p` is an `Account`. It is not a
@@ -2301,8 +2621,8 @@ The second rule describes the object when the operation has finished. While an
   object's hidden pointer back. The object stays what it was.
 - **`copy` is not virtual.** `copy *account` gives exactly an `Account`. A
   Basic `Account` is copied as usual. An Advanced `Account` uses its own
-  written or generated `copy` method (section 4.10.11).
-- **Destruction follows the same rule.** `destruct_at(account)` cleans up the
+  `copy` method (section 4.10.11).
+- **Destruction follows the same rule.** `drop_at(account)` cleans up the
   `Account` part only. A `drop` marked `[virtual]` changes that: it then
   destroys the whole object (section 4.10.10).
 
@@ -2317,7 +2637,7 @@ fn examples(account: mut Account*, savings: mut Savings*) -> void {
     let c: Account = *as<Account*>(savings); // The same slice of a leaf.
     let fee: i64 = b.fee();         // Account's fee, whatever *account is.
     *account = Account(5);          // Replaces the part; a Savings stays one.
-    destruct_at(account);           // The Account part only (4.10.10).
+    drop_at(account);               // The Account part only (4.10.10).
 }
 ```
 
@@ -2335,24 +2655,24 @@ fn examples(account: mut Account*, savings: mut Savings*) -> void {
   For an Advanced structure this needs writable access, and it moves the part
   out in the same way. On a place of a derived type, the call needs a
   conversion instead (section 4.10.8).
-- `destruct_at` through a base pointer cleans up only the base part, unless
+- `drop_at` through a base pointer cleans up only the base part, unless
   `drop` is virtual. The derived `drop` and the derived fields are skipped,
   so whatever they own leaks (section 4.10.10).
 
 **A moved-out base part cannot be repaired in a virtual hierarchy.** In a
 plain hierarchy the base part is repaired like a field: build a new value
-there with `construct_at` before the object is used or destroyed again
+there with `init_at` before the object is used or destroyed again
 (section 6.4). In a virtual hierarchy the same code does something else:
 
 ```huc
 // Base is Advanced, and `object` is a local of a structure derived from it.
 let old: Base = *as<mut Base*>(&object);    // Moves the base part out.
-construct_at(as<mut Base*>(&object), Base(5));
+init_at(as<mut Base*>(&object), Base(5));
 // Plain hierarchy: object is repaired.
 // Virtual hierarchy: object is no longer of its derived structure.
 ```
 
-`construct_at` cannot know that its storage is part of a larger object. It
+`init_at` cannot know that its storage is part of a larger object. It
 sets the hidden pointer to `Base`'s table, as it does in fresh storage.
 Three things follow:
 
@@ -2360,14 +2680,14 @@ Three things follow:
   base value out and leaves a default one, and the object stays what it was. It
   needs a zero-argument `init` in the base. An object whose base has none
   cannot give up its base part and stay the same object.
-- **`*p = value` and `construct_at(p, value)` differ**, for a Basic base too.
-  The assignment keeps the object's hidden pointer. `construct_at` sets it to
+- **`*p = value` and `init_at(p, value)` differ**, for a Basic base too.
+  The assignment keeps the object's hidden pointer. `init_at` sets it to
   the table of the pointee type.
 - **A helper that moves a value out through a `mut T*` and builds it back
-  with `construct_at`** treats its objects as exactly `T`. It must not be
+  with `init_at`** treats its objects as exactly `T`. It must not be
   given base pointers to derived objects.
 
-**What is left after `construct_at` built only a base.** The old object is no
+**What is left after `init_at` built only a base.** The old object is no
 longer an object of its derived structure:
 
 - Its derived fields stay live. The program may still read, assign, move out,
@@ -2378,17 +2698,18 @@ longer an object of its derived structure:
   behavior. So are a whole-value operation on it and destroying it whole.
   That includes its automatic cleanup as a local or as a part of an enclosing
   object.
-- That cleanup can be cancelled with `forget`, on the mutable local or
-  by-value parameter that is the old object or that contains it
-  (section 7.6). `forget` cleans up nothing: not the new base, and not the
-  fields left behind. The other way is to build a whole derived object again.
-- A whole derived object is built again with `construct_at` through a pointer
+- That cleanup can be cancelled by setting the active flag to false, as in
+  `owner.[active] = false;`, on the mutable local or by-value parameter
+  that is the old object or that contains it (section 7.7). The statement
+  cleans up nothing: not the new base, and not the fields left behind. The
+  other way is to build a whole derived object again.
+- A whole derived object is built again with `init_at` through a pointer
   to the derived structure. That ends the fields left behind without cleanup
   (section 6.7.1), so clean them up first.
 
-Implementations are encouraged to warn when `construct_at` is given the
+Implementations are encouraged to warn when `init_at` is given the
 address of the base part of a virtual structure, as in
-`construct_at(as<mut Base*>(&object), value)` (section 8.4).
+`init_at(as<mut Base*>(&object), value)` (section 8.4).
 
 **The base part of a named object.** Whole-value operations on it go through
 the pointer cast of section 4.10.6:
@@ -2400,7 +2721,7 @@ the pointer cast of section 4.10.6:
 | Replace it | `*as<mut Base*>(&object) = value;` |
 | Take it | `take *as<mut Base*>(&object)` |
 | Copy it | `copy *as<Base*>(&object)` |
-| Build over it | `construct_at(as<mut Base*>(&object), value)` |
+| Build over it | `init_at(as<mut Base*>(&object), value)` |
 
 `as<Base*>(&object)` is enough where the base part is only read. `copy`
 only reads it, and so does every read of a Basic base part. The other rows
@@ -2462,7 +2783,7 @@ A derived value never converts to a base value by itself. Write
 bases that is not abstract, and the result is exactly that base. The cast is
 required for Basic and Advanced values alike:
 
-- Initialization, assignment, argument passing, return, and `construct_at`
+- Initialization, assignment, argument passing, return, and `init_at`
   never convert a value up. Overload resolution does not either: an `init`
   that takes a base value does not match a derived argument (section 7.5).
 - Both arms of `?:` must have one type. Convert an arm with `as` if needed.
@@ -2493,6 +2814,8 @@ transferred, so the conversion uses up the whole source:
 ```huc
 struct [base, nocopy] Handle {
     let fd: i32;
+
+    fn [fieldwise] init(&mut self, fd: i32);
 
     fn drop(&mut self) -> void {
         c::close(self.fd);
@@ -2586,7 +2909,9 @@ C++ writes the same thing in the same place:
   constructor expression. For an abstract base it must be one, because no
   other value of that type can exist.
 - **Leaving it out.** The base part is then default-initialized with its
-  zero-argument `init`. If the base has none, the entry is required.
+  zero-argument `init`. If the base has none, the entry is required. A
+  zero-argument `init` of the base is enough also when the base is
+  abstract: building the part makes no separate base value.
 
 **Order, and the dynamic type during `init`.** Construction order is: the base
 part, then the structure's own fields in declaration order, then the `init`
@@ -2606,17 +2931,16 @@ If the method is abstract in that structure, there is nothing to call. A direct
 call to it from that structure's own `init` or `drop` is a compile-time error.
 Reaching it indirectly, through another method, is a `panic`.
 
-**Generated inits.**
+**Inits in a hierarchy.**
 
-- A `[base]` structure with no base keeps its generated inits (section 4.6).
-  For an abstract structure, they are usable only in a base entry.
-- A structure with a base gets no generated memberwise init. It gets the
-  generated default init when its base part and its own fields can all be
-  default-initialized. For the base part, a zero-argument `init` is enough,
-  also when the base is abstract: building the part makes no separate base
-  value.
 - `init` is not inherited. `Circle(...)` uses only the inits that `Circle`
-  declares or generates.
+  declares.
+- An abstract structure may declare inits. They are usable only in a base
+  entry.
+- A fieldwise init has no base entry (section 4.6). Its parameters name
+  only the structure's own fields, and the base part is
+  default-initialized. An init that passes arguments to its base is
+  written in the ordinary form, as `Circle` does above.
 
 #### 4.10.10 Destruction
 
@@ -2628,12 +2952,12 @@ part is destroyed last. C++ uses the same order.
 - **Exact places are destroyed directly.** This covers locals, fields, array
   elements, and the `drop` statement. Such an object is always destroyed
   whole.
-- **`destruct_at(p)` uses the declared type of `*p`.** It is a direct call.
+- **`drop_at(p)` uses the declared type of `*p`.** It is a direct call.
   When `p` points to a `[base]` structure and the object is a derived one,
   only the base part is cleaned up. This is slicing (section 4.10.7): the
   derived `drop` and the derived fields are skipped, and whatever they own
   leaks.
-- **A `drop` marked `[virtual]` makes `destruct_at` dynamic.** It then finds
+- **A `drop` marked `[virtual]` makes `drop_at` dynamic.** It then finds
   the object's dynamic type and destroys the whole object:
 
 ```huc
@@ -2646,7 +2970,7 @@ struct [virtual] Shape {
 }
 
 fn delete_shape(shape: mut Shape*) -> void {
-    destruct_at(shape); // Runs the cleanup of the object's real type.
+    drop_at(shape); // Runs the cleanup of the object's real type.
     c::free(ptr_as<mut u8*>(shape));
 }
 ```
@@ -2657,23 +2981,23 @@ The rules for a virtual `drop`:
   (section 4.10.4). A plain structure has no table to find the real type with.
   The body may be empty.
 - It covers `Shape` and every `[base]` structure derived from it:
-  `destruct_at` through a pointer to any of them is dynamic. A pointer to a
+  `drop_at` through a pointer to any of them is dynamic. A pointer to a
   leaf is exact, so its destruction stays a direct call.
 - It does not reach upward. If `Polygon` marked its `drop` and `Shape` did
-  not, `destruct_at` through a `Shape*` would still clean up only the `Shape`
+  not, `drop_at` through a `Shape*` would still clean up only the `Shape`
   part.
 - Derived structures write their `drop` as usual, with no attribute. A derived
   structure with no `drop` is covered too. Marking `drop` again below a
   virtual `drop` is an error.
 - A virtual `drop` is a `drop`, so the structure is Advanced
-  (section 4.10.11). Like every written `drop`, it stops the generated
-  `copy` unless it is also marked `[fieldcopy]` (section 6.6).
+  (section 4.10.11). It can then be copied only when it declares a `copy`
+  (section 6.6).
 - The pointer to free is the base pointer, because the base part is at
   offset 0.
 
 **Why a virtual structure does not get this automatically.** It already holds
 the hidden pointer, so automatic dynamic destruction would cost no memory. It
-would still cost time in one case: `destruct_at` through a pointer to a
+would still cost time in one case: `drop_at` through a pointer to a
 `[base]` structure, when the object is exactly that structure. A container
 that holds such a structure by value would pay one call through the table for
 each element it destroys. HUC charges nothing that the program did not ask
@@ -2684,7 +3008,7 @@ destructor is virtual only when the class says so.
 object through a base pointer skips the derived cleanup. In C++, `delete`
 through such a pointer is undefined behavior. In HUC the result is defined:
 the base part is destroyed, and the rest leaks. Implementations are encouraged
-to warn when `destruct_at` is used through a pointer to a virtual `[base]`
+to warn when `drop_at` is used through a pointer to a virtual `[base]`
 structure that has no virtual `drop` (section 8.4).
 
 A plain hierarchy cannot ask for dynamic destruction. If objects of different
@@ -2712,39 +3036,78 @@ structure Advanced. A virtual `drop` does, because it is a `drop`.
   is the base part of a derived object. This is a rule about the result. It
   does not say which bytes to skip: a Basic copy between exact objects of one
   type may copy the whole representation.
-- **A generated `copy` method** copies the base part first, and then the
+- **An assignment that builds sets the hidden pointer.** A whole assignment
+  to a local builds the value, unless the compiler knows that the local is
+  Active (section 6.12). An assignment that builds sets the hidden pointer,
+  as every construction does. A Basic local keeps no active flag at run
+  time. So where its state is MaybeActive, the assignment sets the hidden
+  pointer on every path. In a field, a global, or a local that is known to
+  be Active, the compiler takes an object to be there, and an assignment
+  keeps its hidden pointer (sections 4.9.8 and 4.10.7).
+- **A fieldwise copy** copies the base part first, and then the
   structure's own fields in declaration order (section 6.6). No `init` is
-  called.
-  - A base that is not abstract must support copying. Its part is copied as a
-    field of that type would be.
-  - An abstract base cannot declare `copy`, because the method would return a
-    whole value of it. Its part is copied in place instead. A Basic part is
-    simply copied. An Advanced part must meet the five conditions for a
-    generated `copy` method in section 6.6, as if it were not abstract, and
-    it is then copied field by field. Its own base part is tested in the same
-    way.
+  called. How the base part is copied depends on the base:
+
+  | Base | How its part is copied |
+  |---|---|
+  | Not abstract | As a field of that type would be. So the base must support copying |
+  | Abstract, with a Basic part | The part is simply copied |
+  | Abstract, with an Advanced part | The base must declare a fieldwise copy itself. Its part is then copied in place, field by field |
+
+  - **An abstract structure may declare a `copy` only as a fieldwise
+    copy.** A `copy` with a body would return a whole value, and no whole
+    value of an abstract structure exists. So in an abstract structure the
+    declaration means one thing only: a derived structure may copy this
+    part. A `copy` expression on the abstract type itself stays an error.
+  - **The declaration names its own structure as the result,** because the
+    signature of `copy` is fixed. An abstract structure cannot be a result
+    type anywhere else (section 4.10.4), and nothing ever calls this
+    declaration for a whole value.
   - This in-place copy never makes an abstract value, and it never goes
-    around `[nocopy]`. A written `drop`, also a virtual one, prevents it
-    unless that `drop` is marked `[fieldcopy]` (section 6.6). For example,
-    an abstract base may declare an empty virtual `drop` only to make
-    destruction dynamic. It writes `fn [virtual, fieldcopy] drop`. A derived
-    structure that is not abstract can then still get a generated `copy`, if
-    its base part and its fields can be copied.
-  - Each structure that writes a `drop` decides for itself. The mark is not
-    inherited: a derived structure with its own written `drop` needs its own
-    mark. A derived structure with no `drop` needs none.
+    around `[nocopy]`.
+  - Each structure decides for itself. A fieldwise copy is not inherited:
+    a derived structure declares its own, also when its base declares one.
   - In a virtual hierarchy each level sets its own hidden pointer after its
     base part is copied and before its own fields are. So a copy of a derived
     object dispatches to its own overrides, also through a pointer to its
     base.
+
+  ```huc
+  struct [virtual] Shape {
+      let name: Text;                         // Text has a copy method
+
+      fn [fieldwise] init(&mut self, mut name: Text);
+
+      fn [fieldwise] copy(&self) -> Shape;    // for the Shape part only
+
+      fn [abstract] area(&self) -> f64;
+
+      fn [virtual] drop(&mut self) -> void {}
+  }
+
+  struct Circle : Shape {
+      let radius: f64;
+
+      fn init(&mut self, mut name: Text, radius: f64)
+          : Shape(name), radius = radius {}
+
+      fn [fieldwise] copy(&self) -> Circle;
+
+      fn [override] area(&self) -> f64 {
+          return 3.14159 * self.radius * self.radius;
+      }
+  }
+
+  let other: Circle = copy circle;            // the Shape part, then radius
+  ```
 - **`copy` is not virtual.** It returns its own type by value, and a whole
   value is always exact. To copy the whole object through a base pointer, and
   not only its base part, declare a virtual method for it, as C++ programs do:
   `fn [abstract] clone(&self) -> mut Shape*;`.
 - **`[nocopy]` and `[norelocate]`** on a base apply to its derived structures,
-  as they would for a field. A base part that cannot be copied stops only
-  the generated `copy`. The derived structure may write a `copy` that builds
-  a new base part through `init`.
+  as they would for a field. A base part that cannot be copied rules out
+  only a fieldwise copy in the derived structure. That structure may still
+  write a `copy` with a body that builds a new base part through `init`.
 
 #### 4.10.12 What is left out
 
@@ -2791,11 +3154,10 @@ These may be added later. Each needs its own design:
   object's hidden pointer would fill that gap.
 - **Direct destruction.** A container that holds a `[base]` structure with a
   virtual `drop` by value pays an indirect call for each element it destroys,
-  as in C++. A form of `destruct_at` that skips the dispatch would remove
+  as in C++. A form of `drop_at` that skips the dispatch would remove
   that cost.
 - **Freeing by size.** An allocator that needs the object's size cannot get it
   from a base pointer. The table could hold the size and alignment.
-- **Generated memberwise inits** for derived structures.
 - **A name for "my base".** `self.Shape::describe()` and the base entry
   repeat the base's name, so a structure that gets another base must edit
   them. C++ has the same cost. A word such as `super` could stand for the
@@ -2820,6 +3182,8 @@ fn apply(operation: fn(i32) -> i32, value: i32) -> i32 {
 
 struct Counter {
     let mut count: i32;
+
+    fn [fieldwise] init(&mut self, count: i32);
 
     fn add(&mut self, amount: i32) -> void {
         self.count += amount;
@@ -2940,8 +3304,8 @@ if (callback) {
 ```
 
 - **Defaults.** A mutable function value with no initializer starts as null.
-  A fixed one needs an initializer. `[nozero]` applies as it does to a
-  pointer.
+  A fixed one needs an initializer. `[noinit]` applies as it does to a
+  pointer (section 4.9.8).
 - **One address.** Every use of one function's name gives the same address.
   Two plain values of one type are equal exactly when both are null, or
   both hold the address of the same function.
@@ -3111,7 +3475,7 @@ decides what it gives:
 | Anywhere else | The slot |
 
 - **Destinations.** An initialization, an assignment, an argument, a
-  `return`, a `construct_at` value, or an array element. In
+  `return`, an `init_at` value, or an array element. In
   `register(Shape::describe)`, a plain callback parameter selects the exact
   body, and a virtual callback parameter selects the slot.
 - **Parentheses and `?:` pass this inward.** A name in parentheses, or in
@@ -3172,7 +3536,7 @@ let on_circle: fn(Circle*) -> u32 = Circle::key;
 |---|---|
 | `init` | Construction builds in its destination. Write `T(arguments)`, or wrap it in a function. |
 | `copy` and `drop` | Source code cannot call them directly either. |
-| An intrinsic, such as `construct_at` | The existing rule (section 3.4). |
+| An intrinsic, such as `init_at` | The existing rule (section 3.4). |
 | `object.method` with no call | A function value holds no object (section 4.11.9). |
 | `object.Type::method` with no call | The same. Store `Type::method` in a plain callback and supply the object when calling it (section 4.11.6). |
 | A `callconv(gpu_kernel)` function | HUC code cannot call it. |
@@ -3186,6 +3550,12 @@ object, keep the object's address beside the function value:
 struct Button {
     let target: mut Window*;
     let on_press: fn(mut Window*) -> void;
+
+    fn [fieldwise] init(
+        &mut self,
+        target: mut Window*,
+        on_press: fn(mut Window*) -> void,
+    );
 
     fn press(&self) -> void {
         if (self.on_press) {
@@ -3209,6 +3579,12 @@ address unchanged, so the method receives its own object (section 4.11.12):
 struct Listener {
     let target: mut u8*;
     let on_event: fn(mut u8*, Event*) -> void;
+
+    fn [fieldwise] init(
+        &mut self,
+        target: mut u8*,
+        on_event: fn(mut u8*, Event*) -> void,
+    );
 }
 
 fn listen(window: mut Window*) -> Listener {
@@ -3650,7 +4026,7 @@ unsuffixed literals.
 2. **The destination fills literal-only expressions.** An expression whose
    type depends only on literals takes the type of its destination: an
    initialization, assignment, compound assignment, argument, `return`,
-   `construct_at` value, or array element. The destination never changes the
+   `init_at` value, or array element. The destination never changes the
    type of an expression that has a typed operand. That result is converted
    to the destination by the ordinary rules: lossless promotion, or an error.
 3. **Default.** When nothing fixes the type, the defaults apply: the first of
@@ -3757,6 +4133,10 @@ When a field holds a function value, `object.field(arguments)` calls that
 value with exactly the arguments that are written. The object is not passed
 as a receiver (section 4.11.4).
 
+`x.[active]` is not a member access. It names the active flag of the local
+`x`, and it may stand only where section 7.7 allows it. `x.active` always
+means a member named `active`.
+
 ### 5.5 Casts
 
 HUC provides explicit casts:
@@ -3823,7 +4203,7 @@ not C++ move construction. These contexts can require relocation:
 - assignment;
 - argument binding to a by-value parameter;
 - return-value binding;
-- manual-storage initialization with `construct_at`.
+- manual-storage initialization with `init_at`.
 
 If the type is non-relocatable, binding from an existing value is an error;
 use a direct result in these contexts instead (sections 6.2 and 6.13).
@@ -3868,7 +4248,7 @@ Advanced `take` relocates its source straight into that destination
 (section 6.6.1). A
 `?:` forwards that destination to its selected arm, recursively. Parentheses
 preserve this classification. This applies to local and field initialization,
-by-value parameter initialization, direct return results, `construct_at`, and
+by-value parameter initialization, direct return results, `init_at`, and
 the replacement phase of Advanced assignment. No intermediate result object
 is introduced between that operation and its destination.
 
@@ -3945,11 +4325,11 @@ legally modifies a distinct live source, the delayed operation observes the
 changed source. Each operand is evaluated once.
 
 A tracked Inactive destination skips destruction. A MaybeActive destination
-uses its existing drop flag. A field's containing root must remain active
-through RHS preparation. An indirect destination requires a live pointee and
-does not discover cleanup state through aliases; use `construct_at` for an
-inactive slot. The retained destination storage must remain valid and suitably
-aligned throughout preparation and replacement.
+asks its active flag at run time (section 6.12). A field's containing root
+must remain active through RHS preparation. An indirect destination requires
+a live pointee and does not discover cleanup state through aliases; use
+`init_at` for an inactive slot. The retained destination storage must
+remain valid and suitably aligned throughout preparation and replacement.
 
 A retained copy or relocation source must be live, distinct from the
 destination, non-overlapping with it, and survive destination destruction.
@@ -4051,8 +4431,9 @@ Relocation has two cleanup modes:
 
 - A whole named local or parameter, or a fresh temporary or result. These
   are **root places**. The compiler tracks their active state and suppresses
-  cleanup after a direct transfer. It may use static control-flow facts or
-  separate drop flags at joins. Straight-line transfers require no flag.
+  cleanup after a direct transfer. It may use static control-flow facts, or
+  keep the active flag at run time at joins (section 6.12). Straight-line
+  transfers require no flag at run time.
 - A dereference `*pointer` through `mut T*`, or a writable field or element
   place such as `value.field`, `pointer->field`, or `items[index]`. This
   transfers a live Advanced value and makes its old slot inactive. The
@@ -4079,11 +4460,13 @@ Passing `&local` to a function that extracts through its pointer does not
 cancel the caller's automatic cleanup of `local`. Allowing cleanup to reach
 that inactive storage is undefined behavior. The same applies to an extracted
 field when its enclosing object is later destroyed. Any such slot must have
-a new live value before pending cleanup reaches it. Ordinary assignment
+a new live value before pending cleanup reaches it. For a whole mutable
+local, the program can cancel that cleanup instead, with
+`local.[active] = false;` (section 7.7). Ordinary assignment
 through a pointer assumes a live destination and cannot be used to construct
 into an inactive slot: it would first destroy the old value. Assignment to a
 named local whose cleanup state was not updated has the same problem.
-Use `construct_at` to initialize inactive manual storage (section 6.7).
+Use `init_at` to initialize inactive manual storage (section 6.7).
 
 Direct field and element sources have exactly the extraction meaning of
 `*(&place)`, including nested paths such as `a.b.c`, `p->a.b`, and
@@ -4097,18 +4480,18 @@ HUC does not track partially inactive aggregates. A field move leaves its
 root's tracked state and normal field cleanup unchanged. Before cleanup reaches
 the old slot, construct a new live value there or arrange for cleanup to exclude
 it. Ordinary assignment to the inactive slot would destroy it again; use
-`construct_at`, or use `take place` to extract and refill in one operation.
+`init_at`, or use `take place` to extract and refill in one operation.
 
 ```huc
 // request.body is a writable Advanced field; the containing request is Active.
 let mut body: Buffer = request.body;
-construct_at(&request.body, Buffer()); // restore before request's cleanup
+init_at(&request.body, Buffer()); // restore before request's cleanup
 // body now owns the extracted value; request owns the replacement.
 ```
 
 A base part, reached through a pointer to the base, follows the same rules,
 with one exception. In a virtual
-hierarchy, `construct_at` cannot repair a moved-out base part; use `take`
+hierarchy, `init_at` cannot repair a moved-out base part; use `take`
 (section 4.10.7). Through a pointer to a `[base]` structure, a relocation
 moves only the base part of the object.
 
@@ -4120,6 +4503,11 @@ written field path. Implementations may warn under section 8.4, but must not
 reject an otherwise well-typed runtime program solely for these lifetime
 hazards. Existing type, mutation-permission, and whole-root checks remain.
 
+An Advanced field or global marked `[noinit]` starts as an inactive slot,
+and it stays one until the program builds its value (section 4.9.8). The
+rule on copying or relocating an enclosing object covers one more case
+there: a Basic HUC structure in a `[noinit]` place that was not built yet.
+
 Unused bytes in byte-array backing storage are not inactive ordinary fields.
 Relocating an Advanced enclosing value may carry those bytes and any live
 payload objects under section 6.7.5.
@@ -4130,14 +4518,14 @@ their source lifetimes and cleanup are unchanged.
 
 Any eligible source may replace a valid indirect destination. Source
 and destination must be distinct and non-overlapping; this is unchecked.
-`construct_at` initializes supplied storage and `destruct_at` destroys a live
+`init_at` initializes supplied storage and `drop_at` destroys a live
 value there (section 6.7).
 Pointer extraction uses ordinary dereference syntax and needs no separate
 intrinsic.
 
 This is an unchecked lifetime operation even when the surrounding expression
 looks like an ordinary read. `let working: T = *p`, `return value.field`,
-`consume(items[i])`, and `construct_at(q, p->field)` all extract Advanced
+`consume(items[i])`, and `init_at(q, p->field)` all extract Advanced
 values in their value-binding contexts. The same expressions copy Basic values.
 Calling `p->method()` borrows or consumes according to its receiver; `copy *p`
 requests an independent logical copy when supported. A writable observer
@@ -4162,6 +4550,11 @@ initialization:
 - before a `return`;
 - before `break` or `continue` leaves their scopes;
 - when an initialized destination is overwritten.
+
+A local keeps the place of its declaration in this order, whenever its
+value was built. This matters for a local that is assigned again after a
+move, and for a `[noinit]` local (section 7.2): a value that is built later
+is still destroyed in the turn of its declaration.
 
 Fields are destroyed in reverse declaration order after the user `drop` body
 runs. A base part is destroyed last, after the structure's own fields
@@ -4208,7 +4601,7 @@ rule covers both declaration initializers evaluated during construction and
 explicit constructor initializer entries. The expression after `field =`
 is one full expression, including any nested call arguments; the field itself
 is not a temporary.
-`construct_at` initializes its supplied destination, not an intermediate
+`init_at` initializes its supplied destination, not an intermediate
 temporary. Its helper temporaries belong to the enclosing full expression,
 as for other call operands. The constructed value is not automatically
 destroyed when that expression ends.
@@ -4266,13 +4659,13 @@ base part in place inside a derived object is a separate operation
 (section 4.10.11).
 
 Any other type **supports copying** if it is Basic, is an Advanced
-structure with a written or generated `copy` method, or is an array whose
-element type supports copying.
+structure that declares a `copy` method, or is an array whose element type
+supports copying.
 
 - For a Basic type, it performs the ordinary copy.
 - For an Advanced structure, it calls the type's `copy` method, with the
-  effective signature `fn copy(&self) -> T`. The method is written by the user
-  or generated (below).
+  effective signature `fn copy(&self) -> T`. The structure declares the
+  method with a body, or as a fieldwise copy (below).
 - For an Advanced array, it copies each element directly into the matching
   destination slot, in increasing index order; every element must support
   `copy` (section 4.7.7). The array needs no `copy` method.
@@ -4321,56 +4714,126 @@ its slot under section 6.3. Every valid evaluated Advanced `copy` calls the
 `copy` method; there is no same-storage exception that skips it. Self-copy
 assignment is undefined behavior, not an exception to the copy contract.
 
-**Generated copy method.** The compiler generates a `copy` method for a
-structure that is not abstract, and only when:
-
-1. the structure is Advanced independently of the generated method;
-2. it declares no `copy` method;
-3. it is not marked `[nocopy]`, and not explicitly marked `[norelocate]`;
-4. it declares no `drop`, or its `drop` is marked `[fieldcopy]` (below);
-5. every named field supports copying, and its base part, if any, can be
-   copied in place under section 4.10.11.
-
-The generated method initializes the destination's named fields in
-declaration order, after its base part, if any (section 4.10.11). Basic fields
-copy; Advanced fields are copied directly into the matching destination
-field. It does not call a constructor, rerun
-declaration initializers, or copy into a temporary and then relocate.
-Unwritten Basic storage follows the existing aggregate-copy rules, and unnamed
-bit-field padding is not a separate field. A Basic structure stays Basic, and
-a written `init` does not suppress generation.
+**The fieldwise copy.** A structure may declare its `copy` with
+`[fieldwise]` and no body. The method then copies the structure field by
+field:
 
 ```huc
 struct Packet {
     let tag: i32;
     let payload: HeapText; // HeapText has a copy method
+
+    fn [fieldwise] copy(&self) -> Packet;
 }
 
-let duplicate: Packet = copy packet; // generated copy method
+let duplicate: Packet = copy packet; // tag is copied, then payload
 ```
 
-The type author is responsible for whether field-wise copying is correct. A
-structure whose raw pointer refers into one of its own fields, such as a view
-into an owned buffer, needs a written `copy` method or `[nocopy]`. The compiler
-attempts no ownership or alias proof.
+A *fieldwise copy* is a `copy` declaration marked `[fieldwise]`.
 
-**`[nocopy]`.** `struct [nocopy] S` forbids copying `S`. The attribute takes
-no arguments and applies only to structure declarations. The type is Advanced
-even when all its fields are Basic. It is move-only if relocatable, and
-otherwise can be built only in place. Neither a written nor a generated
-`copy` is permitted; a `copy` expression on the type is rejected.
-A structure containing a `[nocopy]` field gets no generated method because
-that field does not support copying. It may still write its own `copy`.
+- **It is a `copy` method with no body.** The declaration is complete as
+  written, like an `[abstract]` method. It has no definition, in the
+  structure or in an `impl`. The attribute takes no arguments.
+- **It is declared in the structure,** as every `copy` is (section 4.6.3).
+  So whether a type supports copying is known when the type is complete.
+  The declaration names no field, so it may stand anywhere in the
+  structure body.
+- **It makes the structure Advanced,** as every `copy` declaration does
+  (section 4.1). A structure whose fields are all Basic may declare it.
+  Its values are then relocated by an ordinary binding, and copied only
+  where the program writes `copy`.
+
+**What it does.** The method builds the result in its destination: the
+base part first, if any (section 4.10.11), and then the named fields in
+declaration order. A Basic field is copied. An Advanced field is copied
+directly into the matching destination field, as a `copy` expression on
+that field would copy it. The method does not call a constructor, rerun
+declaration initializers, or copy into a temporary and then relocate. So a
+field of a `[norelocate]` type is copied in place (section 6.13).
+Unwritten Basic storage follows the existing aggregate-copy rules, and
+unnamed bit-field padding is not a separate field.
+
+**When it is valid.** The compiler checks the declaration when the
+structure is complete:
+
+- every named field supports copying;
+- the base part, if any, can be copied in place (section 4.10.11);
+- the structure is not marked `[nocopy]`.
+
+A declaration that fails a check is an error. The message names the field
+or the base part. Nothing else is checked. The declaration may stand
+beside a `drop`, and in a structure that is explicitly `[norelocate]`. Its
+author then makes the promise below.
+
+**The promise.** The declaration promises this: after the fields are
+copied one by one, the two objects are independent, and the `drop` of the
+structure, if it has one, is correct for each of them. The compiler does
+not check the promise, and it attempts no ownership or alias proof.
 
 ```huc
-struct [nocopy] UniqueTicket {
-    let value: u64;
+struct SecretKey {
+    let mut bytes: u8[32];
+
+    fn [fieldwise] copy(&self) -> SecretKey;
+
+    fn drop(&mut self) -> void {
+        wipe(&self.bytes[0], 32);
+    }
+}
+
+let session: SecretKey = copy master;   // two keys; each is wiped once
+```
+
+The test is not "this `drop` owns nothing". Both structures below have a
+`drop` that only writes through a pointer:
+
+```huc
+struct Traced {
+    let log: mut Log*;
+
+    fn [fieldwise] copy(&self) -> Traced;
+
+    fn drop(&mut self) -> void {
+        self.log->note("destroyed");     // one line for each object: correct
+    }
+}
+
+struct Counted {
+    let live: mut u32*;
+
+    fn init(&mut self, live: mut u32*) : live = live {
+        *live += 1;
+    }
+
+    fn drop(&mut self) -> void {         // no fieldwise copy
+        *self.live -= 1;
+    }
 }
 ```
 
-**A written `drop` stops the generated `copy`.** A written `drop` usually
-means that the structure owns something. Copying its fields would then give
-two owners of one thing, and both would run `drop`:
+`Traced` may declare a fieldwise copy: each object reports its own end.
+`Counted` must not. A fieldwise copy runs no `init`, so it would not add
+one for the second object, and two objects would then subtract two.
+`Counted` needs a `copy` with a body that adds one. The question to ask
+is: does building the object do something that a field-by-field copy would
+skip, and that `drop` undoes?
+
+Two more kinds of structure must not declare one:
+
+- a structure whose raw pointer refers into one of its own fields, such as
+  a view into an owned buffer. The copy would point into the source;
+- a structure whose `drop` releases something that the fields only name,
+  such as a file descriptor. Both objects would release it.
+
+Such a structure writes a `copy` with a body, or it has no `copy`.
+
+Other good uses are a virtual `drop` with an empty body, which exists only
+to make destruction dynamic (section 4.10.10), and a `drop` that only
+checks something.
+
+**A structure with no `copy`.** An Advanced structure supports copying only
+when it declares a `copy`. A `drop` usually means that the structure owns
+something, and such a structure often declares none:
 
 ```huc
 struct File {
@@ -4384,102 +4847,31 @@ struct File {
 let b: File = copy a;      // error: File has no copy
 ```
 
-Nothing in this `drop` tells the compiler how to get a second descriptor,
-so the compiler generates no `copy`. The author needs no `[nocopy]` for
-that. A written `copy` that duplicates the descriptor makes `File`
-copyable: only the generated method is stopped. A structure that holds a
-`File` gets no generated `copy` either, by condition 5.
+The author needs no `[nocopy]` for that. A `copy` with a body that
+duplicates the descriptor makes `File` copyable. A structure that holds a
+`File` cannot declare a fieldwise copy, because that field does not
+support copying.
 
-**`[fieldcopy]`.** The attribute goes on a `drop` declaration and takes no
-arguments. It says that this `drop` does not stop the generated `copy`:
-
-```huc
-struct SecretKey {
-    let mut bytes: u8[32];
-
-    fn [fieldcopy] drop(&mut self) -> void {
-        wipe(&self.bytes[0], 32);
-    }
-}
-
-let session: SecretKey = copy master;   // two keys; each is wiped once
-```
-
-- **It is only a permission.** It removes one reason not to generate a
-  `copy`, and it never overrides another rule. The other four conditions
-  still decide.
-- **It changes nothing else.** The structure is Advanced because of its
-  `drop`, and destruction is the same with and without the mark.
-- **It is written on the declaration in the structure,** which is where
-  `drop` must be declared (section 4.6.3). An out-of-line definition
-  repeats it, as for a `drop` marked `[virtual]` (section 4.10.4). A
-  definition that disagrees with its declaration is an error. So whether a
-  type supports copying is known when the type is complete.
-- **`[virtual]` and `[fieldcopy]` on one `drop` are two separate
-  decisions.** Neither implies the other.
-
-The author promises this: after the fields are copied one by one, the two
-objects are independent, and this `drop` is correct for each of them. The
-compiler does not check the promise. The test is not "this `drop` owns
-nothing". Both structures below have a `drop` that only writes through a
-pointer:
+**`[nocopy]`.** `struct [nocopy] S` forbids copying `S`. The attribute takes
+no arguments and applies only to structure declarations. The type is Advanced
+even when all its fields are Basic. It is move-only if relocatable, and
+otherwise can be built only in place. It must not declare a `copy`, with a
+body or as a fieldwise copy; a `copy` expression on the type is rejected.
+A structure containing a `[nocopy]` field cannot declare a fieldwise copy,
+because that field does not support copying. It may still write a `copy`
+with a body. `[nocopy]` is the only way to make a structure with Basic
+fields move-only without giving it a `drop`.
 
 ```huc
-struct Traced {
-    let log: mut Log*;
-
-    fn [fieldcopy] drop(&mut self) -> void {
-        self.log->note("destroyed");     // one line for each object: correct
-    }
-}
-
-struct Counted {
-    let live: mut u32*;
-
-    fn init(&mut self, live: mut u32*) : live = live {
-        *live += 1;
-    }
-
-    fn drop(&mut self) -> void {         // no mark
-        *self.live -= 1;
-    }
+struct [nocopy] UniqueTicket {
+    let value: u64;
 }
 ```
 
-`Traced` may be marked: each object reports its own end. `Counted` must not
-be. A generated `copy` runs no `init`, so it would not add one for the
-second object, and two objects would then subtract two. `Counted` needs a
-written `copy` that adds one. The question to ask is: does building the
-object do something that a field-by-field copy would skip, and that `drop`
-undoes?
-
-Other good uses are a virtual `drop` with an empty body, which exists only
-to make destruction dynamic (section 4.10.10), and a `drop` that only
-checks something.
-
-**A mark with no effect is ignored,** with no error and no warning.
-Everything else that decides about copying is stronger than the mark:
-
-| Together with | Result |
-|---|---|
-| `[nocopy]` on the structure | `[nocopy]` wins. No `copy` at all |
-| A written `copy` in the structure | The written `copy` is used |
-| `[norelocate]` on the structure | No generated `copy` (section 6.13) |
-| A field that cannot be copied | No generated `copy` |
-| A base part that cannot be copied, also a base marked `[nocopy]` | No generated `copy` |
-
-"No generated `copy`" leaves room for a written one. A derived structure
-whose base part cannot be copied may still write a `copy` that builds a new
-base part through `init`. `[nocopy]` on the structure itself is different:
-it forbids a written `copy` too.
-
-Only two things are errors: the mark on anything other than a `drop`
-declaration, and a declaration and definition that disagree. An unused
-mark changes nothing in the program. It does have a cost for the next
-reader. If `Counted` had the mark beside its written `copy`, deleting that
-method later would silently turn on field-by-field copying, and the count
-would go wrong. So leave `[fieldcopy]` beside a written `copy` only when
-field-by-field copying is meant as the fallback.
+**Errors.** These are errors: `[fieldwise]` on anything but an `init` or a
+`copy` in a structure body, also on `drop`; a fieldwise copy that has a
+body, inline or in an `impl`; and a fieldwise copy that fails a check
+above.
 
 Adding or removing copy support changes a public type's copying contract.
 
@@ -4525,8 +4917,8 @@ the backend keeps on the stack.
 After step 4 both slots hold live values. If `T()` panics, the program
 terminates, and nothing is rolled back.
 
-Other destinations differ only in step 2. `construct_at(pointer, take src)`
-ends an old lifetime in its slot with no cleanup, as `construct_at` always
+Other destinations differ only in step 2. `init_at(pointer, take src)`
+ends an old lifetime in its slot with no cleanup, as `init_at` always
 does (section 6.7.1). A fresh slot, such as a new local, has nothing to
 destroy.
 
@@ -4598,7 +4990,7 @@ result gets (section 6.2):
 | The initializer of a local or a field | That local or field |
 | A by-value argument | The parameter |
 | The operand of `return` | The caller's result slot |
-| The second operand of `construct_at` | The slot that the pointer names |
+| The second operand of `init_at` | The slot that the pointer names |
 | The right side of an Advanced assignment | The assigned place, after its old value was destroyed |
 | The selected arm of `?:` in one of these positions | The same destination |
 | An element of an array literal | That element's final slot |
@@ -4624,14 +5016,14 @@ result gets (section 6.2):
 The Advanced type's `T()` must leave a usable replacement for this operation;
 it need not be cheap or empty. `take` preserves the slot's lifetime but does not
 prove other invariants of its enclosing object. Without a suitable default,
-extract directly and use `construct_at` with an explicit replacement, or
+extract directly and use `init_at` with an explicit replacement, or
 exclude the slot from cleanup. Generic code may use `take` for any Basic type
 or an Advanced type with the required constructor and writable source.
 
 On an inexact place, `take` acts on the base part and keeps the object's
 hidden pointer. The value that it gives is exactly the base. In a virtual
 hierarchy it is the only way to move a base part out and keep the object:
-`construct_at` cannot put a replacement back (section 4.10.7).
+`init_at` cannot put a replacement back (section 4.10.7).
 
 ### 6.7 Manually managed storage
 
@@ -4649,8 +5041,8 @@ Two non-overloadable HUC0 intrinsics manage these lifetimes:
 
 | Expression | Required state of the destination/pointee | Result |
 |---|---|---|
-| `construct_at(pointer, value)` | Writable storage suitable for `T`, live or inactive | `void`; a new live `T` occupies the slot |
-| `destruct_at(pointer)` | A live `T` | `void`; the slot becomes inactive |
+| `init_at(pointer, value)` | Writable storage suitable for `T`, live or inactive | `void`; a new live `T` occupies the slot |
+| `drop_at(pointer)` | A live `T` | `void`; the slot becomes inactive |
 
 Both infer `T` from a first operand of type `mut T*`. The pointer binding
 itself may be fixed. `T` must be a complete runtime object type, not `void`
@@ -4667,7 +5059,7 @@ constructor or `drop` body may of course manage resources of its own.
 
 #### 6.7.1 Construction in supplied storage
 
-`construct_at(pointer, value)` has exactly two operands. It evaluates the
+`init_at(pointer, value)` has exactly two operands. It evaluates the
 pointer expression once, then initializes the designated slot from the value
 expression, evaluated once. The second operand is an **initializer**, not an
 ordinary by-value parameter that would first receive its own `T`.
@@ -4693,12 +5085,12 @@ such as a containing structure or backing byte array, remain alive. It then
 constructs, calls, copies, or relocates into the slot and returns
 `void`. The slot is live on normal completion.
 
-`construct_at` builds exactly its pointee type. Building a base over the base
+`init_at` builds exactly its pointee type. Building a base over the base
 part of a virtual derived object is the one case in which the enclosing
 object does not stay what it was (section 4.10.7).
 
-`construct_at(&item, Item(item.id))` reads the scalar argument before ending
-the old lifetime. In `construct_at(&item, make(&item))`, the outer call runs
+`init_at(&item, Item(item.id))` reads the scalar argument before ending
+the old lifetime. In `init_at(&item, make(&item))`, the outer call runs
 afterward and must not read the old value. No implicit runtime check or
 cleanup-state registration is added. Leaking old resources is the caller's
 responsibility. Helper temporaries retain their normal full-expression
@@ -4707,13 +5099,13 @@ lifetimes; no extra expression boundary is introduced.
 Examples, each assuming `slot` is inactive before the call:
 
 ```huc
-construct_at(slot, File(handle)); // direct construction in slot
-construct_at(slot, existing); // Advanced transfer; existing requires binding mut
-construct_at(slot, copy existing); // explicit copy into new storage
-construct_at(number_slot, 42); // Basic initialization; number_slot is mut i32*
+init_at(slot, File(handle)); // direct construction in slot
+init_at(slot, existing); // Advanced transfer; existing requires binding mut
+init_at(slot, copy existing); // explicit copy into new storage
+init_at(number_slot, 42); // Basic initialization; number_slot is mut i32*
 ```
 
-Use an explicit initializer: `construct_at(slot, T())` for a default
+Use an explicit initializer: `init_at(slot, T())` for a default
 structure constructor, or a value such as `0` for a scalar. There is no
 one-operand default-construction form or constructor-argument pack overload.
 
@@ -4725,14 +5117,14 @@ unchecked preconditions, not required runtime checks.
 
 #### 6.7.2 Destruction without deallocation
 
-`destruct_at(pointer)` has exactly one operand and evaluates it once. It
+`drop_at(pointer)` has exactly one operand and evaluates it once. It
 performs the same destruction as automatic cleanup: run `T.drop`, if any,
 then destroy inline fields in reverse declaration order, or array elements
 in decreasing index order. The slot becomes
 inactive after destruction completes normally. Destroying a Basic value
 invokes no user code but still ends that value's lifetime.
 
-Through a pointer to a `[base]` structure, `destruct_at` uses the declared
+Through a pointer to a `[base]` structure, `drop_at` uses the declared
 type: it destroys the base part only. When the structure has a virtual `drop`,
 it destroys the whole object instead (section 4.10.10).
 
@@ -4742,7 +5134,7 @@ including fields. It neither frees the slot's storage nor promises to clear
 its bytes or null the supplied pointer. It returns `void`.
 
 Destroying a null, uninitialized, already destroyed, or extracted slot is
-undefined behavior. Repeated destruction is not a no-op. `construct_at` can
+undefined behavior. Repeated destruction is not a no-op. `init_at` can
 start a new lifetime in that slot before a later destruction.
 
 #### 6.7.3 Automatic cleanup and unchecked aliases
@@ -4752,14 +5144,19 @@ local's tracked state or the automatic cleanup of an enclosing object,
 even for a directly written `&local`. This is the same boundary as pointer
 extraction; inlining does not change it.
 
-- After `destruct_at(&local)`, the caller must construct a new live value
+- After `drop_at(&local)`, the caller must construct a new live value
   before automatic cleanup or any other value access reaches that slot.
   Ordinary assignment still tries to destroy the old value and is not a
-  substitute for `construct_at` here.
+  substitute for `init_at` here. For a mutable local there is a second
+  way: `local.[active] = false;` cancels the cleanup, and a later
+  assignment then builds in place (section 7.7).
 - Constructing through a pointer into a root already tracked as Inactive
-  does not reactivate that root for named use or automatic cleanup. The
-  programmer must manage the constructed value through pointers and destroy
-  or extract it before releasing the storage.
+  does not by itself reactivate that root for named use or automatic
+  cleanup. A mutable root is reactivated with `local.[active] = true;`
+  (section 7.7). That statement comes before `&local`, which is an error
+  while the root is Inactive. Without the statement, the programmer must
+  manage the constructed value through pointers and destroy or extract it
+  before releasing the storage.
 - Destruction or extraction of an inline field, including a direct field move,
   does not cancel automatic field cleanup. Restore that field before
   enclosing-object use or cleanup requires it to be live.
@@ -4769,7 +5166,7 @@ for an Advanced value. Unlike plain extraction, it leaves a live source for
 normal cleanup. For a Basic value it simply copies without changing the source.
 
 In contrast, an Advanced value transferred from a directly named local into
-`construct_at` updates that **source** local's tracked state normally. The
+`init_at` updates that **source** local's tracked state normally. The
 ordinary relocation-state checks and direct receiver/address-argument checks
 also apply to the intrinsic operands; they do not establish the destination's
 lifetime preconditions.
@@ -4778,8 +5175,8 @@ For example, the pointer remains usable as a storage address across this pair:
 
 ```huc
 // slot points to one live, manually managed File.
-destruct_at(slot); // close its resource; keep the backing storage
-construct_at(slot, File(new_handle)); // create a new File in that storage
+drop_at(slot); // close its resource; keep the backing storage
+init_at(slot, File(new_handle)); // create a new File in that storage
 ```
 
 Unlike assignment, this explicit pair destroys the old value before even
@@ -4810,15 +5207,16 @@ allocations must be checked for overflow before allocation or pointer use.
 #### 6.7.5 Byte arrays as object storage
 
 A `u8[N]` or `c8[N]` array may provide storage for objects of any runtime
-object type. Use `construct_at` at an address aligned for `T`, with the
+object type. Use `init_at` at an address aligned for `T`, with the
 whole object inside the byte array. Type casts alone do not create objects.
 The ordinary incompatible-type rules still apply to other typed storage.
 
 ```huc
 // Example target: File has size 8 and alignment 8. Reserve four slots.
-let [align(8), nozero] mut storage: u8[32];
+let [align(8), noinit] mut storage: u8[32];
+storage.[active] = true; // live at once; the bytes are unwritten (7.7)
 let slots: mut File* = ptr_as<mut File*>(&storage[0]);
-construct_at(slots, File(handle)); // only slot 0 holds a File
+init_at(slots, File(handle)); // only slot 0 holds a File
 let file: File = *slots; // extraction: slot 0 no longer holds a live File
 // file has automatic cleanup; storage never closes Files by itself.
 ```
@@ -4841,10 +5239,11 @@ Byte-array cleanup does not destroy payload objects. Ending its lifetime ends
 any remaining payload lifetimes without cleanup, potentially leaking resources.
 The owning container must destroy or extract the live elements before that
 happens. A length or tag is a library responsibility. Its `drop` normally
-handles this and makes the containing type Advanced. That written `drop`
-also stops a generated copy from duplicating its bytes (section 6.6). An
-owner that should be copyable writes a `copy` that constructs the live
-elements in fresh storage.
+handles this and makes the containing type Advanced. Such an owner has no
+`copy` unless it declares one (section 6.6). An owner that should be
+copyable writes a `copy` with a body that constructs the live elements in
+fresh storage. A fieldwise copy would be wrong for it: that copies the
+bytes, and not the payload objects.
 
 One aligned slot plus a presence flag supports an inline optional. Separate
 byte arrays plus a tag support sum types without overlapping alternatives.
@@ -4865,8 +5264,8 @@ A vector maintains `0 <= length <= capacity`; `[0, length)` is its published
 live range. Basic values outside that range may remain live after a pop.
 Push constructs at `data + length` before increasing length. Pop extracts an
 Advanced last element or copies a Basic one, then removes that slot from the
-live range. A copied Basic source remains live, but `construct_at` may reuse
-its storage without a preceding `destruct_at`. Advanced sources become
+live range. A copied Basic source remains live, but `init_at` may reuse
+its storage without a preceding `drop_at`. Advanced sources become
 inactive on transfer. The old allocation can be freed without destroying
 already-transferred Advanced elements; ending the allocation also ends any
 remaining Basic lifetimes.
@@ -4875,7 +5274,7 @@ Clear destroys each live element exactly once and sets length to zero. The
 library must not publish an unconstructed element or let cleanup reach an
 extracted one, including on early returns. An ordinary inline-storage field
 containing live `T` objects would receive automatic field cleanup; a
-byte-array backing field deliberately does not. No hidden array of drop flags
+byte-array backing field deliberately does not. No hidden array of flags
 is needed in either inline or allocated storage.
 
 ### 6.8 Raw-pointer binding
@@ -4951,34 +5350,48 @@ A derived value does not implicitly convert to a base value either. Write
 ### 6.12 Checked use of relocated roots
 
 Before an Advanced local or by-value parameter is used, its tracked state
-must be Active. The same holds for a Basic one after a `drop` or `forget`
-statement names it (section 7.6). This is a required compile-time check in
-every compilation mode, not an optional warning. It follows direct transfers
-and control flow; it does not track lifetime changes through raw-pointer
-aliases.
+must be Active. The same holds for a Basic local declared `[noinit]`
+(section 7.2), and for a Basic local or parameter that a `drop` statement
+or an assignment to `.[active]` names (sections 7.6 and 7.7). This is a
+required compile-time check in every compilation mode, not an optional
+warning. It follows direct transfers and control flow; it does not track
+lifetime changes through raw-pointer aliases.
 
 #### Tracked state
 
 The compiler tracks the state of every Advanced local and by-value parameter,
-and of every Basic one that a `drop` or `forget` statement names, at each
-point of a runtime function. For a constructor, this includes its
+at each point of a runtime function. It tracks a Basic one too when the
+local is declared `[noinit]`, or when a `drop` statement or an assignment
+to `.[active]` names it. For a constructor, this includes its
 initializer entries, which run in field declaration order before the block.
 Borrowed `self` is caller storage and is not a tracked root; relocating it or
 its fields is unchecked extraction (section 6.4). Owned `self` is tracked as a
-by-value parameter; explicit transfer or lifetime-ending requires `mut self`.
-Based on the transfers it tracks, the analysis assigns
-one of these states:
+by-value parameter; an explicit transfer, a `drop` statement, or an
+assignment to `self.[active]` requires `mut self`.
+The analysis assigns one of these states:
 
-- **Active**: the value is live on every path considered;
-- **Inactive**: the value has been transferred away, or ended by `drop` or
-  `forget`, on every path considered;
-- **MaybeActive**: some paths leave the value live and others transfer or end
-  it.
+- **Active**: on every path considered, the compiler takes the place to
+  hold a value;
+- **Inactive**: on every path considered, the compiler takes the place to
+  hold no value. No value was built there yet, or the value was transferred
+  away or ended by `drop`, or the program set the flag to false;
+- **MaybeActive**: the paths considered disagree.
+
+**The active flag.** The three states are one flag, the *active flag* of
+the place. Active is true, Inactive is false, and MaybeActive means that
+paths disagree. The compiler knows the flag at compile time. It keeps the
+flag at run time only where paths disagree and a cleanup depends on it, so
+a Basic place never has one at run time. The flag belongs to the storage
+place, not to the type: it adds no field to `T`. Cleanup only reads the
+flag. The program can set it for a mutable local or by-value parameter
+(section 7.7).
 
 Initialization, parameter binding, and assignment of a whole new value make
-the place Active. Direct relocation from the place makes it Inactive, including
+the place Active. A local declared `[noinit]` is not initialized, so it
+starts Inactive. Direct relocation from the place makes it Inactive, including
 when its destination is indirect: a possible alias no longer adds a defined
-no-op path. A `drop` or `forget` statement also makes it Inactive. Where
+no-op path. A `drop` statement also makes it Inactive. An assignment to
+`.[active]` makes it Active for `true` and Inactive for `false`. Where
 control-flow paths with different states meet, the place is MaybeActive.
 During assignment, source transfer is recorded before destination
 activation. Thus `x = x` leaves the tracked root Active, although its execution
@@ -5028,32 +5441,47 @@ still apply.
 A use of a tracked place whose state is Inactive or MaybeActive is
 ill-formed, and the compiler must issue a diagnostic. A use is any operation
 that reads or observes the value: relocating it, `copy`, calling a method on
-it, selecting a field, or applying `&` to it or to a field path of it.
-Storing into a field is checked twice. Selecting the field is a use when the
-destination is evaluated, and the containing root must still be Active after
-RHS preparation, before field replacement. So
+it, selecting a field or an element, or applying `&` to it or to a field or
+element path of it. Storing into a field or an element is checked twice.
+Selecting it is a use when the destination is evaluated, and the containing
+root must still be Active after RHS preparation, before the replacement. So
 `x.count = consume_and_count(x)` is ill-formed.
 
 The following are not uses and are permitted in any state:
 
 - assigning a whole new value to the place. After RHS preparation, the old
-  value is destroyed if it is still live, using a drop flag when the state
-  is MaybeActive, and the place becomes Active. Uses on the right-hand side
-  are still checked.
+  value is destroyed if the place is still Active, using the active flag at
+  run time when the state is MaybeActive, and the place becomes Active.
+  Where the place is Inactive, nothing is destroyed, and the assignment
+  builds the value in place. Uses on the right-hand side are still checked.
   `x = rebuild(x)` is valid when `x` starts Active: parameter binding
-  transfers `x`, and the delayed call reactivates it without an old-value drop;
-- compiler-inserted destruction at scope exit, which likewise destroys only a
-  live value.
+  transfers `x`, and the delayed call reactivates it without an old-value
+  drop. A fixed `[noinit]` local has a stricter rule, given below;
+- an assignment to `.[active]` (section 7.7);
+- compiler-inserted destruction at scope exit, which likewise destroys only
+  where the flag is true.
 
 `ptr_as<usize>(&x)` still uses `x` through `&` and does not bypass this check.
 A pointer saved before a transfer remains an address, but accessing an inactive
 pointee through it is undefined behavior. It may be used to construct a new
 value in suitable inactive storage; this does not reactivate the original
-name or register automatic cleanup (section 6.7.3).
+name or register automatic cleanup (section 6.7.3). For a mutable local,
+`x.[active] = true;` does both (section 7.7).
 
-Fixed locals and parameters cannot be relocation sources (section 6.1), so
+Fixed locals and parameters cannot be relocation sources (section 6.1), and
+neither a `drop` statement nor an assignment to `.[active]` takes one. So
 their tracked state stays Active after initialization. This does not prove
 that unchecked pointer operations have preserved the actual value.
+
+A fixed local declared `[noinit]` starts Inactive, and it is assigned once
+(section 7.2). A whole assignment to it is permitted only where its state
+is Inactive, and it builds the value in place. An assignment where the
+state is Active or MaybeActive is ill-formed. So is an assignment that a
+loop can reach twice, because the state at the loop head is then
+MaybeActive. After the assignment the state stays Active. Where paths with
+different states meet, such a local is MaybeActive. From there on it can be
+neither used nor assigned, and an Advanced one keeps its active flag at run
+time for its cleanup.
 
 In the following examples, `Widget` and `Job` are Advanced types, for example
 because they declare `drop`:
@@ -5162,6 +5590,13 @@ update an aliased local's tracked state, so even a later use of that local by
 name can escape this check and have undefined behavior. The check is not a
 borrow checker and does not make HUC memory-safe.
 
+The tracked state of a name and the lifetime of its object are two things.
+An assignment to `.[active]` changes only the first (section 7.7). After
+`x.[active] = false;`, an object that is still there stays live, and a
+pointer that was saved before may still be used. After
+`x.[active] = true;`, the compiler takes a value to be there, and the
+program must make sure that one is.
+
 ### 6.13 Non-relocatable types
 
 `struct [norelocate] S` declares that a live `S` is never destructively
@@ -5234,19 +5669,23 @@ rules.
 **Assignment and manual storage.** Destroy-first assignment replaces the
 value in place: `first = SelfLinked(8)`, `first = make_linked(9)`, and
 `first = copy second` end the old object and build a new one in the same
-storage. `first = second` is an error. `construct_at` and `destruct_at` work as
-usual, and `drop` and `forget` (section 7.6) end a non-relocatable local
-without moving it.
+storage. `first = second` is an error. A `[noinit]` local of such a type is
+built by its first assignment in the same way (section 7.2).
+`init_at` and `drop_at` work as usual. The `drop` statement ends a
+non-relocatable local without moving it, and an assignment to its active
+flag moves nothing either (sections 7.6 and 7.7).
 
-**Generated inits and copy methods.** A generated memberwise init that would
-relocate a parameter into a non-relocatable field is not generated. The
-structure stays valid, other generated inits remain, and a written init can
-construct the field directly with an entry such as `item = SelfLinked(value)`.
-An explicitly `[norelocate]` structure gets no generated `copy` method,
-because copying its fields would copy its address-dependent state. A
-structure that is non-relocatable only through a field may still get one; it
-copies that field with the field's own `copy` method. `[norelocate]` does not
-forbid a written `copy` method; add `[nocopy]` to forbid copying too:
+**Inits and copy methods.** A parameter of a non-relocatable type cannot be
+relocated into a field. So a fieldwise init cannot have a parameter for
+such a field, because its long form relocates each Advanced parameter
+(section 4.6). An ordinary init constructs the field directly, with an
+entry such as `item = SelfLinked(value)`. A fieldwise copy copies a field
+of a non-relocatable type in place, with the field's own `copy` method
+(section 6.6). `[norelocate]` does not forbid a `copy` declaration, with a
+body or as a fieldwise copy. In an explicitly `[norelocate]` structure a
+fieldwise copy carries the fields to another address, so its author
+promises that no field depends on the address. Add `[nocopy]` to forbid
+copying too:
 
 ```huc
 struct [norelocate, nocopy] Mutex {
@@ -5301,10 +5740,81 @@ declarations are not accepted.
 
 An omitted initializer on a mutable local performs default initialization
 (section 4.6); fixed locals require an initializer. Scalars receive zero,
-false, or null, unless `[nozero]` applies; structures invoke their zero-argument
-init, and arrays apply the element defaults in index order. No additional
-array-constructor spelling or repeat literal is provided. A global follows
-these rules too (section 2.2.2).
+false, or null; structures invoke their zero-argument init, and arrays apply
+the element defaults in index order. No additional array-constructor
+spelling or repeat literal is provided. A global follows these rules too
+(section 2.2.2). A local marked `[noinit]` is the exception to both rules,
+as the two parts below describe.
+
+**A local that is built later.** `[noinit]` on a local with no initializer
+skips the initialization (section 4.9.8). The local may have any type, and
+the type needs no zero-argument `init`:
+
+```huc
+let [noinit] mut file: File;         // no value yet: Inactive
+if (!want_file) {
+    return 0;                        // nothing to destroy
+}
+file = open_file(path);              // built in place; now Active
+read_header(&file);                  // an ordinary, checked use
+```
+
+- **The local starts Inactive** (section 6.12): its active flag is false.
+  This holds for a Basic local too. A Basic value has no cleanup, so this
+  tracking never produces code.
+- **A whole assignment builds the value in the local itself.** It destroys
+  nothing, because the local holds nothing.
+- **A use on a path that has not built the value is a compile-time error.**
+  Taking the address with `&` is such a use.
+- **Leaving the scope destroys only a value that was built.** Where paths
+  disagree, the compiler keeps the active flag at run time, as it does
+  after a move on one path.
+- **A value that is built through a pointer** needs one more line: the
+  program sets the active flag first (section 7.7). A buffer that is
+  filled through its address is the common case:
+
+```huc
+let [noinit] mut buffer: u8[65536];
+buffer.[active] = true;              // live at once; the bytes are unwritten
+let count: isize = read(descriptor, &buffer[0], 65536);
+```
+
+**A fixed local that is built later.** A local that gets its value once
+needs no `mut`:
+
+```huc
+let [noinit] limit: usize;           // fixed, and no value yet
+if (argc > 1) {
+    limit = parse(argv[1]);          // the one assignment on this path
+} else {
+    limit = 100;                     // the one assignment on this path
+}
+resize(&table, limit);               // valid: every path built it
+limit = 200;                         // error: it has a value already
+```
+
+- **It is assigned once.** A whole assignment is allowed only where the
+  compiler knows that the local has no value yet (Inactive). The
+  assignment builds the value in place, as an initializer would.
+- **Any other assignment is a compile-time error:** one where the local
+  has a value, and one where some path has built it and another has not.
+  So an assignment that a loop can reach twice is an error.
+- **A use needs a value on every path,** as for a mutable local. The
+  compiler thus checks both sides: no path builds the value twice, and no
+  path uses it before it is built.
+- **A path that never uses it need not build it.** A `return` before the
+  assignment is valid, and nothing is destroyed on that path. A local that
+  only some paths build cannot be used after those paths meet. If it is
+  Advanced, the compiler then keeps the active flag at run time for its
+  cleanup, as for a mutable local.
+- **After the assignment it is fixed like any other local.** It holds its
+  value to the end of its scope. It cannot be assigned again, moved away,
+  or ended with `drop`, and `&` gives a pointer that cannot write
+  (sections 4.4, 6.1, and 7.6).
+- **Only the compiler sets its flag.** An assignment to `.[active]` needs a
+  mutable local (section 7.7), and `init_at` needs a pointer that can
+  write (section 6.7). So a value that is built through a pointer needs
+  `mut`.
 
 ### 7.3 Conditions and loops
 
@@ -5451,26 +5961,22 @@ V([1, 2, 300]); // inits taking u8[3] and i32[3]: 300 doesn't fit u8, so i32[3]
 V([1, 2]);      // only an init taking i32[3]: wrong count, error
 ```
 
-### 7.6 Ending a local early: `drop` and `forget`
+### 7.6 Ending a local early: `drop`
 
 ```huc
 drop value;
-forget value;
 ```
 
-Both are statements. Each ends a local's lifetime before its scope ends and
-makes it Inactive (section 6.12):
+`drop` is a statement. It ends a local's lifetime before its scope ends and
+makes it Inactive (section 6.12). It runs the complete cleanup now, as the
+scope end would have: the type's `drop` method, then fields in reverse
+declaration order, or array elements in decreasing index order.
 
-- `drop` runs the complete cleanup now, as the scope end would have: the
-  type's `drop` method, then fields in reverse declaration order, or array
-  elements in decreasing index order.
-- `forget` runs no cleanup: no `drop` method, and no field or element cleanup.
-  It does not relocate, clear, or free anything, so owned resources leak
-  unless their ownership moved elsewhere.
-
-Neither moves the object, so both work on a non-relocatable local. The `drop`
-statement is the only source form that runs a destructor directly; calling the
-`drop` method stays forbidden (section 4.6.1).
+It does not move the object, so it works on a non-relocatable local. The
+`drop` statement is the only source form that runs a destructor directly;
+calling the `drop` method stays forbidden (section 4.6.1). To cancel a
+local's cleanup without running it, set its active flag to false
+(section 7.7).
 
 ```huc
 fn update(mutex: mut Mutex*, path: c8*) -> void {
@@ -5480,19 +5986,13 @@ fn update(mutex: mut Mutex*, path: c8*) -> void {
     drop guard;        // unlock now; file stays open
     write_body(&file); // runs without holding the lock
 }                      // file closes here; guard is already Inactive
-
-fn hand_off(mut file: File) -> void {
-    let handle: i32 = file.handle;
-    forget file;          // file's drop never closes the handle
-    adopt_handle(handle); // adopt_handle now owns it
-}
 ```
 
-The rules for both statements:
+The rules:
 
 - The operand is one named, mutable local or by-value parameter whose tracked
   state is Active. It is not `*p`, a field, an element, a temporary, or a
-  global; those keep the unchecked `destruct_at` and `construct_at`. Fixed,
+  global; those keep the unchecked `drop_at` and `init_at`. Fixed,
   Inactive, and MaybeActive operands are errors, so a fixed binding stays live
   for its whole scope.
 - An owned `mut self` is an eligible by-value parameter. Fixed `self` and
@@ -5500,11 +6000,11 @@ The rules for both statements:
 - A Basic operand runs no code. The binding still becomes Inactive, so a later
   use is an error until it is assigned again.
 - An array operand ends all its elements.
-- Either statement may appear in a runtime branch or loop body. At a join it
+- The statement may appear in a runtime branch or loop body. At a join it
   counts as a whole-root transfer: the root becomes MaybeActive, scope cleanup
-  runs only on paths where it is still Active, using a drop flag where needed,
-  and whole-root assignment can reinitialize it. They are statements, so they
-  cannot appear inside a condition or other expression.
+  runs only on paths where it is still Active, using the active flag at run
+  time where needed, and whole-root assignment can reinitialize it. It is a
+  statement, so it cannot appear inside a condition or other expression.
 
 ```huc
 let mut file: File = File(handle);
@@ -5516,33 +6016,176 @@ if (done_early) {
 inspect(&file); // error: file is MaybeActive here
 ```
 
-Each statement also has an unchecked precondition about the object itself,
-because tracked state does not see lifetime changes made through pointers.
-The operand rules above apply as always. The two statements differ:
+`drop` also has an unchecked precondition about the object itself, because
+tracked state does not see lifetime changes made through pointers. **It
+needs a whole live object.** Its cleanup reaches every part of the local, so
+every part must be live. With an extracted field (section 6.4), `drop` would
+destroy that field, which is undefined behavior. Restore the field first.
 
-- **`drop` needs a whole live object.** Its cleanup reaches every part of the
-  local, so every part must be live. With an extracted field (section 6.4),
-  `drop` would destroy that field, which is undefined behavior. Restore the
-  field first.
-- **`forget` needs only that the local was not ended as a whole.** It touches
-  nothing, so parts of the local may be gone or rebuilt:
-  - a field, an element, or a base part may have been extracted or destroyed;
-  - only a base may have been built over the base part of a virtual derived
-    object (section 4.10.7). That object may be the local itself or a part
-    of it.
-
-  `forget` then cancels the local's remaining cleanup. It cleans up none of
-  what is left: not the other fields, and not a rebuilt base.
-
-Ending the whole local first is undefined behavior for both statements:
+Ending the whole local first is undefined behavior too:
 
 ```huc
-destruct_at(&file); // Ends the actual lifetime; tracked state stays Active.
-forget file;       // Undefined behavior: the root is already dead.
+drop_at(&file);     // Ends the actual lifetime; tracked state stays Active.
+drop file;          // Undefined behavior: the object is already gone.
 ```
 
-`drop file;` there is undefined behavior too. So is either statement after
-the whole root was extracted through a pointer. No runtime check is required.
+So is `drop` after the whole root was extracted through a pointer, and
+`drop` of a local whose active flag the program set to true while no value
+is there (section 7.7). No runtime check is required.
+
+### 7.7 The active flag of a local
+
+```huc
+value.[active] = true;
+value.[active] = false;
+```
+
+The compiler tracks whether a local holds a value, and its three tracked
+states are one flag: the active flag (section 6.12). These two statements
+let the program set that flag. One rule covers both:
+
+**An assignment to `x.[active]` changes how the compiler treats the local.
+It does not build or destroy the object.**
+
+- **The form.** A whole statement: the name of the local, `.[active]`, `=`,
+  and the literal `true` or `false`.
+- **The local.** A named, mutable local or by-value parameter, in any
+  tracked state. An owned `mut self` counts. A Basic local counts too, and
+  the compiler then tracks it (section 6.12).
+- **The effect.** `true` makes the tracked state Active, and `false` makes
+  it Inactive. Nothing runs, the storage is not touched, and nothing is
+  checked. No lifetime begins, and none ends.
+- **The brackets mark the compiler's flag,** as they mark an attribute.
+  `[active]` is not a field and not a part of the value. It cannot be read,
+  its address cannot be taken, and it takes only the two literals. So every
+  statement that sets the flag is a fact that the compiler knows, and the
+  flag exists at run time only where a cleanup needs it.
+- **No name is taken.** A structure may still have a field or a method
+  named `active`. `x.active` always means that member, and `x.[active]`
+  always means the flag. `active` is the only name that the brackets
+  accept, and it is not a keyword.
+- **In a branch or a loop,** the statement changes the state on its own
+  path only. Where paths with different states meet, the local is
+  MaybeActive, and the compiler keeps the flag at run time if a cleanup
+  depends on it.
+
+These are errors:
+
+- **`.[active]` on anything but a named, mutable local or by-value
+  parameter:** a fixed local or parameter, a fixed `self`, a borrowed
+  receiver, a global, a field, an element, or a place that is reached
+  through a pointer. A field and a global have no flag (section 4.9.8).
+- **Any other use of `.[active]`:** reading it, taking its address, giving
+  it a value that is not the literal `true` or `false`, a compound operator
+  such as `|=`, or writing it inside a larger expression.
+- **Any other name in the brackets,** as in `x.[other]`.
+
+**What the program must make sure of.** The compiler trusts the flag. It
+uses it in three places:
+
+| Place | What the compiler does when the flag is true |
+|---|---|
+| A use of the local by name | Allows it |
+| An exit from the scope | Destroys an Advanced value. A Basic value needs nothing |
+| An assignment to the local | Destroys an Advanced old value first. A Basic value is only overwritten |
+
+- **While the flag is true, a value must be there** whenever the compiler
+  or the program reads it or destroys it. Otherwise the behavior is
+  undefined. Section 4.9.8 says what counts as a value.
+- **Taking the address reads nothing.** So `&x` is allowed as soon as the
+  flag is true, also before the value is built.
+- **While the flag is false, the compiler leaves the storage alone.** An
+  object that is still there stays live. The compiler does not destroy it,
+  and the program can still reach it through a pointer that it took
+  before. Leaving it there can leak a resource. By itself that is never
+  undefined behavior.
+- **The flag never brings a value back.** After `drop x;` or
+  `drop_at(&x)` the object is gone, and `x.[active] = true;` does not
+  restore it. The program builds a new value.
+
+**Cancelling the cleanup.** `x.[active] = false;` stops the compiler from
+treating the local as live. No cleanup runs at the end of the scope, a
+later use by name is an error, and a later whole assignment builds in
+place.
+
+```huc
+fn hand_off(mut file: File) -> void {
+    let handle: i32 = file.handle;
+    file.[active] = false;           // the handle is not closed here
+    adopt_handle(handle);            // adopt_handle now owns it
+}
+```
+
+The statement does not end the object's lifetime. The object stays live
+until the program destroys it, moves it away, or builds over it, or until
+its storage ends with the scope. A later assignment to the local builds
+over it without cleanup, as `init_at` does over a live value
+(section 6.7.1). The statement touches nothing, so it is also valid when
+the local is no longer whole:
+
+- a field, an element, or a base part may have been extracted or destroyed;
+- only a base may have been built over the base part of a virtual derived
+  object (section 4.10.7). That object may be the local itself or a part
+  of it;
+- the whole local may have been destroyed with `drop_at(&x)`, or
+  extracted through a pointer.
+
+It cleans up none of what is left: not the other fields, and not a rebuilt
+base.
+
+**Building through a pointer.** Some values are not built by an
+assignment. A function builds them through a pointer, or a loop builds an
+array element by element. The program sets the flag first, and `&` then
+works as usual:
+
+```huc
+let [noinit] mut file: File;
+file.[active] = true;                // the compiler now treats it as live
+if (!try_open(path, &file)) {
+    file.[active] = false;           // nothing was built: no cleanup
+    return -1;
+}
+read_header(&file);                  // closed at the end of the scope
+```
+
+- **The flag comes first.** `&file` is an error while the flag is false.
+  That check is what catches a use after a move.
+- **Keep the flag and the build together.** Between them the flag is ahead
+  of the truth. An exit from the scope there would destroy a value that
+  was never built.
+- **Set the flag back when the build fails,** before control leaves the
+  scope.
+- **Do not assign an Advanced value while the flag is ahead.** The
+  assignment would first destroy a value that is not there. Use
+  `init_at`.
+- **The function that builds owns the construction.** When it fails, it
+  must leave no live value behind.
+
+An array that a loop builds, and a structure that C fills in:
+
+```huc
+let [noinit] mut rows: Row[64];
+rows.[active] = true;
+for (let mut i: usize = 0; i < 64; i += 1) {
+    init_at(&rows[i], Row(i));
+}
+// All 64 elements are destroyed when `rows` goes out of scope.
+
+let [noinit] mut info: c::struct_stat;
+info.[active] = true;
+if (c::stat(path, &info) != 0) {
+    return -1;                       // C wrote nothing that may be read
+}
+report(&info);
+```
+
+If such a loop can fail in the middle, the program destroys the elements
+that it built with `drop_at`, and sets the flag back to false.
+
+**The same flag for every tracked local.** The flag is not tied to
+`[noinit]`. A local that was moved away is Inactive too. The program can
+set its flag, build a new value through `&x`, and use the local by name
+again (section 6.7.3).
 
 ## 8. Lifetime and safety model
 
@@ -5587,7 +6230,7 @@ The source is inactive if the branch was taken, and active otherwise. After
 the `if` it is MaybeActive, so using it there is a compile-time error
 (section 6.12). Assigning a new value to it begins a new lifetime, after
 which it may be used again. Cleanup still occurs exactly once, using static
-control-flow knowledge or a drop flag where needed.
+control-flow knowledge or the active flag at run time where needed.
 
 ### 8.3 Data races
 
@@ -5616,12 +6259,18 @@ gets no such warning.
 
 Implementations are also encouraged to warn about two inheritance mistakes:
 
-- `destruct_at` through a pointer to a virtual `[base]` structure that has no
+- `drop_at` through a pointer to a virtual `[base]` structure that has no
   virtual `drop`, which cleans up only the base part (section 4.10.10);
-- `construct_at` given the address of the base part of a virtual structure,
-  as in `construct_at(as<mut Base*>(&object), value)`, which does not repair
+- `init_at` given the address of the base part of a virtual structure,
+  as in `init_at(as<mut Base*>(&object), value)`, which does not repair
   the object (section 4.10.7). The warning may also cover a pointer that the
   compiler saw converted from a derived pointer.
+
+A checking mode follows the lifetime of the object, not the active flag
+(section 7.7). After `x.[active] = false;` on a live object, a read through
+a pointer that was saved before is valid and must not be reported. After
+`drop x;` or `drop_at(&x)`, `x.[active] = true;` does not bring the
+object back, and such a read may be reported.
 
 The section 6.12 check on named locals and parameters is not one of these
 optional facilities. It is required in every compilation mode.
@@ -5739,11 +6388,17 @@ The following list is representative rather than exhaustive:
 - writing actually fixed storage through a cast pointer or integer-address round
   trip;
 - raw slot manipulation that violates ownership or cleanup obligations;
-- `destruct_at` on an inactive slot;
+- `drop_at` on an inactive slot;
 - relocating an enclosing object that carries a live payload of a
   `[norelocate]` type (section 6.13);
-- `drop` or `forget` on a local that was already ended as a whole, or `drop`
-  on a local with an inactive or rebuilt part (section 7.6);
+- `drop` on a local that was already ended as a whole, or on one with an
+  inactive or rebuilt part (section 7.6);
+- a read, a cleanup, or an Advanced assignment that reaches a local whose
+  active flag the program set to true while no value is there (section 7.7);
+- using, cleaning up, or assigning to an Advanced `[noinit]` field or
+  global before its value is built, or copying or relocating an enclosing
+  value while a HUC structure in a `[noinit]` place is not built
+  (section 4.9.8);
 - breaking a `noalias` parameter's rule, also through a function value
   (sections 4.9.7 and 4.11.3);
 - a C function declared non-returning that returns normally;
@@ -5753,9 +6408,10 @@ The following list is representative rather than exhaustive:
 - pointer arithmetic or indexing on a pointer to a `[base]` structure that
   does not point into an array of exactly that structure (section 4.10.6);
 - calling a method on a virtual derived object, or using or destroying it
-  whole, after `construct_at` built only a base over its base part
+  whole, after `init_at` built only a base over its base part
   (section 4.10.7);
-- reading uninitialized storage;
+- reading uninitialized storage, including scalar data that `[noinit]`
+  left unwritten (section 4.9.8);
 - returning or storing an observer and later using it after its pointee dies.
 
 Because undefined behavior is part of HUC's low-level contract, a compiler may
@@ -5813,8 +6469,8 @@ The closest C++ equivalents are conceptual, not the backend representation:
 | `take place` | For Advanced values, move the value straight into its destination and default-construct a replacement in the source. Unlike `std::exchange`, an assignment destroys the old destination before the value leaves the source (section 6.6.1). Basic values instead copy without resetting the source |
 | `fn copy(&self) -> T` | A copy constructor that runs only for an explicit `copy` |
 | `struct [nocopy] S` | `S(const S&) = delete;` |
-| A written `drop` with no `copy` | A destructor with `S(const S&) = delete;` |
-| `fn [fieldcopy] drop` | A destructor with `S(const S&) = default;` |
+| An Advanced structure that declares no `copy` | `S(const S&) = delete;` |
+| `fn [fieldwise] copy(&self) -> S;` | `S(const S&) = default;` |
 | `struct [norelocate] S` | `S(S&&) = delete;`, with guaranteed elision for direct results |
 | `struct [base] B` with `struct D : B` | A class and a class derived from it; in C++ every class can be a base unless it is `final` |
 | `struct [virtual] S` | A class with a virtual function; C++ adds the hidden pointer without a mark |
@@ -5831,12 +6487,13 @@ The closest C++ equivalents are conceptual, not the backend representation:
 | `fn [callconv(c)] (...) -> R` | An `extern "C"` function pointer type |
 | No function value captures an object. Keep a pointer beside the function value | `std::function`, and lambdas that capture |
 | `fn [virtual] drop` | A virtual destructor |
-| `destruct_at(p)` through a base pointer, with no virtual `drop` | The cleanup step of `delete p` through a base pointer with no virtual destructor, which is undefined in C++; HUC cleans up the base part and nothing else |
+| `drop_at(p)` through a base pointer, with no virtual `drop` | The cleanup step of `delete p` through a base pointer with no virtual destructor, which is undefined in C++; HUC cleans up the base part and nothing else |
 | `as<Base>(value)` | `Base b = d;` or `Base b = std::move(d);`, which C++ accepts with no cast; HUC also ends an Advanced source and cleans up its derived part |
 | `ptr_as<mut Derived*>(base_pointer)` | `static_cast<Derived*>(base_pointer)` |
 | `drop x;` | No direct equivalent; like ending `x`'s scope early |
-| `forget x;` | No direct equivalent; like `release()` on an owning handle, for a whole object |
-| `construct_at(p, value)` / `destruct_at(p)` | `std::construct_at` / `std::destroy_at`, with HUC initialization and cleanup rules |
+| `x.[active] = false;` | No direct equivalent; like `release()` on an owning handle, for a whole object. The object itself stays live |
+| `let [noinit] mut x: T;` | For a scalar, a declaration with no initializer. For a class type, raw storage with placement `new`, or `std::optional<T>`, which adds a flag. HUC checks a local's uses at compile time |
+| `init_at(p, value)` / `drop_at(p)` | `std::construct_at` / `std::destroy_at`, with HUC initialization and cleanup rules |
 | `T[N]` | A fixed array value, conceptually like `std::array<T, N>` |
 | Aligned `u8[N]` / `c8[N]` backing storage | Byte storage with manually managed payload lifetimes |
 | `size_of<T>()` / `align_of<T>()` | `sizeof(T)` / `alignof(T)` |

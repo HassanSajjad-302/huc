@@ -3,11 +3,34 @@ module examples.declarations_and_impl;
 // Standalone runtime counterpart; shortened concrete names for readability.
 let mut drops: i32 = 0;
 
+struct Node;
+
+// struct Links<Node>
+struct __huc_links_node {
+    let mut next: mut Node*;
+
+    // generated
+    fn [fieldwise] init(&mut self, next: mut Node*);
+    fn [fieldwise] init(&mut self);
+}
+
+struct Node {
+    let value: i32;
+    let links: __huc_links_node;
+
+    // generated
+    fn [fieldwise] init(&mut self, value: i32, links: __huc_links_node);
+}
+
 struct [nocopy] Ticket {
     let mut value: i32;
 
     fn drop(&mut self) -> void;
     fn read(&self) -> i32;
+
+    // generated
+    fn [fieldwise] init(&mut self, value: i32);
+    fn [fieldwise] init(&mut self);
 }
 
 impl Ticket {
@@ -43,6 +66,9 @@ fn answer() -> i32;
 struct __huc_cell_i32 {
     let value: i32;
     fn address(&self) -> i32*;
+
+    // generated
+    fn [fieldwise] init(&mut self, value: i32);
 }
 
 // fn read<i32>(value: i32*) -> i32
@@ -54,9 +80,9 @@ fn main() -> i32 {
     first = first.renew();
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish();
-    construct_at(pointer, Ticket(3));
+    init_at(pointer, Ticket(3));
     let three: i32 = (*pointer).finish();
-    construct_at(pointer, Ticket(4));
+    init_at(pointer, Ticket(4));
     first.close();
 
     let cell: __huc_cell_i32 = __huc_cell_i32(7);

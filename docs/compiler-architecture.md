@@ -626,7 +626,7 @@ counts nesting depth and stops at the limit of section 4.3.
 
 **Intrinsics, types, and literals.**
 
-- `construct_at(pointer, value)` and `destruct_at(pointer)` use ordinary call
+- `init_at(pointer, value)` and `drop_at(pointer)` use ordinary call
   syntax with compiler-known, non-overloadable, unqualified names. Resolve
   them as intrinsics, not `std::` library calls.
 - `as`, `ptr_as`, `size_of`, and `align_of` use HUC0 type-operand calls. The
@@ -654,10 +654,17 @@ counts nesting depth and stops at the limit of section 4.3.
 - Address-taking uses unary `&`.
 
 **Reserved words.** `take` is a reserved unary keyword in both languages, with
-`copy`'s precedence. `drop` and `forget` are reserved statement keywords that
-take one name. Because `copy` and `drop` are reserved, the lifecycle method
+`copy`'s precedence. `drop` is a reserved statement keyword that takes one
+name. Because `copy` and `drop` are reserved, the lifecycle method
 declarations `fn copy()` and `fn drop()` use their own grammar form, like
 `fn init`.
+
+**The active flag.** `active` is not reserved. The parser accepts the
+postfix form `.[name]` after any postfix expression. Semantic analysis then
+accepts it only as the whole destination of `x.[active] = true;` or
+`x.[active] = false;`, where `x` names a mutable local or by-value
+parameter (HUC0 specification section 7.7). Every other use, and every
+other name in the brackets, is a diagnostic.
 
 **Recovery.** Important recovery points are:
 
@@ -867,7 +874,10 @@ separate lookup environment per source file.
 
 **Globals.** The module checker gives a runtime global the rules of a local:
 any type and any initializer (HUC0 specification section 2.2.2). It sorts each
-initializer as constant or runtime by the specification's test. Lowering emits
+initializer as constant or runtime by the specification's test. For a
+constructor call, that test reads the `fieldwise` mark of the selected
+`init`, and never a body: only a fieldwise init of a Basic structure is a
+constant step. Lowering emits
 constant initializers as data. It collects the runtime initializers, in
 declaration order, into a startup function, and the destructions, in reverse
 order, into a shutdown function. An entry wrapper calls startup, the written
@@ -884,6 +894,13 @@ with declaration-before-use lookup.
 - Resolve ordinary overloads once, record target IDs, and print distinct
   concrete names. HUC0 has no ordinary overload resolution; constructor
   selection uses the complete init set.
+- When a structure of HUC1 source completes, add the declarations of
+  HUC1 specification section 5.15: up to two fieldwise inits and a
+  fieldwise copy. Add them as ordinary declarations of that structure,
+  before any query or constructor call can see it, and keep no record that
+  HUC1 added them, apart from their place in the printed body. Never add
+  one to a structure of an imported HUC0 module. The shared checker itself
+  adds nothing to a structure.
 - Resolve every `auto` in the type of a `let` to an explicit type, and lower
   the four `is_*` queries to boolean literals.
 - Choose the version of a function with `mut?` parameters before its body is
@@ -946,7 +963,10 @@ targets, never reconstructing an HUC1 overload set.
 - Pointers are complete independently of their pointees.
 - All six type queries reject incomplete operands during preparation.
 - Lifecycle declarations in the structure determine category/copy/default-init
-  facts; never scan ahead for impls.
+  facts; never scan ahead for impls. A structure has exactly the inits and
+  the `copy` that its body declares: the checker generates none.
+- When a structure completes, check each fieldwise init and each fieldwise
+  copy that it declares (below, and section 12.4).
 - Register generic impls against an exact primary/specialization header before
   any applicable request.
 - Process selected items sequentially.
@@ -959,7 +979,8 @@ targets, never reconstructing an HUC1 overload set.
 - Borrowed self is an untracked place; owned self is a tracked first
   parameter. Bind it before other arguments and preserve final-slot
   construction.
-- Mutability controls onward relocation/drop/forget.
+- Mutability controls onward relocation, `drop`, and an assignment to
+  `self.[active]`.
 - Pointer-owned calls use ordinary unchecked extraction.
 - Reject receiver-only overloads and method/static name mixtures.
 - Resolve static calls through a type, and emit self syntax in HUC0 as well.
@@ -1045,21 +1066,21 @@ object that the field points to.
 
 This record is the only layout the backend uses (section 13.1).
 
-**`construct_at` and `destruct_at`.** `construct_at` requires exactly two
-operands and `destruct_at` one.
+**`init_at` and `drop_at`.** `init_at` requires exactly two
+operands and `drop_at` one.
 
 - Infer a complete runtime object type `T` from `mut T*`; reject
   read-only/non-pointer operands, invalid pointee types, and first-class or
   overload declarations for these intrinsics. Pointer-slot pointees are
   allowed. Neither operation has a HUC0 angle-delimited type operand.
-- Type-check the second operand of `construct_at` as an initializer for `T`,
+- Type-check the second operand of `init_at` as an initializer for `T`,
   not as an ordinary call parameter. Apply normal built-in conversions,
   Basic/Advanced classification, source permissions, and relocation-state
   checks.
 - Both intrinsics return `void`. Capacity, alignment, and source lifetime
   preconditions are unchecked.
-- `construct_at` ends an existing destination lifetime without cleanup;
-  `destruct_at` requires a live value.
+- `init_at` ends an existing destination lifetime without cleanup;
+  `drop_at` requires a live value.
 
 **Arrays.** Intern `T[N]` by canonical element type and count.
 
@@ -1082,12 +1103,34 @@ operands and `destruct_at` one.
 - Literal overload candidates must pass fit and count checks before ranking.
 - No inference crosses statement boundaries.
 
-**`[nozero]` and generated inits.** Validate `[nozero]` only for scalars and
-nested scalar arrays. Suppress omitted writes, not explicit initializers or
-fixed-field obligations. Generate memberwise and eligible zero-argument inits
-only for structures with no explicit `init`; preserve field order, declaration
-initializers, and mutable Advanced parameter bindings. See HUC0 specification
-section 4.6.
+**`[noinit]`.** Accept `[noinit]` on a `let` with no initializer: a local
+of any type, mutable or fixed, and a mutable field or global of any type.
+Reject it on a fixed field or global, beside a declaration initializer, and
+on a parameter. Suppress the default writes and the `init` call, not an
+initializer entry (HUC0 specification section 4.9.8).
+
+**Declared inits and the fieldwise init.** Generate no `init`. A structure
+with none is a valid type that cannot be built: report a constructor call,
+and every place that needs its zero-argument `init`
+(HUC0 specification section 4.6). For an `init` marked `[fieldwise]`:
+
+- Match each parameter after the receiver to a field that the structure
+  declares itself, above the init, and require field order. Only names are
+  matched at the declaration. The type checks wait until the structure
+  completes.
+- Build the long form: one entry `field = parameter` for each parameter,
+  no base entry, and an empty body. Then check and lower it as an ordinary
+  `init`. So an Advanced parameter needs `mut`, a parameter of a
+  non-relocatable type is a diagnostic, a field without a parameter gets
+  its initializer or its default, a `[noinit]` field without a parameter
+  is left alone, and a base part is default-initialized
+  (HUC0 specification section 4.10.9).
+- Reject entries, a body, a definition in an `impl`, and an argument of
+  the attribute. Reject the attribute on anything but an `init` or a `copy`
+  in a structure body.
+- Keep the mark on the function's record. The constant-initializer test
+  reads it, and the HUC1 printer writes a marked declaration whole in the
+  structure.
 
 **Byte arrays.** Byte arrays are Basic storage regions, not opaque Advanced
 wrappers. Typed pointers may traverse their whole region without payloads
@@ -1471,8 +1514,8 @@ from plain storage representations.
 - Same-type Basic binding uses `Copy`.
 - An inline Advanced transfer uses `Relocate`: the destination becomes active
   and the source becomes inactive without receiving `drop`.
-- Explicit duplication through a type's `copy` method, written or generated,
-  uses `LogicalCopy`.
+- Explicit duplication through a type's `copy` method, with a body or
+  fieldwise, uses `LogicalCopy`.
 
 Representative HIR operations:
 
@@ -1488,7 +1531,7 @@ ConstructInPlace(destination, constructor, arguments)
 InitializeAt(pointer, initializer)
 DestructAt(pointer)
 DropLocal(root)
-ForgetLocal(root)
+SetActive(root, value)
 Call(function, arguments)
 Replace(destination, rhs_preparation_plan)
 ```
@@ -1565,7 +1608,7 @@ bit-field or under-aligned loads. It leaves the source unchanged. For Advanced
 `T`, retain the place address and relocate the old value straight into the
 destination that the enclosing expression supplies: a local or a field, a
 parameter, the caller's result slot for `return take src`, or the slot of
-`construct_at(dst, take src)`. Then `ConstructInPlace` with `T()` in the
+`init_at(dst, take src)`. Then `ConstructInPlace` with `T()` in the
 old slot. Never create a temporary between the source and that destination.
 When the enclosing expression needs a temporary, that temporary is the
 destination itself and follows the ordinary full-expression cleanup rules.
@@ -1583,7 +1626,7 @@ the two pointers might alias: an overlapping `x = take x` is undefined
 behavior (HUC0 specification section 6.6.1). These operations must keep
 their order without inlining.
 
-**`InitializeAt` and `DestructAt`.** `InitializeAt` represents `construct_at`:
+**`InitializeAt` and `DestructAt`.** `InitializeAt` represents `init_at`:
 evaluate the pointer once, then initialize its slot from the second operand
 using `Copy`, `LogicalCopy`, `Relocate`, or destination construction. The
 result is `void`. Do not create a by-value initializer parameter or drop an
@@ -1592,11 +1635,13 @@ pointer, without deallocation. Both leave automatic cleanup state of aliased
 roots unchanged. A directly tracked source consumed by `Relocate` still
 updates its own state normally.
 
-**`DropLocal` and `ForgetLocal`.** They represent the `drop` and `forget`
-statements on a tracked root. `DropLocal` performs the same complete
-destruction as scope exit; `ForgetLocal` performs none. Both make the root
-Inactive, like a transfer, so scope exit skips it and later named uses are
-rejected.
+**`DropLocal` and `SetActive`.** `DropLocal` represents the `drop` statement
+on a tracked root. It performs the same complete destruction as scope exit
+and makes the root Inactive, like a transfer, so scope exit skips it and
+later named uses are rejected. `SetActive(root, value)` represents
+`x.[active] = true;` and `x.[active] = false;`. It sets the tracked state of
+the root to Active or Inactive, and it does nothing else: no construction,
+no destruction, no store into the object, and no lifetime change.
 
 ## 8. Compile-time evaluator
 
@@ -1671,16 +1716,25 @@ object, a string literal, or a `compiler::allocate` allocation.
   in the active compiler state, never a host address.
 - Each block version records its type, written bytes, and live objects,
   including payloads constructed in byte regions.
-- Every dereference, `construct_at`, `destruct_at`, extraction, and
+- Every dereference, `init_at`, `drop_at`, extraction, and
   deallocation is checked against HUC1 specification section 4.1.
 - Constructing over a live value ends it without cleanup after input
   preparation; this is not an evaluator error.
 - Relocating an enclosing object that carries a live `[norelocate]` payload,
-  and `drop` or `forget` of a root that was already ended as a whole, are
-  evaluator errors. Record the end of a whole root separately from the state
-  of its parts. A root with inactive fields, or with only a base rebuilt over
-  the base part of a virtual derived object, may still be forgotten
-  (HUC0 specification section 7.6).
+  and `drop` of a root that was already ended as a whole, are evaluator
+  errors. Record the end of a whole root separately from the state of its
+  parts, and separately from its active flag.
+- `SetActive` never fails by itself. A root with inactive fields, with only
+  a base rebuilt over the base part of a virtual derived object, or one that
+  was destroyed as a whole may still have its flag set to false
+  (HUC0 specification section 7.7). A read, a cleanup, or an Advanced
+  assignment that finds no live value where the flag is true is an
+  evaluator error. So is a use of a `[noinit]` field or global that was not
+  built, and a copy or relocation of a value that holds a HUC structure
+  that was not built (HUC0 specification section 4.9.8). Make that check
+  at each of the three whole-value operations: `Copy`, `LogicalCopy`, and
+  `Relocate`. So the ordinary Basic copy in `let b: Frame = frame;` is
+  reported, and a written `copy` method does not escape the check either.
 - Whole-aggregate transfers carry unwritten bytes without typed reads.
 
 **Pointers.**
@@ -1787,7 +1841,7 @@ their ordinary `let` spelling; their storage is evaluator-owned for this call.
 **What runs.** Accept the runtime language: every scalar type including `c8`
 and floats, Basic and Advanced structures with constructors, methods, `copy`,
 relocation, and `drop`, pointers to compile-time objects, raw storage with
-`construct_at`, `destruct_at`, `take`, and pointer/field/element extraction,
+`init_at`, `drop_at`, `take`, and pointer/field/element extraction,
 and compile-time allocation. Execute them over the checked block model of
 section 8.2. Deferred compiler calls additionally keep their compiler-only
 value kinds, compiler intrinsics, and `let1 mut` assignment; their runtime
@@ -2250,6 +2304,13 @@ every specialization in the primary's namespace.
 - Nested requests inherit the original anchor.
 - The printer records deterministic concrete names and source-header comments;
   it never repeats lookup.
+- Print the declarations that HUC1 added to a structure at the end of its
+  body, as one group after the line `// generated`: the fieldwise init
+  with parameters, the default init, and the fieldwise copy
+  (HUC1 specification section 5.15.6).
+- Print a fieldwise init and a fieldwise copy whole in the structure,
+  written or added. No part of one goes into the `impl`. Print a written
+  init as it was written, and never add `[fieldwise]` to it.
 - Compiler-only use does not demand runtime emission.
 
 See [Declarations and preparation](huc1/declarations-and-preparation.md),
@@ -2644,7 +2705,7 @@ It checks:
 - **Types.** The operands of each statement have the types that the statement
   requires, and a `Call` matches its callee's signature.
 - **Stage.** Built and checked MIR have no flags. Final MIR has no
-  `DropIfActive`.
+  `DropIfActive` and no `SetActive`.
 - **Cleanup, on final MIR.** On every path, a `Drop` runs only on an active
   place, and a flag agrees with the state of its place wherever it is tested.
   At every `Return`, each tracked root whose type requires drop is inactive.
@@ -2738,12 +2799,12 @@ with its required-live precondition.
 
 **Arrays and byte storage.** Array initialization builds each element in
 increasing index order. Array copying does likewise; destruction goes in
-reverse. `[nozero]` omits the default writes of a scalar or scalar-array
-declaration. Byte storage has no payload cleanup. Enclosing Advanced relocation
-transfers payload lifetimes and unwritten bytes without scanning them or
-reading inactive values. The evaluator tracks these lifetimes for host safety;
-runtime MIR needs no per-payload flags. Library length or tag state controls
-explicit cleanup.
+reverse. `[noinit]` omits the default writes and the `init` call of a
+declaration, of any type. Byte storage has no payload cleanup. Enclosing
+Advanced relocation transfers payload lifetimes and unwritten bytes without
+scanning them or reading inactive values. The evaluator tracks these
+lifetimes for host safety; runtime MIR needs no per-payload flags. Library
+length or tag state controls explicit cleanup.
 
 ## 12. Lifetime and drop elaboration
 
@@ -2751,7 +2812,8 @@ explicit cleanup.
 
 The place-state analysis takes built MIR and gives checked MIR (section 11.2).
 It tracks whether each compiler-managed root place of an
-Advanced-classified type, and each Basic root named by `drop` or `forget`, is:
+Advanced-classified type, and each Basic root that is declared `[noinit]` or
+named by `drop` or `SetActive`, is:
 
 ```text
 Inactive
@@ -2759,9 +2821,19 @@ Active
 MaybeActive
 ```
 
+**`[noinit]` roots and `SetActive`.** A local declared `[noinit]` starts
+`Inactive`, and its first whole store builds in place with no old-value
+cleanup. A whole store to a fixed `[noinit]` root is accepted only where the
+root is `Inactive`; where it is `Active` or `MaybeActive`, the store is a
+diagnostic (HUC0 specification section 7.2). `SetActive(root, true)` makes
+the root `Active`, and `SetActive(root, false)` makes it `Inactive`, from any
+state. The analysis trusts the statement: it does not ask whether a value is
+there.
+
 **What it guarantees.** This analysis arranges exactly-once destruction for
 tracked roots, provided unchecked pointer, field, and element operations respect
-their cleanup contracts. Extraction does not update root state;
+their cleanup contracts, and provided the program's own `SetActive`
+statements state the truth. Extraction does not update root state;
 programmer-managed storage uses its own initialized-range or equivalent
 bookkeeping. Attempting cleanup of an inactive extracted slot is undefined
 behavior, not a request to discover and suppress that cleanup at runtime.
@@ -2826,27 +2898,36 @@ a naive `while` whose `continue` skips updates or destroys the header local.
 
 **When it runs.** Run the check on each concrete HUC0 function, including every
 residual specialization produced by HUC1, before runtime constant folding
-removes branches. Drop flags remain a cleanup mechanism: no runtime test of a
+removes branches. Active flags remain a cleanup mechanism: no runtime test of a
 flag is added to permit a use of an Inactive or MaybeActive root. This guarantee
 covers tracked state, not lifetime changes through unchecked pointer aliases.
 
-### 12.2 Drop flags
+### 12.2 Active flags
+
+The three states of a place are one flag, its active flag
+(HUC0 specification section 6.12). The analysis knows it statically. Drop
+elaboration decides where it must also exist at run time.
 
 Drop elaboration takes checked MIR and gives final MIR (section 11.2). It
 resolves each `DropIfActive` from the state of its place at that point:
 
 - `Inactive`: remove the statement;
 - `Active`: turn it into a `Drop`;
-- `MaybeActive`: guard a `Drop` with a flag.
+- `MaybeActive`: guard a `Drop` with the flag.
 
 The flag rules are:
 
 - No flag is needed when static control flow proves a place active or inactive.
-- `MaybeActive` values receive a hidden boolean only when necessary.
+- `MaybeActive` values receive a hidden boolean only when necessary: where
+  a cleanup, or the destruction in an Advanced assignment, depends on it. A
+  Basic root never receives one.
 - `Relocate` from a tracked root marks that root inactive.
-- `Relocate` through a pointer does not update aliased roots' drop flags;
+- `Relocate` through a pointer does not update aliased roots' active flags;
   the programmer prevents cleanup of the now-inactive pointee slot.
 - successful construction or reinitialization marks the destination active.
+- A `[noinit]` local starts inactive.
+- `SetActive(root, value)` becomes a store of `value` into the hidden
+  boolean where the root has one, and nothing where it has none.
 
 A conditional flag belongs to one MIR storage place. It is stored separately,
 as a local or guard state, never as a field of the HUC type. It therefore does
@@ -2890,39 +2971,54 @@ has neither `[nocopy]` nor `[norelocate]`. Otherwise it is Advanced.
 
 An abstract structure never supports whole-value copying, even if it is
 Basic. For other types, `is_copyable` is true for a Basic type, an Advanced
-structure with a written or generated `copy` method, or an array whose
-element type supports copying.
+structure that declares a `copy` method, with a body or as a fieldwise
+copy, or an array whose element type supports copying.
 
 A type is non-relocatable when it is marked `[norelocate]`, has an inline
 non-relocatable field or base part, or is an array of such elements.
 A type supports default initialization if it is a scalar or raw pointer, a
-structure that is not abstract and has a zero-argument init (written or
-generated), or an array of such elements. `is_relocatable` is false for
+structure that is not abstract and declares a zero-argument init, or an
+array of such elements. `is_relocatable` is false for
 non-relocatable types; `is_basic` reports the category. Both answer for an
 abstract structure as for any other.
 The `is_copyable` and `is_default_initializable` queries report whole-value
-operations: both are false for an abstract structure. When generating a
-derived operation, check whether the base part can be initialized or copied
-in place instead of consulting either whole-value query. Generate a `copy`
-method only for a structure that is not abstract, and only under
-HUC0 specification section 6.6: it is Advanced on its own, declares no `copy`
-method, is neither `[nocopy]` nor explicitly `[norelocate]`, declares no
-`drop` or marks its `drop` `[fieldcopy]`, and has copyable fields and a
-copyable base part, if any. Record the mark from the `drop` declaration when
-the structure is completed; a definition that disagrees is a diagnostic,
-and a mark with no effect is ignored. Its body copies the base part, then
-the named fields in order directly into the destination fields. Skip a
-generated memberwise init that would relocate a non-relocatable field. The
-properties need no runtime metadata and must survive HUC0 printing.
+operations: both are false for an abstract structure. When checking a
+fieldwise init or a fieldwise copy of a derived structure, check whether
+the base part can be initialized or copied in place instead of consulting
+either whole-value query.
+
+Generate no `copy` method. Check a fieldwise copy when the structure
+completes, under HUC0 specification section 6.6: every named field supports
+copying, the base part, if any, can be copied in place
+(HUC0 specification section 4.10.11), and the structure is not `[nocopy]`.
+A failed check is a diagnostic that names the field or the base part. Build
+the body from the structure: it copies the base part, then the named fields
+in order, directly into the destination fields, with no `init` and no
+temporary. The declaration counts as a `copy` declaration, so it makes the
+structure Advanced. It is valid beside a `drop` and in an explicitly
+`[norelocate]` structure, and the promise that it carries is not checked.
+In an abstract structure it only records that the part can be copied in
+place. The properties need no runtime metadata and must survive HUC0
+printing.
+
+HUC1 preparation decides which declarations to add, by the conditions of
+HUC1 specification section 5.15, and asks the same checks. It adds a
+declaration only when the checks would pass, so an added one never fails
+through a choice that HUC1 made. That includes the rule for packed
+fields: compute the layout first, and leave the default init out when it
+would run an `init` on an under-aligned field
+(HUC0 specification section 4.9.5). An added init can still fail through
+the author's own text, such as a declaration initializer that builds a
+structure in an under-aligned field. Report that at the field.
 
 Elaboration handles the operations as follows:
 
-- same-type Basic binding becomes fieldwise `Copy`;
-- `copy` of an Advanced structure with a written or generated `copy` method
-  becomes `LogicalCopy` into the copy expression's result place; a type that
-  does not support copying, including a `[nocopy]` type, is a diagnostic.
-  Direct copy assignment uses the destination slot after old-value
-  destruction;
+- same-type Basic binding becomes `Copy`, an ordinary copy of the value;
+- `copy` of an Advanced structure that declares a `copy` method, with a
+  body or as a fieldwise copy, becomes `LogicalCopy` into the copy
+  expression's result place; a type that does not support copying,
+  including a `[nocopy]` type, is a diagnostic. Direct copy assignment uses
+  the destination slot after old-value destruction;
 - copying `T*` copies only the observer address and permits null;
 - any relocation of a non-relocatable type is a diagnostic, whatever its
   source; direct results still construct in their final place;
@@ -2943,14 +3039,21 @@ Elaboration handles the operations as follows:
 - `destination = copy source` retains source, drops destination, then runs
   `LogicalCopy` there. `destination = make(args)` binds args, drops
   destination, then runs the factory into that result slot;
-- `drop name;` becomes `DropLocal` and `forget name;` becomes `ForgetLocal`.
-  Both require a mutable, Active root; a Basic operand emits no code but still
-  becomes Inactive;
+- `drop name;` becomes `DropLocal`. It requires a mutable, Active root; a
+  Basic operand emits no code but still becomes Inactive;
+- `name.[active] = true;` and `name.[active] = false;` become `SetActive`.
+  It requires a mutable root, in any state, and it builds and destroys
+  nothing;
+- a `[noinit]` declaration emits no initialization. A local root starts
+  Inactive, and a field or a global gets no state at all;
+- a whole store to a root that is not known to be Active builds the value,
+  and sets the hidden pointer of a virtual structure. For a Basic root whose
+  state is MaybeActive it does so on every path;
 - Basic assignment keeps its ordinary copy behavior, including self-aliasing;
 - destruction calls user `drop`, then drops fields in reverse order, and
   then destroys the base part, if any, in the same way;
 - for classification, copying, and relocation, a base part counts as a
-  field; a generated `copy` method copies it first;
+  field; a fieldwise copy copies it first;
 - `as<Base>(value)` becomes a Basic copy of the base part, or, for an
   Advanced value, destruction of the derived parts followed by `Relocate` of
   the base part; section 13.8 gives this and the handling of the hidden
@@ -3101,7 +3204,7 @@ remain in HIR/MIR even when LLVM represents their addresses with opaque `ptr`
 values. Storage is allocated with the target-required alignment; the backend
 must not infer source ownership or permissions from an LLVM pointer.
 
-**Unwritten bytes.** Emit no default writes for `[nozero]`. Byte arrays
+**Unwritten bytes.** Emit no default writes for `[noinit]`. Byte arrays
 provide backing regions for typed objects but add no payload cleanup or
 runtime metadata. Aggregate copies and relocations must carry unwritten
 representation without turning it into typed scalar reads or poison-dependent
@@ -3123,16 +3226,17 @@ Basic byte copy does not.
 | Call through a plain function value | One indirect call, with the signature and convention of the function type |
 | Call through a `fn [virtual]` value | Load the hidden pointer, load the entry at `table + value - 1`, and call it (section 13.9) |
 | `copy value` | Resolved `copy` method call when required by the source type |
-| `construct_at(pointer, value)` | Prepare inputs, end any old lifetime without cleanup, initialize in place; result is `void` |
-| `destruct_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
+| `init_at(pointer, value)` | Prepare inputs, end any old lifetime without cleanup, initialize in place; result is `void` |
+| `drop_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
 | Call to a virtual method | A direct call on an exact place; otherwise load the hidden pointer and the table entry, then call (section 13.8) |
 | `as<Base>(value)` | Copy the base part, or destroy the derived parts and then relocate the base part |
 | Destruction | Explicit user `drop` followed by reverse field cleanup for active values |
 | `T(arguments)` initializing a final place | Initializer call with the final destination address |
 | Array literal / Advanced array copy | Direct element initialization or copying in increasing index order |
-| `drop name;` / `forget name;` | Full cleanup at the statement, or none; the root becomes Inactive and scope exit skips it |
+| `drop name;` | Full cleanup at the statement; the root becomes Inactive and scope exit skips it |
+| `name.[active] = true;` / `name.[active] = false;` | No code, except a store to the root's active flag where one is kept at run time |
 | Array destruction | Reverse element cleanup |
-| `[nozero]` | Omit default writes; preserve aggregate representation-copy rules |
+| `[noinit]` | Omit the default writes and the `init` call; no startup step for a global; preserve aggregate representation-copy rules |
 | Direct-result `?:` | Branch on the condition once and forward the destination to the selected arm |
 | Layout and type queries | Constants from the shared target/type model |
 | Under-aligned packed field access | Loads and stores with the field's actual alignment |
@@ -3451,8 +3555,8 @@ receiver place is exact (HUC0 specification section 4.10.5).
 - Each `init` of a virtual structure stores its table's address after its
   base entry and before its own fields.
 - Each destruction step stores it before that structure's `drop` body.
-- A generated `copy` method stores it after its base part is copied and
-  before its own fields are.
+- A fieldwise copy stores it after its base part is copied and before its
+  own fields are.
 - The optimizer removes most of these stores.
 
 **Whole-value operations on a base part.** These rules cover an inexact
@@ -3469,10 +3573,10 @@ of them.
   is complete. When the object's structure is known, as for `*as<mut
   Account*>(&savings)`, store that structure's table directly. A Basic
   assignment can simply skip the pointer.
-- `construct_at` never reads an old hidden pointer. It builds exactly its
+- `init_at` never reads an old hidden pointer. It builds exactly its
   pointee type.
 
-**`destruct_at`.** It is a dispatched call only for a `[base]` structure with
+**`drop_at`.** It is a dispatched call only for a `[base]` structure with
 a virtual `drop`. Otherwise it is a direct call, and no code at all for a
 Basic structure.
 
@@ -3815,8 +3919,8 @@ symbol hashes must be identical across processes for identical inputs.
   deduction and overload ranking, no decay, and copying uncopyable elements;
 - contextual numeric literals, exact literal-only arithmetic, typed overflow,
   independent shift amounts, mixed-sign comparisons, and fit diagnostics;
-- generated memberwise/default inits, suppression by explicit init,
-  `field = expression` entries, and `[nozero]` validity and unwritten reads;
+- fieldwise inits and their long forms, parameter matching and its errors,
+  `field = expression` entries, and `[noinit]` placement and unwritten reads;
 - raw-pointer copying, including null, with no source changes or pointee
   cleanup;
 - HUC1 raw-pointer inference for `auto`, concrete output types, and
@@ -3888,7 +3992,7 @@ Replacement goldens must show input preparation, destination cleanup, and the
 delayed outer operation in that order, with no implicit alias comparison. Check
 nested copies that finish before cleanup, selected conditional arms that forward
 their result slot, and array-literal prepare/drop/build passes, and
-post-preparation drop flags for `x = wrap(x)`. Address-taking goldens include
+post-preparation active flags for `x = wrap(x)`. Address-taking goldens include
 `&place` for pointer slots and `ptr_as<usize>(&place)` for integer conversion.
 The latter must reuse the ordinary address calculation and its permission and
 activation checks. Pointer-extraction goldens must evaluate the source address
@@ -3902,10 +4006,10 @@ pointer-before-initializer sequencing, direct construction at the supplied
 address, and complete manual destruction without deallocation. Verify that
 direct Advanced sources become Inactive but aliased destination roots keep their
 existing tracked state. Byte-storage goldens must show aligned LLVM backing
-arrays, omitted writes for `[nozero]`, no implicit payload destruction, and no
+arrays, omitted writes for `[noinit]`, no implicit payload destruction, and no
 per-element flags. Test payload transfer inside a relocated container, typed
 pointer arithmetic through unused capacity, and address casts without
-uninitialized byte reads. Check live `construct_at`: inputs are prepared before
+uninitialized byte reads. Check live `init_at`: inputs are prepared before
 old lifetime end, there is no old drop, and no pointer result is produced.
 
 ### 17.3 Execute tests
@@ -3959,7 +4063,7 @@ Compile and run small programs that record:
   a virtual method name in each place of HUC0 specification section 4.11.6;
   calls through a type that differs only in pointers, on each supported
   target; and the required errors;
-- `construct_at` from Basic, Advanced, explicit-copy, constructor, and function
+- `init_at` from Basic, Advanced, explicit-copy, constructor, and function
   result initializers, with each operand evaluated once and no hidden copy;
 - construct/extract/reconstruct/destruct cycles, final constructor addresses,
   manual reverse field cleanup, and reuse of the allocation afterward;
@@ -3969,21 +4073,29 @@ Compile and run small programs that record:
 - destroy-first constructor, factory, and copy order, including final result
   addresses through nested factories and copies at `-O0` and without inlining;
 - explicit temporary preparation for intentional self-copying;
-- generated `copy` methods: base and field order, direct field copies with
-  a `drop` marked `[fieldcopy]`, suppression by an unmarked `drop`,
-  `[nocopy]`, explicit `[norelocate]`, or an uncopyable field or base part,
-  and Basic structures staying Basic;
+- fieldwise copies: base and field order, direct field copies, a
+  declaration beside a `drop`, the errors for `[nocopy]` and for a field
+  or a base part that cannot be copied, and no copy of an Advanced
+  structure that declares none; the cases of implementation
+  [plan section 13.8](implementation-plan.md#138-fieldwise-inits-and-copies),
+  including what HUC1 adds and prints;
 - `[norelocate]`: rejection of every relocation source, propagation through
   inline fields and arrays but not pointers, and final addresses for
   constructors, factories, `copy`, array literals, by-value arguments, and
   conditional temporaries;
-- `drop` and `forget`: cleanup at the statement or none, Inactive and
-  MaybeActive results, drop flags at joins, reinitialization, Basic operands,
-  and rejection of field, pointer, fixed, and inactive operands;
+- `drop`: cleanup at the statement, Inactive and MaybeActive results, active
+  flags at joins, reinitialization, Basic operands, and rejection of field,
+  pointer, fixed, and inactive operands;
+- `[noinit]` and the active flag: the cases of implementation
+  [plan section 13.9](implementation-plan.md#139-noinit-and-the-active-flag),
+  including a local built on some paths only, a fixed local assigned once,
+  `SetActive` in both directions with no code for a Basic root, and fields
+  and globals with no store and no startup step;
 - `is_relocatable`, `is_copyable`, and `is_default_initializable` answers for
-  scalars, pointers, arrays, written and generated methods and inits,
-  `[nocopy]`, and `[norelocate]`; `if1`-guarded members in generic types; and
-  rejection of a query about a structure whose body is still being processed;
+  scalars, pointers, arrays, methods and inits that are written or that
+  HUC1 added, `[nocopy]`, and `[norelocate]`; `if1`-guarded members in
+  generic types; and rejection of a query about a structure whose body is
+  still being processed;
 - destruction order;
 - early-return cleanup;
 - conditional relocation;
@@ -4105,7 +4217,7 @@ Compile and run small programs that record:
   virtual calls from `init` and `drop`, slicing reads and assignments through
   a base pointer and through `as<mut Base*>(&object)`, `take` on a base
   part, `as<Base>(value)` for Basic and
-  Advanced values, and `destruct_at` with and without a virtual `drop`.
+  Advanced values, and `drop_at` with and without a virtual `drop`.
 
 Tests verify relocated values through the active destination, not by reading
 inactive source fields or requiring their old bytes to remain intact.
@@ -4141,7 +4253,7 @@ Inheritance must cost nothing that the program did not ask for (section
   structures add none;
 - a virtual call on a named object, a field, an array element, or a pointer
   to a leaf is a direct call;
-- `destruct_at` through a base pointer is a direct call, or no code for a
+- `drop_at` through a base pointer is a direct call, or no code for a
   Basic structure, unless the structure has a virtual `drop`.
 
 ### 17.5 Differential backend tests
@@ -4229,9 +4341,9 @@ Within the chosen runtime subset, the main dependencies are:
    acyclic module discovery;
 2. the lexer and the one recursive-descent/Pratt parser, with its language
    switch set to HUC0;
-3. names, concrete types, permissions, constructors, overloads, Basic/Advanced
-   classification, type aliases, C blocks and `c::` names, and lifecycle
-   checking;
+3. names, concrete types, permissions, constructors, fieldwise inits and
+   copies, overloads, Basic/Advanced classification, type aliases, C blocks
+   and `c::` names, and lifecycle checking;
 4. typed HIR and sequenced MIR with explicit parameter places,
    direct-construction destinations, relocation, and cleanup, through the
    three MIR stages and the MIR checker;
@@ -4260,7 +4372,8 @@ For a staging-first milestone or the staging side of an end-to-end slice:
 
 1. staged module indexing, file import blocks, `import1`, `pub import`,
    visible-module and `pub` checks, opaque deferred-body spans, phase-free
-   pass-through, flattened HUC0 namespace sections, and origin maps;
+   pass-through, the inits and the `copy` that HUC1 adds to a structure,
+   flattened HUC0 namespace sections, and origin maps;
 2. the deterministic compile-time interpreter with resource and effect limits,
    including isolated module states and ordered merging;
 3. `if1`, three-part `for1`, bounded phase loops, selected-body parsing, and
@@ -4395,7 +4508,9 @@ The following should be enforced in code review and tests:
 13. A partial implementation reports its subset and does not claim full
     specification conformance merely because its end-to-end pipeline works.
 14. The parser and the checker are each written once and shared by both
-    translators. The checker reads forward and never looks ahead.
+    translators. The checker reads forward and never looks ahead. It adds
+    no function to a structure: only HUC1 preparation adds declarations,
+    and the printer writes each one into the HUC0 text.
 15. The type model owns every layout. Backend representations preserve it;
     byte-offset access is the initial strategy, not a permanent restriction
     on LLVM type construction.
@@ -4412,5 +4527,5 @@ The following should be enforced in code review and tests:
     prints. It never folds or renames `staged_file()` and `staged_line()`.
 20. Inheritance adds no cost by itself. A plain hierarchy lowers with no
     table, no hidden pointer, and no indirect call. A call on an exact place
-    is direct, and `destruct_at` goes through a table only for a structure
+    is direct, and `drop_at` goes through a table only for a structure
     with a virtual `drop`.

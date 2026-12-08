@@ -481,7 +481,12 @@ postfix-expression-1
                     | "[", expression-1, "]"
                     | "::", name
                     | ".", name
+                    | ".", "[", identifier, "]"
                     | "->", name } ;
+
+(* x.[active] names the active flag of a local, as in HUC0: it stands only
+   as the whole destination of an assignment statement whose right side is
+   the literal true or false (HUC0 specification section 7.7). *)
 argument-list-1   = "(", [ expression-1,
                     { ",", expression-1 }, [ "," ] ], ")" ;
 primary-expression-1

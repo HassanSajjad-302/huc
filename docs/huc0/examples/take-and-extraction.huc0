@@ -69,7 +69,7 @@ fn once(pointer: mut Probe*) -> mut Probe* {
 
 fn extract_field(holder: mut Holder*) -> Probe {
     let mut old: Probe = holder->envelope.item;
-    construct_at(&holder->envelope.item, Probe());
+    init_at(&holder->envelope.item, Probe());
     return old;
 }
 
@@ -116,7 +116,7 @@ fn main() -> i32 {
         holder.envelope.item.id = 3;
         events = 0;
         let old: Probe = holder.envelope.item; // direct nested-field extraction
-        construct_at(&holder.envelope.item, Probe());
+        init_at(&holder.envelope.item, Probe());
         if (old.id != 3 || holder.envelope.item.id != 0 ||
             events != 1 ||
             last_default != ptr_as<usize>(&holder.envelope.item)) {
@@ -141,20 +141,21 @@ fn main() -> i32 {
     }
 
     {
-        let [align(4), nozero] mut storage: u8[8]; // Two i32-sized Probes on this target.
+        let [align(4), noinit] mut storage: u8[8]; // Two i32-sized Probes on this target.
+        storage.[active] = true; // live at once; the bytes are unwritten
         let items: mut Probe* = ptr_as<mut Probe*>(&storage[0]);
-        construct_at(items, Probe());
-        construct_at(items + 1, Probe());
+        init_at(items, Probe());
+        init_at(items + 1, Probe());
         items[0].id = 4;
         items[1].id = 5;
         events = 0;
         items[0] = items[1]; // drop destination, then extract source element
-        construct_at(items + 1, Probe()); // source element was inactive
+        init_at(items + 1, Probe()); // source element was inactive
         let old: Probe = take items[0]; // source now receives a replacement
         let valid: bool = events == 211 && old.id == 5 &&
             items[0].id == 0 && items[1].id == 0;
-        destruct_at(items + 1);
-        destruct_at(items); // byte-array storage never supplies payload cleanup
+        drop_at(items + 1);
+        drop_at(items); // byte-array storage never supplies payload cleanup
         if (!valid) {
             return 8;
         }

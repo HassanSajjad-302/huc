@@ -72,8 +72,8 @@ struct NativeBuffer {
     }
 }
 
-// Packet is Advanced through its Advanced field; it declares no copy or drop.
-// Its fields can be copied, so it also gets a generated copy method.
+// Packet is Advanced through its Advanced field; it declares no drop.
+// Its fields can be copied, so it declares a fieldwise copy.
 struct Packet {
     let tag: i32;
     let mut payload: NativeBuffer;
@@ -83,6 +83,8 @@ struct Packet {
           payload = payload,
     {
     }
+
+    fn [fieldwise] copy(&self) -> Packet;
 }
 
 // [nocopy] prevents a duplicate whose pointer still designates the original.
@@ -119,7 +121,7 @@ fn pop_last_buffer(data: mut NativeBuffer*, length: mut usize*) -> NativeBuffer 
 // Preconditions: the live prefix has *length elements, a spare inactive slot
 // follows it, and length points to separate writable bookkeeping.
 fn push_buffer(data: mut NativeBuffer*, length: mut usize*, mut buffer: NativeBuffer) -> void {
-    construct_at(data + *length, buffer);
+    init_at(data + *length, buffer);
     *length += 1;
 }
 
@@ -127,13 +129,13 @@ fn push_buffer(data: mut NativeBuffer*, length: mut usize*, mut buffer: NativeBu
 fn clear_buffers(data: mut NativeBuffer*, length: mut usize*) -> void {
     while (*length > 0) {
         *length -= 1;
-        destruct_at(data + *length);
+        drop_at(data + *length);
     }
 }
 
 fn demonstrate_copy_values() -> void {
     let first: Point = Point(10, 20);
-    let second: Point = first; // implicit fieldwise copy
+    let second: Point = first; // implicit ordinary copy
     let third: Point = copy second; // equivalent for a Basic type
 
     io::println(first.x, second.x, third.x);
@@ -224,10 +226,10 @@ fn demonstrate_manual_lifetimes() -> void {
         // storage is now Inactive; taking &storage again would be rejected.
         // slot still addresses the storage, but no live value may be read there.
 
-        construct_at(slot, TemporaryProbe(2));
+        init_at(slot, TemporaryProbe(2));
         let mut extracted: TemporaryProbe = *slot;
-        construct_at(slot, extracted); // extracted becomes Inactive
-        destruct_at(slot); // drops 2; does not free the stack storage
+        init_at(slot, extracted); // extracted becomes Inactive
+        drop_at(slot); // drops 2; does not free the stack storage
         // No automatic cleanup was registered for storage's manually built value.
     } // original drops 1; neither storage nor extracted receives automatic cleanup
     io::println(temporary_drop_order); // 21
@@ -236,8 +238,8 @@ fn demonstrate_manual_lifetimes() -> void {
     {
         let mut automatic: TemporaryProbe = TemporaryProbe(3);
         let slot: mut TemporaryProbe* = &automatic;
-        destruct_at(slot); // drops 3; automatic's tracked state is unchanged
-        construct_at(slot, TemporaryProbe(4)); // restore the slot before cleanup
+        drop_at(slot); // drops 3; automatic's tracked state is unchanged
+        init_at(slot, TemporaryProbe(4)); // restore the slot before cleanup
     } // the still-scheduled automatic cleanup drops 4
     io::println(temporary_drop_order); // 34
 }

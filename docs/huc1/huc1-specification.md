@@ -1396,6 +1396,8 @@ Residualization removes the phase mechanism itself:
 - generic family declarations, phase control, compiler-only declarations, `import1`,
   evaluation-island calls, and `#` statements disappear;
 - a forced materializable result becomes ordinary HUC0 syntax;
+- the declarations that HUC1 added to a structure are printed in that
+  structure, as fieldwise inits and a fieldwise copy (section 5.15.6);
 - each `source_file()` and `source_line()` call becomes a literal, in every
   file of the translation unit, including imported HUC0 modules; each
   `staged_file()` and `staged_line()` call is printed unchanged (section 5.10);
@@ -2100,14 +2102,15 @@ The evaluator supports the runtime language, including:
 
 - `bool`, every integer type, `c8`, `f32`, and `f64`, with `void` results;
 - structures, Basic and Advanced: construction with `init`, fields, methods,
-  `copy`, destructive relocation, `drop`, the `drop` and `forget` statements,
-  and the checked-use rules of HUC0 specification section 6.12. A `[norelocate]` value keeps a
+  `copy`, destructive relocation, `drop`, the `drop` statement, `[noinit]`,
+  assignments to `.[active]`, and the checked-use rules of
+  HUC0 specification section 6.12. A `[norelocate]` value keeps a
   stable logical identity, not a host address;
 - raw pointers to compile-time objects: `&`, `*`, `->`, `null`, equality, and
   arithmetic and ordering within one object or allocation;
 - function values: naming, storing, comparing, and calling through a plain
   or a `[virtual]` value (section 5.12.4);
-- arrays, byte-array backing storage, `construct_at`, `destruct_at`, `take`,
+- arrays, byte-array backing storage, `init_at`, `drop_at`, `take`,
   and extraction through writable pointers, fields, and elements
   (HUC0 specification section 6.4, HUC0 specification section 6.6.1, HUC0 specification section
   6.7);
@@ -2128,16 +2131,25 @@ diagnostic with the evaluation call stack, never host undefined behavior:
 - signed overflow, division by zero, and invalid shifts;
 - access through a null, dangling, or past-the-end pointer, or to a slot that
   holds no live value of the accessed type, including one whose value was
-  relocated, extracted, or destroyed;
+  relocated, extracted, or destroyed, and a `[noinit]` place whose value was
+  not built yet;
 - pointer arithmetic beyond one past the end of its object or allocation;
-- reading an unwritten scalar, including an element omitted by `[nozero]`;
-  whole-aggregate representation copies can carry unwritten bytes;
+- reading an unwritten scalar, including data that `[noinit]` left
+  unwritten; whole-aggregate representation copies can carry unwritten
+  bytes, but a value that holds a HUC structure that was not built is a
+  diagnostic in each whole-value operation: the ordinary copy of a Basic
+  value, a `copy` expression, and a relocation
+  (HUC0 specification section 4.9.8);
 - destroying an inactive slot; constructing over a live value is allowed
   without cleanup, but leaked resources still follow section 4.3;
 - relocating an enclosing object that carries a live `[norelocate]` payload;
-- `drop` or `forget` of a local that was already ended as a whole. `forget`
-  of a local whose parts are gone or rebuilt stays valid
+- `drop` of a local that was already ended as a whole
   (HUC0 specification section 7.6);
+- a read, a cleanup, or an Advanced assignment that reaches a local whose
+  active flag was set to true while no value is there. The assignment to
+  `.[active]` itself is always valid, also for a local whose parts are gone
+  or rebuilt, or that was destroyed as a whole
+  (HUC0 specification section 7.7);
 - deallocation errors and leaks (section 4.3);
 - calling a null function value, and calling a function through a type that
   differs from its own type in more than pointers
@@ -2153,7 +2165,7 @@ of HUC0 specification section 6.6.1. For an Advanced `dst = take src`, it
 retains the places, drops the old destination if active, relocates directly
 into its slot, and constructs the default at the source address. It does not
 snapshot the source: a valid write to it by the old destination's destructor
-must be visible. `construct_at` uses the same boundary without dropping an
+must be visible. `init_at` uses the same boundary without dropping an
 old value. A Basic `take` remains a read. An untaken branch does not execute
 the operation, and merely preparing a runtime `take` does not require a
 proof that its operands are distinct.
@@ -2281,7 +2293,7 @@ compiler::deallocate<T>(slots, count) // releases them
 
 `allocate` returns a pointer to `count` suitably aligned inactive slots for
 `T` on the compiler heap; `count` may be zero. Values enter and leave the
-slots through `construct_at`, `destruct_at`, and
+slots through `init_at`, `drop_at`, and
 extraction (HUC0 specification section 6.7), and pointer arithmetic stays within the allocation.
 `deallocate` requires the pointer and count that `allocate` returned, and every
 slot must be inactive. Allocated memory counts toward the evaluator's memory
@@ -2581,14 +2593,17 @@ counts as a field. A true answer does not mean that a whole value of an
 abstract structure can exist.
 
 For a type that is not abstract, `is_copyable` is false for `[nocopy]` and for
-an Advanced structure without a written or generated `copy`. A structure
-with a written `drop` has a generated `copy` only when that `drop` is marked
-`[fieldcopy]` (HUC0 specification section 6.6). Default
-initialization is supported for scalars and pointers, structures with a
-written or generated zero-argument init, and arrays whose elements support
-it. Binding attribute `[nozero]` does not change the answer. Generated-copy
-eligibility is checked for each selected concrete structure body, not used as
-a specialization predicate.
+an Advanced structure with no `copy` declaration, written or added
+(section 5.15). HUC1 adds none to a structure with a written `drop`, so
+such a structure can be copied only when it declares a `copy` itself.
+Default initialization is supported for scalars and pointers, structures
+with a zero-argument init, written or added, and arrays whose elements
+support it. `[noinit]` on a binding does not change the answer for the
+binding's type. A `[noinit]` field can change the answer for the structure
+that declares it, because it changes which inits HUC1 adds
+(section 5.15.1). Whether HUC1 adds a `copy` is decided for each selected
+concrete structure body, and it is not used as a specialization
+predicate.
 
 During preparation or compiler execution, a query requires completion at once,
 even if its answer appears inferable early. For an argument-dependent type,
@@ -2635,13 +2650,13 @@ struct Tracked<T: auto> {
 
 Without the first `if1`, `Tracked<File>` is invalid when `File` does not
 support copying, because its `copy` body is checked. With it, that
-specialization has no written `copy`; its inline `value: T` also prevents
-generation because `T` is not copyable. A pointer field would not impose
-that restriction, but the written `drop` does: it stops a shallow generated
-copy by itself (HUC0 specification section 6.6). So a pointer-backed owner
-that omits its deep-copy method needs nothing more (see the
-[vector example](value-semantics-staging.md), section 1). The `drop` of
-`Tracked` must not be marked `[fieldcopy]`: a generated `copy` would not
+specialization has no written `copy`, and HUC1 adds none: its inline
+`value: T` cannot be copied (section 5.15.2). A pointer field would not
+impose that restriction, but the written `drop` does: it stops the added
+copy by itself. So a pointer-backed owner that omits its deep-copy method
+needs nothing more (see the
+[vector example](value-semantics-staging.md), section 1). `Tracked` must
+not declare a fieldwise copy: that copy runs no `init`, so it would not
 count the new wrapper.
 The second `if1` omits `reset` when `T` cannot be default-initialized.
 
@@ -2657,7 +2672,7 @@ fn relocate_one<T: auto>(destination: mut T*, source: mut T*) -> void {
     if1 (!is_relocatable<T>()) {
         @compiler::error("relocate_one requires a relocatable element type");
     } else {
-        construct_at(destination, *source);
+        init_at(destination, *source);
     }
 }
 ```
@@ -2781,12 +2796,14 @@ In evaluation mode, function and statement attributes are evaluated and
 checked, but they do not change what the call computes. Struct layout always
 comes from the canonical type.
 
-**`[fieldcopy]` belongs to the type.** The `drop` declaration in the
-prepared structure fixes the mark for that specialization, also when a `#`
-entry generates it. A later definition of the body must match. Running
-`drop` in a compiler call evaluates its attributes again, but that never
-changes what `is_copyable` reports
-(HUC0 specification section 6.6).
+**`[fieldwise]` belongs to the type.** The declaration of an `init` or of
+a `copy` in the prepared structure fixes the mark for that specialization,
+also when a `#` entry generates it. A fieldwise init or copy is complete
+there, and it has no later definition. Running one in a compiler call
+evaluates its attributes again, but that never changes what the function
+does, or what `is_copyable` and `is_default_initializable` report
+(section 5.15).
+
 ### 5.7 Ordinary overloads
 
 HUC1 permits overloading by arity and ordinary parameter types. HUC0 has no
@@ -2866,11 +2883,12 @@ compiler function. An ordinary `for` uses plain `let` in its header; that
 storage belongs to the compiler call, not the runtime program. `for1` instead
 uses `let1` and prepares a deferred body once per iteration.
 
-`drop` and `forget` work on function-local `let1 mut` values with scoped
-cleanup, not module-level `let1` or expression bindings. Actual lifetime
-requirements still apply. `forget` does not excuse a leaked compiler allocation.
+The `drop` statement and an assignment to `.[active]` work on function-local
+`let1 mut` values with scoped cleanup, not module-level `let1` or expression
+bindings. Actual lifetime requirements still apply. Setting the flag to
+false does not excuse a leaked compiler allocation.
 Every slot passed to `compiler::deallocate` must be inactive, including copied
-Basic slots. This is stricter than reusing a live slot with `construct_at`.
+Basic slots. This is stricter than reusing a live slot with `init_at`.
 
 The [generic value examples](value-semantics-staging.md) show container guards
 and manual element lifetime management. The
@@ -3223,13 +3241,13 @@ handles.push(&other_square);           // Converts the pointer; nothing is lost.
 ```
 
 - **A container pays for dispatch only when its element type asks.** Its
-  `destruct_at` calls are direct calls, and no code for a Basic element type.
+  `drop_at` calls are direct calls, and no code for a Basic element type.
   They are dispatched only when the element type is a `[base]` structure
   with a virtual `drop` (HUC0 specification section 4.10.10).
 - **A helper that rebuilds a slot treats it as exactly `T`.** A generic
   function that moves a value out through a `mut T*` and builds it back with
-  `construct_at`, such as a swap, must not be given base pointers to derived
-  objects. `construct_at` builds exactly a `T`, so in a virtual hierarchy the
+  `init_at`, such as a swap, must not be given base pointers to derived
+  objects. `init_at` builds exactly a `T`, so in a virtual hierarchy the
   object is no longer a derived one afterward. A helper that must keep the
   object assigns, or uses `take`.
 
@@ -3320,17 +3338,17 @@ that too, because it accepts whatever a binding accepts
   the base part of a named object, which is reached as `*as<Base*>(&object)`. A
   copy has the dynamic type of its own structure, not of its source. An
   assignment to a live base part keeps the dynamic type of the object.
-- `construct_at` builds exactly its pointee type, whatever was there before.
+- `init_at` builds exactly its pointee type, whatever was there before.
   Building only a base over the base part of a virtual derived object does
-  not repair that object. As at run time, `forget` may still end the local
-  that is this object or that contains it. `forget` after the whole local was
-  destroyed stays a diagnostic (section 4.1). Basic `take` leaves the source
+  not repair that object. As at run time, `x.[active] = false;` may still
+  cancel the cleanup of the local that is this object or that contains it
+  (HUC0 specification section 7.7). Basic `take` leaves the source
   unchanged. Advanced `take` builds a default base part and keeps the
   object's dynamic type. It moves the value straight into its destination
   (section 4.1).
 - `as<Base>(derived)` leaves a Basic source unchanged. For an Advanced source
   it destroys the derived part and moves the base part to the result.
-- `destruct_at` through a base pointer follows the HUC0 rule. Without a
+- `drop_at` through a base pointer follows the HUC0 rule. Without a
   virtual `drop`, it cleans up the base part only. If a compile-time
   allocation becomes unreachable that way, the existing rule reports the leak
   (section 4.3).
@@ -3356,7 +3374,8 @@ that too, because it accepts whatever a binding accepts
 
 - **Type queries.** Whether generic code can ask if a structure is a `[base]`
   structure, if it is virtual, if it is abstract, if it has a virtual `drop`,
-  and if one structure derives from another.
+  if one structure derives from another, and if the part of an abstract
+  base can be copied in place (section 5.15.3).
 - **Patterns.** Whether a specialization pattern can match "any structure
   derived from `B`".
 
@@ -4216,6 +4235,484 @@ allow a result type to name the parameters, as in
 `fn first<P: auto>(items: P) -> type_of(*items)`. That replaces most uses of
 an `auto` result. But the result type is then known only at each
 specialization.
+
+### 5.15 Declarations that HUC1 adds to a structure
+
+HUC0 adds no `init` and no `copy` to a structure. A structure there has
+exactly the functions that its text declares
+(HUC0 specification section 4.6). HUC1 is written by hand, so it adds the
+usual ones:
+
+> When a structure of HUC1 source completes, HUC1 adds up to three
+> declarations to it. From then on they are ordinary declarations, and
+> only HUC0 rules apply to them.
+
+| Declaration | Text | Rules |
+|---|---|---|
+| Fieldwise init with parameters | `fn [fieldwise] init(&mut self, a: A, mut b: B);` | Section 5.15.1 |
+| Default init | `fn [fieldwise] init(&mut self);` | Section 5.15.1 |
+| Fieldwise copy | `fn [fieldwise] copy(&self) -> T;` | Section 5.15.2 |
+
+A **fieldwise init** is an `init` marked `[fieldwise]`. Each parameter
+initializes the field of the same name
+(HUC0 specification section 4.6). A **fieldwise copy** is a `copy`
+declaration marked `[fieldwise]`. It copies the base part and then each
+field (HUC0 specification section 6.6). Both are HUC0 declarations, so an
+author may also write them.
+
+```huc
+struct Point {
+    let x: i32;
+    let y: i32;
+}
+let point: Point = Point(1, 2);  // the added init; there is no Point()
+
+struct Options {
+    let limit: i32 = 8;
+    let mut used: i32;
+}
+let mut options: Options;        // the added default init: used = 0
+let other: Options = Options(3); // the added init with one parameter
+```
+
+#### 5.15.1 The inits
+
+HUC1 adds inits only to a structure that declares no `init` and no
+Advanced `[noinit]` field:
+
+- **A declared `init` stops both.** A fieldwise init that the author
+  wrote is a declared `init` like any other.
+- **An Advanced `[noinit]` field stops both.** An added init would leave
+  that field unbuilt, and the next cleanup of the structure would destroy
+  a value that is not there. So the structure writes its own `init`,
+  which builds the field (HUC0 specification section 4.9.8). An array of
+  an Advanced type counts as Advanced, however deeply it is nested, so a
+  field of type `File[2][3]` counts too.
+
+**The fieldwise init with parameters** is added when both of these hold:
+
+- the structure has no base;
+- no parameter would have a non-relocatable type. The init would have to
+  relocate it into its field (HUC0 specification section 6.13).
+
+Its text follows from the fields:
+
+- one parameter for each named field that has no declaration initializer
+  and no `[noinit]`, in declaration order;
+- each parameter has the name and the type of its field;
+- a parameter of an Advanced type is a `mut` binding, so that it can be
+  relocated into its field;
+- an unnamed padding field gets nothing.
+
+**The default init** takes no arguments. So it is added only when it can
+deal with every field by itself. Both of these must hold:
+
+- every named field is of one of the three kinds in the table below;
+- the base part, if any, can be default-initialized. An `init` of the
+  base with no arguments is enough, also when the base is abstract:
+  building the part makes no separate base value.
+
+| A named field that | What the default init does with it |
+|---|---|
+| Has a declaration initializer | It uses that initializer |
+| Is marked `[noinit]` | It leaves the field alone, because the field asks for no value. Such a field is Basic here: an Advanced one stops both inits |
+| Is mutable and can be default-initialized where it stands | It default-initializes the field |
+
+Any other field stops the default init, because it needs a value from an
+argument:
+
+- a fixed field with no initializer;
+- a mutable field whose type cannot be default-initialized;
+- a mutable field that `pack` leaves under-aligned, when its default
+  would run an `init`. The packed structure below shows it.
+
+Its text is always `fn [fieldwise] init(&mut self);`.
+
+- **The two may be one function.** When the first init would have no
+  parameters, HUC1 adds it once.
+- **A call selects by the number of its arguments.** The two added inits
+  differ in that number (HUC0 specification section 7.5).
+- **A structure with a base gets at most the default init.** `init` is
+  not inherited, so `Circle(...)` uses only the inits of `Circle`
+  (HUC0 specification section 4.10.9).
+- **An abstract structure gets its inits by the same rules.** They are
+  usable only in a base entry.
+- **When a condition fails, that init is not added.** That is not an
+  error, and the other init is still added when its own conditions hold.
+  The structure can write an `init` that builds a field directly, with an
+  entry such as `item = SelfLinked(value)`.
+- **Both added inits are fieldwise inits.** So a global of a Basic
+  structure that is built through one of them is data, when its arguments
+  and the fields that the init fills in by itself are constant
+  (HUC0 specification section 2.2.2).
+
+**A packed structure.** For the default init, the type of a field is not
+always enough. `pack` can leave a field *under-aligned*: its place in the
+structure is less aligned than its type asks for. HUC0 lets no `init` run
+on such a field, because an `init` sees the address of what it builds
+(HUC0 specification section 4.9.5). The default of a field of a structure
+type is a call of that type's `init`. So HUC1 leaves the default init out
+there. Otherwise the structure would hold an error that nobody wrote.
+
+Alignment is a fact of the target. The example assumes a target where
+`align_of<Inner>()` is larger than 1, as it is on most targets, and where
+`align_of<Flags>()` is 1:
+
+```huc
+struct Inner {
+    let mut n: i32;
+}
+
+struct Flags {
+    let mut bits: u8;
+}
+
+struct [pack(1)] Record {
+    let tag: u8 = 0;
+    let mut inner: Inner;            // at offset 1: under-aligned
+}
+
+struct [pack(1)] Header {
+    let tag: u8 = 0;
+    let mut flags: Flags;            // at offset 1: aligned
+}
+
+let a: Record = Record(Inner(7));    // the added init with one parameter
+let mut b: Record;                   // error: there is no Record()
+let mut c: Header;                   // the added default init
+```
+
+- **`Inner` and `Flags` get both inits.** Nothing in them is packed.
+- **`Record` gets `fn [fieldwise] init(&mut self, inner: Inner);`.**
+  `Inner(7)` is built in the parameter, at an aligned address. The init
+  then copies it into the field as a Basic value, which HUC0 allows.
+- **`Record` gets no default init.** It would run `Inner()` on the field.
+  So `is_default_initializable<Record>()` is `false`.
+- **`Header` gets both inits.** Its field is not under-aligned, so
+  `Flags()` may run there. Being packed does not stop an init. Running
+  an `init` at an under-aligned address does.
+- **The answer follows the target.** Where `align_of<Inner>()` is 1, the
+  field of `Record` is not under-aligned either. `Record` then gets its
+  default init too, and the query is `true`.
+- **Only a default that runs an `init` counts.** That is the default of a
+  field whose type is a HUC structure, or an array of them. A scalar or a
+  pointer is zeroed with a plain store, which may be unaligned. So such a
+  field does not stop the default init.
+- **The author's own text is checked as in HUC0.** On the assumed
+  target, a written `fn [fieldwise] init(&mut self);` in `Record` is an
+  error. So is the field `let mut inner: Inner = Inner(7);` there. A
+  declaration initializer is the author's text, and no init is left out
+  because of it. The message names the field.
+
+**An author may write a fieldwise init too.** The rules are those of
+HUC0 (HUC0 specification section 4.6). The parameters need not be the
+ones that HUC1 would pick. Each one names a field of the structure
+itself, and they stand in the order of the fields. Each of these fields
+is declared above the init, because a name is used only below its
+declaration
+([Declarations and Preparation](declarations-and-preparation.md),
+section 3.1). This init takes `limit` and leaves `used` out:
+
+```huc
+struct Options {
+    let limit: i32 = 8;
+    let mut used: i32;
+
+    fn [fieldwise] init(&mut self, limit: i32);
+}
+```
+
+- **`Options(5)` sets `limit` to 5,** and `used` gets its default, zero.
+- **`Options()` is an error.** A written fieldwise init is a declared
+  init. So HUC1 adds neither of its two inits.
+- **In a generic structure it is checked for each specialization,** when
+  the types of its fields are known.
+
+**An author who needs a global to be data writes a fieldwise init.** An
+ordinary `init` gives a runtime initializer, also when it only stores its
+parameters. An optimizer may still turn such a global into data. But only
+a fieldwise init makes that sure, and only then may the global stand in a
+build with no `main` (HUC0 specification section 2.2.2).
+
+#### 5.15.2 The fieldwise copy
+
+HUC1 adds `fn [fieldwise] copy(&self) -> T;` when all of these hold:
+
+1. the structure is Advanced without counting this declaration;
+2. it declares no `copy`, in either form;
+3. it is not marked `[nocopy]`, and not explicitly marked `[norelocate]`;
+4. it declares no `drop`;
+5. every named field supports copying, and the base part, if any, can be
+   copied in place. So the added declaration is valid
+   (HUC0 specification section 6.6, HUC0 specification section 4.10.11).
+
+| Condition | Why it is there |
+|---|---|
+| 1 | A `copy` declaration makes a structure Advanced. A Basic structure is copied by an ordinary binding already, and it stays Basic |
+| 2 | The structure has its `copy` |
+| 3 | `[nocopy]` forbids every `copy`. An explicitly `[norelocate]` structure depends on its own address, and copying its fields would copy that state |
+| 4 | A `drop` usually releases something that the fields only name (section 5.15.3) |
+| 5 | In HUC0, a fieldwise copy with a part that cannot be copied is an error |
+
+- **An abstract structure follows the same list.** HUC1 adds the
+  declaration to the abstract structure itself. There it only lets a
+  derived structure copy the part (HUC0 specification section 4.10.11).
+- **A structure that is non-relocatable only through a field may still
+  get one.** The fieldwise copy copies that field in place
+  (HUC0 specification section 6.13).
+- **When a condition fails, nothing is added,** and that is not an error.
+  The ordinary rules then decide. A Basic structure is still copied, and
+  a `copy` that the structure declares is still used. Any other structure
+  has no `copy`, so a `copy` expression on it is rejected. The message
+  says which condition failed.
+- **The author stays responsible for what the fields mean together.** A
+  structure with a pointer into the buffer of another field can meet the
+  five conditions. Its added `copy` would leave the pointer of the new
+  object aimed at the original. Such a structure writes its own `copy`,
+  or it is marked `[nocopy]`
+  ([HUC0 value-semantics guide](../huc0/value-semantics.md), section 6.4).
+
+#### 5.15.3 A structure with a `drop`
+
+A written `drop` stops the added `copy`. That is condition 4. If cleanup
+closes a handle or frees a buffer, copying the handle or the pointer is
+not enough: both objects would release it. Nothing in the `drop` says how
+to get a second one. So such a structure has no `copy` unless it declares
+one, and the owner needs no `[nocopy]` for that.
+
+Some `drop` methods are correct for a field-by-field copy: one that wipes
+its own bytes, one that reports the end of each object, or an empty
+virtual one. The author then declares the copy:
+
+```huc
+struct SecretKey {
+    let mut bytes: u8[32];
+
+    fn [fieldwise] copy(&self) -> SecretKey;
+
+    fn drop(&mut self) -> void {
+        wipe(&self.bytes[0], 32);
+    }
+}
+
+let session: SecretKey = copy master;   // two keys; each is wiped once
+```
+
+The declaration is HUC0, and it carries HUC0's promise: after the fields
+were copied, the two objects are independent, and this `drop` is correct
+for each of them (HUC0 specification section 6.6).
+
+- **Each structure decides for itself.** A derived structure with its own
+  `drop` declares its own copy. A derived structure with no `drop` is
+  judged by the five conditions again: the `drop` of its base does not
+  count against it.
+- **An abstract base with a virtual `drop`.** Such a base often writes an
+  empty `drop`, only to make destruction dynamic. It declares
+  `fn [fieldwise] copy(&self) -> Base;` beside it. HUC1 can then add the
+  declaration to a derived structure, and that copy copies the base part
+  in place.
+- **The author can ask for more than HUC1 adds.** A written fieldwise
+  copy is also valid in a structure whose fields are all Basic, and in an
+  explicitly `[norelocate]` structure
+  (HUC0 specification section 6.6). HUC1 adds it to neither by itself.
+- **`[fieldwise]` on `drop` is an error,** like any attribute in a place
+  where it does not apply.
+
+A generic structure guards the declaration as it guards a written `copy`
+(section 5.3):
+
+```huc
+struct Logged<T: auto> {
+    let mut value: T;
+    let log: mut Log*;
+
+    if1 (is_copyable<T>()) {
+        fn [fieldwise] copy(&self) -> Logged<T>;
+    }
+
+    fn drop(&mut self) -> void {
+        self.log->note("destroyed");
+    }
+}
+```
+
+`Logged<i32>` can be copied, and `Logged<File>` cannot. Without the `if1`,
+`Logged<File>` would be an error, because its field cannot be copied.
+
+**One limit.** No query asks whether the part of an abstract base can be
+copied in place. `is_copyable` is false for every abstract structure. So a
+guard for such a base names the condition that the base itself used, such
+as `is_copyable<T>()` for its field. A query for it is left for later
+(section 5.11).
+
+#### 5.15.4 When, and to which structures
+
+- **When the structure completes.** The conditions need the types of the
+  fields. In a packed structure the default init also needs the layout,
+  which is a fact of the target, as `align_of<T>()` is (section 5.3).
+  Each specialization of a generic structure is decided on its own.
+- **Only for a structure of HUC1 source.** That includes text that a `#`
+  inserts. A structure in an imported `.huc0` file has HUC0 meaning: it
+  has the functions that its text declares, and HUC1 adds none. So a
+  constructor call on a structure there that declares no `init` is an
+  error, also from HUC1 code.
+- **Afterward they are ordinary declarations.** A constructor call selects
+  among the inits by HUC0 specification section 7.5. A global is tested by
+  HUC0 specification section 2.2.2. The evaluator runs an added init or
+  `copy` as it runs a written one. Nothing remembers that HUC1 added them.
+
+#### 5.15.5 The queries
+
+`is_copyable<T>()` and `is_default_initializable<T>()` (section 5.3) are
+asked after the structure completes, so they see the added declarations:
+
+| Query | True for a structure when |
+|---|---|
+| `is_copyable<T>()` | It is not abstract, and it is Basic or has a `copy` declaration, written or added |
+| `is_default_initializable<T>()` | It is not abstract, and it has an `init` with no arguments, written or added |
+
+The second query asks for the `init`, and not for the fields. So it is
+`false` for the packed `Record` of section 5.15.1 on a target where the
+field of `Record` is under-aligned, although the type of each of its
+fields can be default-initialized.
+
+`is_basic<T>()` and `is_relocatable<T>()` do not depend on what HUC1 adds.
+HUC1 adds a `copy` declaration only to a structure that is Advanced
+already.
+
+#### 5.15.6 Printing
+
+The printer writes what HUC1 added. So the HUC0 file shows every function
+of a structure, and the HUC0 compiler decides nothing again. This HUC1
+source:
+
+```huc
+struct Packet {
+    let tag: i32;
+    let payload: HeapText;
+}
+
+struct Options {
+    let limit: i32 = 8;
+    let mut used: i32;
+}
+```
+
+is printed as this HUC0:
+
+```huc
+struct Packet {
+    let tag: i32;
+    let payload: HeapText;
+
+    // generated
+    fn [fieldwise] init(&mut self, tag: i32, mut payload: HeapText);
+    fn [fieldwise] copy(&self) -> Packet;
+}
+
+struct Options {
+    let limit: i32 = 8;
+    let mut used: i32;
+
+    // generated
+    fn [fieldwise] init(&mut self, used: i32);
+    fn [fieldwise] init(&mut self);
+}
+```
+
+- **Where.** At the end of the structure body, as one group with no
+  blank line inside. So every field stands above the added inits, as a
+  fieldwise init needs. The order is: the fieldwise init with
+  parameters, the default init, the fieldwise copy.
+- **Every added declaration is printed,** also one that the program never
+  uses. So the printed structure does not change when a call is added in
+  another file, and a reader sees what the type offers.
+- **Spelling of an added init.** The attribute, the full signature, and
+  a semicolon. The default init is `fn [fieldwise] init(&mut self);`.
+- **Spelling of a written init.** It is printed as it was written. A
+  fieldwise init stays one, and an ordinary init stays ordinary. The
+  printer never adds `[fieldwise]` to a written init, also when that
+  init only stores its parameters. So the printer compares no names.
+- **A comment.** One line, `// generated`, stands before the group. It has
+  no meaning for HUC0, like the comment before a printed specialization
+  ([Declarations and Preparation](declarations-and-preparation.md),
+  section 3.5). The test for a constant initializer reads the attribute
+  of an `init`, and never this comment. A file with the comment removed
+  is the same program.
+- **A default stays beside its field.** A field with a declaration
+  initializer gets no parameter, and its default is not repeated.
+- **Layout.** An init that fits on one line prints on one line. A list
+  that wraps has one parameter on each line
+  ([formatting guide](../formatting.md)).
+- **Nothing else changes in the printed structure.** `[nocopy]` and
+  `[norelocate]` stay on it. A construction such as `Packet(7, text)`
+  still names no function, and HUC0 chooses the init again. It chooses
+  from the same inits as HUC1 did, because they are now in the text.
+
+**In a specialization.** A structure specialization is printed in two
+parts. The structure declares its methods without bodies, and the bodies
+go into an `impl` after the top-level declaration that asked for the
+specialization
+([Declarations and Preparation](declarations-and-preparation.md),
+section 3.5). The added declarations have nothing to split, so the
+printer writes them whole in the structure:
+
+- **A fieldwise init is complete at its semicolon.** It has no entries
+  and no body, so nothing belongs in a later `impl`
+  (HUC0 specification section 4.6.3).
+- **A fieldwise copy has no body** either.
+- **The rule names the attribute, and not the author.** A fieldwise init
+  or copy that the source wrote is printed in the same way. An ordinary
+  `init` is still split: its declaration stands in the structure, and its
+  entries and its body go into the `impl`.
+
+This generic structure is used with three sets of arguments:
+
+```huc
+struct Entry<K: auto, V: auto> {
+    let key: K;
+    let value: V;
+}
+```
+
+`Text` has a `copy` method. `File` has a `drop` and no `copy`. The program
+uses `Entry<i32, f64>`, `Entry<i32, Text>`, and `Entry<i32, File>`:
+
+```huc
+// struct Entry<i32, f64>
+struct __huc_entry_i32_f64 {
+    let key: i32;
+    let value: f64;
+
+    // generated
+    fn [fieldwise] init(&mut self, key: i32, value: f64);
+}
+
+// struct Entry<i32, Text>
+struct __huc_entry_i32_text {
+    let key: i32;
+    let value: Text;
+
+    // generated
+    fn [fieldwise] init(&mut self, key: i32, mut value: Text);
+    fn [fieldwise] copy(&self) -> __huc_entry_i32_text;
+}
+
+// struct Entry<i32, File>
+struct __huc_entry_i32_file {
+    let key: i32;
+    let value: File;
+
+    // generated
+    fn [fieldwise] init(&mut self, key: i32, mut value: File);
+}
+```
+
+| Specialization | What the added lines show |
+|---|---|
+| `Entry<i32, f64>` | No `mut` parameter and no `copy` line. Both fields are Basic, so the type is Basic, and a binding copies it |
+| `Entry<i32, Text>` | A `mut` parameter: that field is Advanced, and its argument is relocated. A `copy` line: `copy` works |
+| `Entry<i32, File>` | A `mut` parameter and no `copy` line. The type is Advanced, and it cannot be copied |
 
 ## Appendix A: Consolidated example
 

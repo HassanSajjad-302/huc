@@ -59,17 +59,26 @@ configured target toolchain and the relevant C libraries.
 - Advanced values never copy implicitly. Binding an eligible existing source
   relocates it and leaves it inactive; if the type is non-relocatable, the
   binding is an error. Direct results still build in place.
-- `copy value` requests a logical copy if supported. A written `drop` stops
-  the generated `copy`, unless it is marked `[fieldcopy]`. `take place`
-  copies a Basic source unchanged; for an Advanced source it needs
-  relocation and a valid default replacement, and it moves the value
-  straight into its destination.
+- `copy value` requests a logical copy if supported. An Advanced structure
+  supports it only when it declares a `copy`: with a body, or in one line
+  as `fn [fieldwise] copy(&self) -> T;`. `take place` copies a Basic source
+  unchanged; for an Advanced source it needs relocation and a valid default
+  replacement, and it moves the value straight into its destination.
 - `T*` observes; `mut T*` permits writes. Neither tracks the pointee's lifetime.
 - `init`, `copy`, and `drop` customize construction, copying, and cleanup.
+  A structure has exactly the ones that it declares; the compiler adds
+  none. `fn [fieldwise] init(&mut self, x: i32);` is the short form of an
+  `init` that only stores each parameter into the field of the same name.
   Relocation itself is fixed and cannot be overloaded.
 - Advanced assignment prepares inputs, destroys the old value if still live,
   then initializes the replacement. Aliased self-assignment is unchecked
   undefined behavior.
+- `[noinit]` skips the initialization of a local, a field, or a global. A
+  local then has no value yet: the first assignment builds it in place, and
+  a use before that is a compile-time error. A fixed local is assigned once.
+- `x.[active] = false;` cancels the cleanup of a mutable local, and
+  `x.[active] = true;` tells the compiler that a value is there. Neither
+  builds or destroys anything.
 
 ## Inheritance
 
@@ -80,7 +89,7 @@ section 4.10). Nothing is paid for unless the program asks for it:
 - `struct [virtual] Shape` also holds one hidden pointer, and it and the
   structures derived from it may have virtual methods.
 - `fn [virtual] drop` makes destruction through a base pointer find the real
-  type. Without it, `destruct_at` cleans up the base part only.
+  type. Without it, `drop_at` cleans up the base part only.
 - A pointer converts to a base pointer by itself. A value needs
   `as<Base>(value)`.
 - Slicing through a base pointer is allowed and unchecked.

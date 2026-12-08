@@ -111,7 +111,7 @@ fn main() -> i32 {
     }
 
     events = 0;
-    construct_at(&current, Probe(argument(current.value)));
+    init_at(&current, Probe(argument(current.value)));
     // Read the scalar first; end the old lifetime without recording a drop.
     if (events != 14 || current.value != 11 ||
         last_constructed != ptr_as<usize>(&current)) {

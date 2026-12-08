@@ -563,6 +563,9 @@ struct Item {
     fn read(&self) -> i32 {
         return read_item(&self);
     }
+
+    // generated
+    fn [fieldwise] init(&mut self, value: i32);
 }
 
 fn read_item(p: Item*) -> i32 {
@@ -619,15 +622,17 @@ printing time. The printer then makes each target explicit:
   moving a definition cannot change which one. HUC0 still checks the
   arguments against that function, so their conversions follow from it.
 - **Constructors.** Inits are the one exception. A structure may still
-  have several inits in HUC0, such as its generated memberwise and default
-  inits (HUC0 specification section 4.6). A construction such as `Item(argument)` names
-  no function, so there is nothing to rename. It is printed as it is, so
-  construction directly into the destination and argument order do not
-  change. Choosing the init in HUC0 is safe. A structure declares all its
-  inits in its body (section 4.1), and init selection waits until the
-  structure is complete, in HUC1 and HUC0 alike. So every position sees
-  the same inits. The backend gives each init its own symbol, for example
-  from its position in the structure. No other symbols need to tell apart
+  have several inits in HUC0, such as the two that HUC1 adds to a
+  structure with no written `init` (HUC1 specification section 5.15). A
+  construction such as `Item(argument)` names no function, so there is
+  nothing to rename. It is printed as it is, so construction directly
+  into the destination and argument order do not change. Choosing the
+  init in HUC0 is safe. A structure declares all its inits in its body
+  (section 4.1), and init selection waits until the structure is
+  complete, in HUC1 and HUC0 alike. The printer writes the inits that
+  HUC1 added into that body too. So every position sees the same inits.
+  The backend gives each init its own symbol, for example from its
+  position in the structure. No other symbols need to tell apart
   functions with the same name. Because HUC0 chooses the init again, the
   printer keeps the type of every argument of a structure with several
   inits: a compiler value prints with its suffix, and a function value or a
@@ -640,7 +645,9 @@ printing time. The printer then makes each target explicit:
   `// struct Box<i32>`. It uses source type names and leaves out `pub` and
   attributes. The printer builds it from the resolved declaration, not
   from text. So generated declarations get one too, and diagnostics can use
-  the same form. The comments have no meaning for HUC0.
+  the same form. The comments have no meaning for HUC0. Neither has the
+  line `// generated`, which the printer writes before the declarations
+  that HUC1 added to a structure (HUC1 specification section 5.15.6).
 - **Generated code.** The printer works from resolved code, not from text.
   Generated text is resolved when it is inserted, and its calls are printed
   like any other.
@@ -685,6 +692,9 @@ struct Item {
 
     // fn pick(&self, value: i32) -> i32
     fn __huc_pick_i32(&self, value: i32) -> i32 { return 32; }
+
+    // generated
+    fn [fieldwise] init(&mut self);
 }
 
 // fn invoke<Item>(p: Item*) -> i32
@@ -704,7 +714,9 @@ section 1.4):
   structure specialization goes right before that top-level declaration.
   Its methods are declared there without bodies. Their bodies, including
   those from a generic `impl`, go in an `impl` right after the top-level
-  declaration.
+  declaration. A fieldwise init and a fieldwise copy are complete in the
+  structure, written or added, and they have no part in the `impl`
+  (HUC1 specification section 5.15.6).
 - **Variables.** A module-scope variable specialization goes right before
   that top-level declaration. A local one stays at its family's
   declaration, so its initialization point does not move (section 3.1).
@@ -762,6 +774,9 @@ struct __huc_box_i32 {
     let value: i32;
 
     fn get(&self) -> i32;
+
+    // generated
+    fn [fieldwise] init(&mut self, value: i32);
 }
 
 fn main() -> i32 {
@@ -809,9 +824,10 @@ an inline method of `Node` would be an error. Inline methods remain allowed.
 
 ### 4.1 Method declarations in the structure
 
-Together, `init`, `copy`, and `drop` decide a type's category, copy support,
-generated inits, and default initialization. So the structure body must
-declare them. Their bodies may be inline or in an `impl`:
+Together, `init`, `copy`, and `drop` decide a type's category, its copy
+support, its default initialization, and the declarations that HUC1 adds
+(HUC1 specification section 5.15). So the structure body must declare
+them. Their bodies may be inline or in an `impl`:
 
 ```huc
 extern "C" {
@@ -864,9 +880,11 @@ impl Parser {
   `fn init(&mut self, ...);`, `fn copy(&self) -> T;`,
   `fn drop(&mut self) -> void;`, or an ordinary method. Static functions
   may be declared the same way.
-- A body-less declaration other than `[abstract]` needs exactly one definition
-  in an `impl` in the same file, with the same signature. An abstract method
-  is complete as declared; giving it a body is an error. A derived override
+- A body-less declaration needs exactly one definition in an `impl` in the
+  same file, with the same signature, unless it is marked `[abstract]` or
+  `[fieldwise]`. An abstract method is complete as declared, and so are a
+  fieldwise init and a fieldwise copy; giving one a body is an error
+  (HUC0 specification section 4.6.3). A derived override
   is a different declaration. An `impl` may also define ordinary
   methods and static functions that the structure does not declare, but
   not lifecycle members.
@@ -875,9 +893,8 @@ impl Parser {
   declaration still needs exactly one definition.
 - Constructor entries and function attributes go on the definition, as
   for forward-declared functions (section 3.3). The declaration in the
-  structure repeats only `callconv`, `virtual` or `override` on a
-  virtual method, and `fieldcopy` on `drop`
-  (HUC0 specification section 6.6).
+  structure repeats only `callconv`, and `virtual` or `override` on a
+  virtual method (HUC0 specification section 4.6.3).
 - A virtual method is declared in the structure body. An `impl` cannot add
   one, because the body alone decides the table
   (HUC0 specification section 4.10.4).
@@ -1137,7 +1154,8 @@ fn main() -> i32 {
     of `&mut self`, as in `let name: Text = self.name;`, is pointer
     extraction (HUC0 specification section 6.4). The method must refill the slot before
     the caller uses the object.
-  - `drop self;` and `forget self;` are errors (HUC0 specification section 7.6).
+  - `drop self;` and an assignment to `self.[active]` are errors
+    (HUC0 specification section 7.7).
   - A method executed in the compiler still needs an actual receiver
     object, never an expression binding (HUC1 specification section 1.7.1).
   - Read-only covers the object's own fields, not what a pointer field
@@ -1150,8 +1168,9 @@ fn main() -> i32 {
   copied. Inside the method, `self` is an
   owned parameter, tracked like any by-value parameter. Scope-exit cleanup
   runs for both forms unless ownership was transferred. Explicit `drop self;`,
-  `forget self;`, and relocating an Advanced `self` onward require `mut self`;
-  fixed `self` cannot be consumed again. `mut self` also permits mutation.
+  an assignment to `self.[active]`, and relocating an Advanced `self` onward
+  require `mut self`; fixed `self` cannot be consumed again. `mut self` also
+  permits mutation.
   The receiver is bound before ordinary arguments. Thus moving a named
   Advanced `x` into `x.consume(x.field)` makes the later argument a checked
   use of an inactive root. A direct-result receiver constructs in the owned
@@ -1272,7 +1291,7 @@ impl NodeList {
         let mut result: NodeList = NodeList(
             memory::allocate_raw_items<Node>(self.length), 0, self.length);
         while (result.length < self.length) {
-            construct_at(result.data + result.length,
+            init_at(result.data + result.length,
                 copy *(self.data + result.length));
             result.length += 1;
         }
@@ -1282,7 +1301,7 @@ impl NodeList {
     fn drop(&mut self) -> void {
         while (self.length > 0) {
             self.length -= 1;
-            destruct_at(self.data + self.length);
+            drop_at(self.data + self.length);
         }
         memory::free_raw_items<Node>(self.data, self.capacity);
     }
@@ -1292,7 +1311,9 @@ impl NodeList {
 1. `NodeList` declares `copy` and `drop`, so it is Advanced and supports
    copying. It holds only a pointer and integers, so it completes without
    `Node`.
-2. `Node` completes. Its generated `copy` uses `NodeList`'s declared `copy`.
+2. `Node` completes. HUC1 adds a fieldwise copy to it
+   (HUC1 specification section 5.15.2). That copy uses `NodeList`'s
+   declared `copy`.
 3. The `impl NodeList` bodies are prepared after `Node` is complete.
 
 No query is answered by assuming an incomplete type is copyable. The bodies
@@ -1324,9 +1345,10 @@ allocation, specialization-depth, and generated-byte limits stay as they are.
 Every active call counts, recursive or not:
 
 - ordinary and deferred functions, methods, and code-builder functions;
-- written `init`, `copy`, and `drop` bodies, and generated `init` and `copy`
-  methods, including implicit calls;
-- HUC code that an intrinsic runs, such as a `drop` run by `destruct_at`.
+- `init`, `copy`, and `drop` methods, including implicit calls. A fieldwise
+  init or copy counts like one with a body, whether the source wrote it or
+  HUC1 added it;
+- HUC code that an intrinsic runs, such as a `drop` run by `drop_at`.
 
 Automatic field and element cleanup adds no frame of its own, and neither
 does an intrinsic itself. `@` and `#` neither add a frame nor reset the

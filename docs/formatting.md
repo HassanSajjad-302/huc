@@ -204,6 +204,26 @@ fn init(&mut self, x: i32, y: i32)
 }
 ```
 
+Lay out a fieldwise init as a declaration: its parameter list, and then a
+semicolon. It has no initializer list and no body. When the list wraps, put
+the receiver and each parameter on a line of its own, like any other
+parameter list:
+
+```huc
+fn [fieldwise] init(&mut self, x: i32, y: i32);
+
+fn [fieldwise] init(
+    &mut self,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    near: f32,
+    far: f32,
+    dirty: bool,
+);
+```
+
 The compiler accepts either trailing-comma choice on one line or several
 lines. An empty list stays `()`, never `(,)`. A parenthesized condition or a
 grouped expression is not a list and does not gain a trailing comma.

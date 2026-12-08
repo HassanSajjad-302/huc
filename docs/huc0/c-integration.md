@@ -667,7 +667,7 @@ not something a type has, as in LLVM and Rust:
   remove it. In a test with Clang at `-O2`, `*p = 1; *p = 2;` lost its first
   store, and `while (*p == 0) { }` was deleted.
 - `volatile_load(p)` and `volatile_store(p, value)` are volatile accesses
-  through any pointer. They are compiler-known intrinsics, like `construct_at`,
+  through any pointer. They are compiler-known intrinsics, like `init_at`,
   and they infer `T` from the pointer. They take scalars at first.
 
 ```huc
@@ -898,12 +898,14 @@ value can reach C only by pointer, or through an export designed for it (section
 6.4).
 
 When a C API transfers ownership of a pointer or handle to HUC, wrap it in
-a structure whose `drop` releases it. That written `drop` stops a generated
-field-wise copy of the raw handle (HUC0 specification section 6.6). To
-make the wrapper copyable, write a `copy` that acquires ownership for the
-new wrapper. It can duplicate the resource or, for a reference-counted
-handle, retain the same handle once. Each wrapper can then release its own
-share without invalidating the other. The
+a structure whose `drop` releases it. The wrapper has no `copy` unless it
+declares one, so nothing copies the raw handle by itself
+(HUC0 specification section 6.6). To make the wrapper copyable, write a
+`copy` with a body that acquires ownership for the new wrapper. It can
+duplicate the resource or, for a reference-counted handle, retain the same
+handle once. Each wrapper can then release its own share without
+invalidating the other. A fieldwise copy would be wrong here: both
+wrappers would release one handle. The
 [value-semantics guide](value-semantics.md) shows resource-owning structures.
 
 ### 6.2 C-ABI functions
@@ -1046,6 +1048,8 @@ extern "C" {
 
 struct Counter {
     let mut total: i32;
+
+    fn [fieldwise] init(&mut self, total: i32);
 }
 
 fn [callconv(c)] accumulate(context: mut u8*, amount: i32) -> i32 {

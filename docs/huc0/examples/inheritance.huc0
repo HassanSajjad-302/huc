@@ -4,7 +4,7 @@
 module examples.inheritance;
 
 let mut events: u64 = 0;
-let mut skipped_drops: i32 = 0; // Counts a drop that `forget` must skip.
+let mut skipped_drops: i32 = 0; // Counts a drop that must be skipped.
 
 fn note(digit: u64) -> void {
     events = events * 10 + digit;
@@ -15,6 +15,8 @@ fn note(digit: u64) -> void {
 struct [base] Point2 {
     let x: f32;
     let y: f32;
+
+    fn [fieldwise] init(&mut self, x: f32, y: f32);
 
     fn sum(&self) -> f32 {
         return self.x + self.y;
@@ -90,6 +92,9 @@ fn kind_of(shape: Shape*) -> i32 {
 struct [virtual] Account {
     let mut balance: i64;
 
+    fn [fieldwise] init(&mut self, balance: i64);
+    fn [fieldwise] init(&mut self);
+
     fn [virtual] fee(&self) -> i64 {
         return 0;
     }
@@ -159,10 +164,12 @@ fn to_handle(mut log: Log) -> Handle {
     return as<Handle>(log); // Log.drop, then pending; the Handle part moves.
 }
 
-// ---------- Rebuilding only the base, then `forget` ----------
+// ---------- Rebuilding only the base, then cancelling the cleanup ----------
 
 struct BufferedAccount : Account {
     let mut pending: Buffer;
+
+    fn [fieldwise] init(&mut self); // Account(), then pending by default.
 
     fn drop(&mut self) -> void {
         skipped_drops += 1; // Must never run in this example.
@@ -171,6 +178,8 @@ struct BufferedAccount : Account {
 
 struct Vault {
     let mut inner: BufferedAccount;
+
+    fn [fieldwise] init(&mut self);
 }
 
 fn main() -> i32 {
@@ -220,15 +229,16 @@ fn main() -> i32 {
         if (size_of<Circle>() > 32 || align_of<Circle>() > 8) {
             return 8;
         }
-        let [align(8), nozero] mut storage: u8[32];
+        let [align(8), noinit] mut storage: u8[32];
+        storage.[active] = true; // Live at once; the bytes are unwritten.
         let circle: mut Circle* = ptr_as<mut Circle*>(&storage[0]);
-        construct_at(circle, Circle(1));
+        init_at(circle, Circle(1));
         let shape: mut Shape* = circle; // Converts up; the address is kept.
         if (ptr_as<usize>(shape) != ptr_as<usize>(circle)) {
             return 9;
         }
         events = 0;
-        destruct_at(shape);
+        drop_at(shape);
         if (events != 43) {
             return 10;
         }
@@ -274,28 +284,29 @@ fn main() -> i32 {
 
     {
         // After only a base was built over its base part, the local is no
-        // longer a BufferedAccount. `forget` ends it and touches nothing.
+        // longer a BufferedAccount. Setting its active flag to false cancels
+        // its cleanup and touches nothing.
         events = 0;
         let mut owner: BufferedAccount = BufferedAccount();
         let base_ptr: mut Account* = &owner;
-        construct_at(base_ptr, Account(5)); // Only the base was rebuilt.
-        destruct_at(&owner.pending);        // The derived field is still live.
-        destruct_at(base_ptr);              // Destroy the new Account.
-        forget owner;                       // Never run BufferedAccount.drop.
+        init_at(base_ptr, Account(5));      // Only the base was rebuilt.
+        drop_at(&owner.pending);            // The derived field is still live.
+        drop_at(base_ptr);                  // Destroy the new Account.
+        owner.[active] = false;             // Never run BufferedAccount.drop.
     }
     if (events != 9 || skipped_drops != 0) {
         return 17;
     }
 
     {
-        // The same, when the object is a field of the local that is ended.
+        // The same, when the object is a field of the local.
         events = 0;
         let mut vault: Vault = Vault();
         let base_ptr: mut Account* = &vault.inner;
-        construct_at(base_ptr, Account(6));
-        destruct_at(&vault.inner.pending);
-        destruct_at(base_ptr);
-        forget vault;
+        init_at(base_ptr, Account(6));
+        drop_at(&vault.inner.pending);
+        drop_at(base_ptr);
+        vault.[active] = false;
     }
     if (events != 9 || skipped_drops != 0) {
         return 18;

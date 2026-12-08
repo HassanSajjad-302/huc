@@ -2366,7 +2366,7 @@ To use another file's declaration, import its module and write
 A few names really are global:
 
 - Built-in types and intrinsics, such as `i32`, `size_of<T>()`, and
-  `construct_at`. They work like C++ keywords and `sizeof`.
+  `init_at`. They work like C++ keywords and `sizeof`.
 - Link names. `main` and functions exported to C keep plain names in the
   object file (section 15).
 

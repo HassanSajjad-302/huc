@@ -10,13 +10,15 @@ struct Probe {
     }
 
     // Each object records its own end, so a field-by-field copy is correct.
-    fn [fieldcopy] drop(&mut self) -> void {
+    fn [fieldwise] copy(&self) -> Probe;
+
+    fn drop(&mut self) -> void {
         drop_order = drop_order * 10 + self.id;
     }
 }
 
 struct [nocopy] InlineProbes {
-    let [align(4), nozero] mut storage: u8[8]; // Two i32-sized Probes on this target.
+    let [align(4), noinit] mut storage: u8[8]; // Two i32-sized Probes on this target.
     let mut length: usize;
 
     fn init(&mut self) {
@@ -26,7 +28,7 @@ struct [nocopy] InlineProbes {
     // Precondition: length < 2. The parameter is consumed by this call.
     fn push(&mut self, mut value: Probe) -> void {
         let slots: mut Probe* = ptr_as<mut Probe*>(&self.storage[0]);
-        construct_at(slots + self.length, value);
+        init_at(slots + self.length, value);
         self.length += 1;
     }
 
@@ -42,7 +44,7 @@ struct [nocopy] InlineProbes {
         let slots: mut Probe* = ptr_as<mut Probe*>(&self.storage[0]);
         while (self.length > 0) {
             self.length -= 1;
-            destruct_at(slots + self.length);
+            drop_at(slots + self.length);
         }
         // Automatic byte-array field cleanup performs no Probe drops.
     }
@@ -89,11 +91,12 @@ fn main() -> i32 {
     }
 
     {
-        let [nozero] mut numbers: i32[1];
+        let [noinit] mut numbers: i32[1];
+        numbers.[active] = true; // live at once; the element is unwritten
         let slot: mut i32* = &numbers[0];
-        construct_at(slot, 10);
+        init_at(slot, 10);
         let old: i32 = *slot; // Basic copy: source remains live
-        construct_at(slot, 20); // live Basic lifetime ends without cleanup
+        init_at(slot, 20); // live Basic lifetime ends without cleanup
         if (old != 10 || *slot != 20) {
             return 8;
         }
@@ -124,7 +127,7 @@ fn main() -> i32 {
     drop_order = 0;
     {
         let mut source: Probe = Probe(7);
-        let duplicate: Probe = copy source; // generated: drop is [fieldcopy]
+        let duplicate: Probe = copy source; // Probe's fieldwise copy
         let moved: Probe = source;          // relocation, not another copy
         if (duplicate.id != 7 || moved.id != 7 || drop_order != 0) {
             return 13;

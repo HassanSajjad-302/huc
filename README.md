@@ -140,10 +140,14 @@ all its fields and its base part, if any, are Basic, it declares neither
 Other structures are Advanced. Fixed arrays `T[N]` have their
 element type's category and automatically clean up their elements. Use
 `copy value` for an explicit duplicate. Advanced structures support it with a
-`copy()` method. For an Advanced structure that is not abstract and has no
-written method, the compiler generates one if every field and the base part
-can be copied, unless `[nocopy]` or explicit `[norelocate]` forbids
-generation. Declaring `drop` changes cleanup, not copy eligibility.
+`copy()` method. For an Advanced structure with no written method, HUC1
+adds the one-line declaration `fn [fieldwise] copy(&self) -> T;` if every
+field and the base part can be copied, unless `[nocopy]`, explicit
+`[norelocate]`, or a written `drop` stops it. A structure with a `drop`
+that is correct for a field-by-field copy writes that line itself. The
+author can still write `copy()` by hand. HUC1 also adds the usual inits to
+a structure that declares none. HUC0 adds nothing: the printer writes the
+added declarations into the HUC0 text.
 
 An Advanced transfer is bitwise relocation, not C++ move construction.
 It makes the entire source inactive: the source can no longer be used as a
@@ -153,8 +157,12 @@ The destination becomes responsible for cleanup. A type marked `[norelocate]`
 or made non-relocatable by an inline component cannot bind from an existing
 value by relocation; that is an error, not an implicit copy. Constructors,
 direct factory results and supported explicit copies still build it in place.
-`drop name;` destroys a local early, and `forget name;` ends it without
-cleanup. Either makes the name unusable until it is assigned again.
+`drop name;` destroys a local early, and the name is unusable until it is
+assigned again. `name.[active] = false;` cancels a local's cleanup without
+destroying anything, and `name.[active] = true;` tells the compiler that a
+value is there. `[noinit]` on a `let` skips its initialization. A local then
+has no value until its first assignment, and a use before that is a
+compile-time error.
 
 Unconsumed temporaries live until their full expression finishes, usually at
 the semicolon. A temporary used by `print(make_text().view())` stays alive
@@ -208,10 +216,11 @@ pointer arithmetic, access to relocated storage through raw pointers, data
 races, and other forms of undefined behavior. Its goal is lower language
 complexity and low runtime cost, not static memory safety. HUC does require
 one compile-time check: a directly tracked local or parameter cannot be used
-after it may have been transferred, even if the transfer happens in only one
-branch. Assigning it a new value makes it usable again. Pointer extraction
-does not update that tracked state; its lifetime and cleanup obligations
-remain the programmer's responsibility.
+where it may be inactive, even if only one branch leaves it inactive. That
+is after a transfer or a `drop`, and before the first assignment of a
+`[noinit]` local. Assigning it a new value makes it usable again. Pointer
+extraction does not update that tracked state; its lifetime and cleanup
+obligations remain the programmer's responsibility.
 
 ## Value and pointer assignment
 
@@ -284,9 +293,9 @@ checks slot reconstruction, source cleanup, Basic copies, and assignment order.
 
 ### Manually managed storage
 
-`construct_at(pointer, value)` prepares initializer inputs, ends any old
+`init_at(pointer, value)` prepares initializer inputs, ends any old
 value in the slot without cleanup, then constructs the replacement there.
-It returns `void`. `destruct_at(pointer)` destroys a live value and its fields
+It returns `void`. `drop_at(pointer)` destroys a live value and its fields
 without freeing the slot's storage.
 
 Both infer the type from `mut T*`. Neither changes automatic cleanup state
@@ -296,9 +305,9 @@ slots are live. See
 
 Fixed arrays use `T[N]` and literals such as `[1, 2, 3]`. They do not decay
 to pointers: `&a` addresses the array, and `&a[0]` addresses its first element.
-An aligned `[nozero]` byte array can reserve inline object storage without
+An aligned `[noinit]` byte array can reserve inline object storage without
 initializing the bytes. Use `ptr_as` to obtain a typed pointer and
-`construct_at` to start a payload's lifetime. The containing Advanced value
+`init_at` to start a payload's lifetime. The containing Advanced value
 transfers those payloads when relocated; its `drop` must clean them up.
 `size_of<T>()` and `align_of<T>()` provide target layout constants.
 See [byte-array storage](docs/huc0/value-semantics.md#93-reserving-raw-inline-storage)

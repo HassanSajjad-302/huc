@@ -78,14 +78,14 @@ The container must construct a new value before including that slot in its
 initialized range again. No copy, replacement value, or per-element flag
 is needed to pop.
 
-`construct_at` and `destruct_at` complete the element-lifetime operations.
+`init_at` and `drop_at` complete the element-lifetime operations.
 Extraction needs no separate intrinsic. For example, alongside `pop_file`:
 
 ```huc
 // The live prefix has *length elements; storage has spare capacity for one more.
 // length points to separate bookkeeping, not into the element storage.
 fn push_file(storage: mut File*, length: mut usize*, mut file: File) -> void {
-    construct_at(storage + *length, file);
+    init_at(storage + *length, file);
     *length += 1; // publish the slot only after construction succeeds
 }
 
@@ -93,13 +93,13 @@ fn push_file(storage: mut File*, length: mut usize*, mut file: File) -> void {
 fn clear_files(storage: mut File*, length: mut usize*) -> void {
     while (*length > 0) {
         *length -= 1;
-        destruct_at(storage + *length);
+        drop_at(storage + *length);
     }
 }
 ```
 
 Relocation into a different inactive slot can be written
-`construct_at(destination, *source)` through writable pointers. For an
+`init_at(destination, *source)` through writable pointers. For an
 Advanced element the old slot then needs no destruction; container bookkeeping
 must exclude it from later cleanup. Deallocating backing storage is a separate
 library operation. Direct `storage[index]` extraction has the same effect.
@@ -116,8 +116,8 @@ slots, it reports the undefined behavior as a compile-time error
 original result position, and adds no temporary and no alias check.
 
 `Vector<T>` owns an allocation, but its fields are only a pointer and counts.
-Its written `drop` stops a generated shallow copy
-(HUC0 specification section 6.6). So the library only writes an
+Its written `drop` stops the shallow copy that HUC1 would add
+(HUC1 specification section 5.15.2). So the library only writes an
 element-wise `copy` for copyable elements, and omits it with `if1`
 otherwise. No attribute is needed:
 
@@ -149,7 +149,7 @@ struct Vector<T: auto> {
             }
             while (self.length > count) {
                 self.length -= 1;
-                destruct_at(self.data + self.length);
+                drop_at(self.data + self.length);
             }
         }
     }
@@ -161,26 +161,29 @@ can't support; only a use of a missing method is an error.
 `is_copyable<Vector<File>>()` is false, because the structure has a written
 `drop` and no `copy`.
 
-A generic structure whose `drop` is correct for a field-by-field copy marks
-it once. The mark is only a permission, so one declaration serves every
-argument:
+A generic structure whose `drop` is correct for a field-by-field copy
+declares a fieldwise copy (HUC1 specification section 5.15.3). The
+declaration is an error when a field cannot be copied, so it stands under
+an `if1`, as a written `copy` does:
 
 ```huc
 struct Logged<T: auto> {
     let mut value: T;
     let log: mut Log*;
 
-    fn [fieldcopy] drop(&mut self) -> void {
+    if1 (is_copyable<T>()) {
+        fn [fieldwise] copy(&self) -> Logged<T>;
+    }
+
+    fn drop(&mut self) -> void {
         self.log->note("destroyed");
     }
 }
 ```
 
-`Logged<i32>` gets a generated `copy`. `Logged<File>` gets none, because its
-field cannot be copied. Neither is an error. The same holds for a base that
-depends on a parameter, and for a structure that writes its own `copy`
-under `if1` for some arguments: there the written method is used, and the
-mark is ignored. Rust gets the same
+`Logged<i32>` can be copied. `Logged<File>` cannot, because its field
+cannot be copied. Neither is an error. Without the `if1`, `Logged<File>`
+would be one. Rust gets the same
 effect from `impl<T: Clone> Clone for Vec<T>`. C++ declares the copy
 constructor of `std::vector<T>` for every `T`, so
 `std::is_copy_constructible_v<std::vector<std::unique_ptr<int>>>` is true and
@@ -221,7 +224,7 @@ value. Its elements are exactly `T`, so it moves them correctly.
 - The vector pays for dispatched destruction only when `T` is a `[base]`
   structure with a virtual `drop`.
 - A generic helper that moves a value out through a `mut T*` and builds it
-  back with `construct_at` must not be given base pointers to derived
+  back with `init_at` must not be given base pointers to derived
   objects (HUC1 specification section 5.11).
 
 ## 2. Ending a local early
@@ -235,6 +238,7 @@ fn dispose<T: auto>(mut value: T) -> void {
 }
 ```
 
-During compiler execution these statements also apply to function-local
-`let1 mut` with scoped cleanup, not module-level `let1` or expression bindings.
-`forget` does not relax allocation leak checks.
+During compiler execution the `drop` statement and an assignment to
+`.[active]` also apply to function-local `let1 mut` with scoped cleanup, not
+module-level `let1` or expression bindings. Setting the flag to false does
+not relax allocation leak checks.

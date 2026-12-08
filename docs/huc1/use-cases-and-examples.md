@@ -36,9 +36,10 @@ The following syntax and behavior describe language rules, not library proposals
 - inline values and raw `T*` pointers;
 - unary `&` for taking the address of any addressable data slot;
 - `ptr_as` for explicit raw-pointer and integer-address casts;
-- `construct_at` and `destruct_at` for manually managed value lifetimes;
+- `init_at` and `drop_at` for manually managed value lifetimes;
 - `take place` to copy Basic values or extract and refill Advanced slots;
-- fixed arrays `T[N]`, array literals, and aligned `[nozero]` byte storage;
+- fixed arrays `T[N]`, array literals, and aligned `[noinit]` byte storage;
+- `[noinit]` for a local, a field, or a global that is built later;
 - `size_of<T>()`, `align_of<T>()`, `is_basic<T>()`, `is_relocatable<T>()`,
   `is_copyable<T>()`, and `is_default_initializable<T>()` for layout and
   type queries;
@@ -48,10 +49,11 @@ The following syntax and behavior describe language rules, not library proposals
 - `@` and `#`;
 - `import` and `import1`;
 - constructors named `init`;
-- `copy` expressions, `copy` and `drop` methods, and the `drop` and `forget`
-  statements;
-- the `[nocopy]` and `[norelocate]` type attributes, and `[fieldcopy]` on
-  `drop`;
+- `copy` expressions, `copy` and `drop` methods, the `drop` statement, and
+  the active flag of a local, set as `x.[active] = true;` or
+  `x.[active] = false;`;
+- the `[nocopy]` and `[norelocate]` type attributes, and `[fieldwise]` on
+  `init` and on `copy`;
 - family specialization with structural angle patterns;
 - `compiler::error(message)` for explicit compile-time diagnostics.
 
@@ -746,8 +748,8 @@ Advanced moves from writable fields and indexed elements have the same
 unchecked meaning as `*(&place)`. Source cleanup stays with the programmer;
 no partial-lifetime tracking is added.
 
-Use `construct_at(pointer, value)` to initialize an extracted or otherwise
-inactive slot, and `destruct_at(pointer)` to destroy a live element without
+Use `init_at(pointer, value)` to initialize an extracted or otherwise
+inactive slot, and `drop_at(pointer)` to destroy a live element without
 freeing its backing storage. Both require `mut T*` and leave container
 bookkeeping to the programmer. Ordinary indirect assignment instead assumes
 a live destination and destroys its old value before replacement.
@@ -763,7 +765,7 @@ let address: Packet* = take pointer; // Basic: pointer is unchanged
 ```
 
 A direct field or element move does not refill the source. Use
-`construct_at` to restore it, or adjust the container's live range before
+`init_at` to restore it, or adjust the container's live range before
 cleanup. Ordinary assignment would destroy the inactive slot first.
 See [the standalone extraction and take example](../huc0/examples/take-and-extraction.huc0).
 
@@ -778,7 +780,7 @@ value-semantics examples; `File(handle)` constructs one live file wrapper:
 
 ```huc
 struct [nocopy] OptionalFile {
-    let [align(align_of<File>()), nozero] mut storage: u8[size_of<File>()];
+    let [align(align_of<File>()), noinit] mut storage: u8[size_of<File>()];
     let mut present: bool;
 
     fn init(&mut self) {
@@ -789,9 +791,9 @@ struct [nocopy] OptionalFile {
         let slot: mut File* = ptr_as<mut File*>(&self.storage[0]);
         if (self.present) {
             self.present = false;
-            destruct_at(slot);
+            drop_at(slot);
         }
-        construct_at(slot, value);
+        init_at(slot, value);
         self.present = true;
     }
 
@@ -805,7 +807,7 @@ struct [nocopy] OptionalFile {
     fn drop(&mut self) -> void {
         if (self.present) {
             self.present = false;
-            destruct_at(ptr_as<mut File*>(&self.storage[0]));
+            drop_at(ptr_as<mut File*>(&self.storage[0]));
         }
     }
 }
@@ -820,7 +822,7 @@ prevents duplicating the storage bytes instead of the managed payload.
 
 This pop operation requires a relocatable element type. A Basic source
 remains live after binding; a relocated Advanced source becomes inactive.
-`construct_at` can reuse either slot, so popping needs no category branch:
+`init_at` can reuse either slot, so popping needs no category branch:
 
 ```huc
 // data points to length live, manually managed values; length > 0.
@@ -835,7 +837,7 @@ fn pop_last<T: auto>(data: mut T*, length: mut usize*) -> T {
 ```
 
 The same pattern works when growing a vector into a distinct allocation:
-`construct_at(new_data + index, *(old_data + index))`. After transferring the
+`init_at(new_data + index, *(old_data + index))`. After transferring the
 live prefix, free the old allocation without dropping its inactive Advanced
 sources. Copied Basic sources need no cleanup. Allocators must
 honor `align_of<T>()`, and `capacity * size_of<T>()` needs an overflow check.
@@ -993,7 +995,7 @@ therefore not enough; use the `else` branch of the original `if`, return from
 the transferring branch, or reinitialize `job` there. Each option makes the
 active paths clear without proving relationships between conditions.
 The compiler still arranges exactly-once cleanup, using control-flow knowledge
-or a separate drop flag when necessary.
+or the active flag, kept at run time, when necessary.
 
 ### 3.12.1 Temporary views and expression boundaries
 
@@ -1128,8 +1130,8 @@ The standard-library API is not settled, but the intended value behavior is:
 
 The illustrative result-extraction methods must manage their initialized
 payload state explicitly. Pointer extraction can transfer a manually managed
-payload, but it does not disable automatic field cleanup. `construct_at` and
-`destruct_at` provide payload lifetime operations; allocation and representation
+payload, but it does not disable automatic field cleanup. `init_at` and
+`drop_at` provide payload lifetime operations; allocation and representation
 remain library design choices. Direct Advanced field moves have the same
 unchecked cleanup obligation. `take` is an option only when leaving a default
 replacement is appropriate for that result's representation.
@@ -1873,11 +1875,12 @@ square root of 2; the compiler never substitutes a host `sqrt`.
 module examples.compile_time_storage;
 
 fn reverse_digits(mut value: u32) -> u32 {
-    let [nozero] mut digits: u32[10];
+    let [noinit] mut digits: u32[10];
+    digits.[active] = true; // live at once; the elements are unwritten
     let slots: mut u32* = &digits[0];
     let mut count: usize = 0;
     while (value > 0) {
-        construct_at(slots + count, value % 10);
+        init_at(slots + count, value % 10);
         count += 1;
         value /= 10;
     }
@@ -1893,7 +1896,7 @@ let1 reversed: u32 = reverse_digits(1234); // 4321
 ```
 
 A `let1` initializer is compiler code, so the plain call runs in the compiler.
-Each `construct_at` starts a value's lifetime in a slot, like C++ placement
+Each `init_at` starts a value's lifetime in a slot, like C++ placement
 `new`. The evaluator records which bytes have been written, so reading
 `*(slots + count)` before initializing it would be a compile-time diagnostic.
 The same function also remains an ordinary runtime function.
@@ -2777,7 +2780,7 @@ struct [nocopy] HeapArray<T: auto> {
 }
 
 struct SmallVector<T: auto, Inline: usize> {
-    let [align(align_of<T>()), nozero] mut inline_values: u8[Inline * size_of<T>()];
+    let [align(align_of<T>()), noinit] mut inline_values: u8[Inline * size_of<T>()];
     let mut heap_values: HeapArray<T>;
     let mut size: usize;
     let mut capacity: usize;
@@ -2816,7 +2819,7 @@ struct SmallVector<T: auto, Inline: usize> {
         let mut index: usize = 0;
         while (index < self.size) {
             let source: mut T* = self.data() + index;
-            construct_at(replacement.values + index, *source);
+            init_at(replacement.values + index, *source);
             index += 1;
         }
 
@@ -2826,7 +2829,7 @@ struct SmallVector<T: auto, Inline: usize> {
 
     fn push(&mut self, mut value: T) -> void {
         self.reserve(memory::checked_add(self.size, 1));
-        construct_at(self.data() + self.size, value);
+        init_at(self.data() + self.size, value);
         self.size += 1;
     }
 
@@ -2838,14 +2841,14 @@ struct SmallVector<T: auto, Inline: usize> {
     fn drop(&mut self) -> void {
         while (self.size > 0) {
             self.size -= 1;
-            destruct_at(self.data() + self.size);
+            drop_at(self.data() + self.size);
         }
         // heap_values later frees its allocation; inline_values adds no drops.
     }
 }
 
 struct [nocopy] SmallVector<T: auto><T*, 4> {
-    let [nozero] mut values: T*[4];
+    let [noinit] mut values: T*[4];
     let mut size: usize;
 
     fn init(&mut self) {
@@ -2854,7 +2857,7 @@ struct [nocopy] SmallVector<T: auto><T*, 4> {
     fn push(&mut self, value: T*) -> void {
         // This compact specialization deliberately has no spill path.
         // Writing past four slots is undefined in the unchecked profile.
-        construct_at(&self.values[0] + self.size, value);
+        init_at(&self.values[0] + self.size, value);
         self.size += 1;
     }
 
@@ -3374,7 +3377,9 @@ Possible tools include:
 |---|---|---|
 | `init` / `copy` / `drop` methods | C++ special members, RAII wrappers | Custom construction, explicit logical copy, and cleanup |
 | `[nocopy]` / `[norelocate]` | Deleted C++ copy or move constructors | Move-only or never-moved types; direct results still build in place |
-| `drop` / `forget` statements | Rust's `drop` and `mem::forget`, C++ scope blocks | End a local early, with or without cleanup, under checked use |
+| `drop` statement | Rust's `drop`, C++ scope blocks | End a local early, with its cleanup, under checked use |
+| `x.[active] = false;` / `x.[active] = true;` | Rust's `mem::forget` and `MaybeUninit::assume_init` | Set the compiler's flag for a local; nothing is built or destroyed |
+| `[noinit]` | An uninitialized C local, Rust's deferred `let`, `MaybeUninit<T>` | No first value; a local is checked until it is built, with no wrapper type |
 | Fixed destructive relocation | C++ move constructors and move assignment | Bitwise non-failing transfer of inline Advanced values that ends the source lifetime, with no user hook or value-category overload |
 | Layered `mut` | const qualifiers, mutable references, capabilities | Slot and pointee permissions remain visually separate |
 | `if1` in a type body | conditional members, macros, template/static conditionals | Selected declarations become normal HUC0; discarded body is not parsed |

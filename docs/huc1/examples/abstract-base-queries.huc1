@@ -18,8 +18,9 @@ struct Count {
 struct [virtual] AbstractCounter {
     let mut entry: Count;
     fn [abstract] number(&self) -> i32;
-    // The mark lets a derived structure copy this part in place.
-    fn [virtual, fieldcopy] drop(&mut self) -> void {}
+    // This declaration lets a derived structure copy this part in place.
+    fn [fieldwise] copy(&self) -> AbstractCounter;
+    fn [virtual] drop(&mut self) -> void {}
 }
 
 struct Counter : AbstractCounter {
@@ -53,7 +54,8 @@ fn check() -> i32 {
         return 6;
     }
 
-    // The generated operations initialize and copy the abstract base in place.
+    // The init and the copy that are added to Counter build and copy the
+    // abstract base in place.
     let mut original: Counter = Counter();
     original.entry.n = 7;
     let duplicate: Counter = copy original;
