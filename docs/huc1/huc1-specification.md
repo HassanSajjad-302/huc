@@ -2162,13 +2162,25 @@ diagnostic with the evaluation call stack, never host undefined behavior:
 
 **Direct-result `take`.** The evaluator uses the result slot and the order
 of HUC0 specification section 6.6.1. For an Advanced `dst = take src`, it
-retains the places, drops the old destination if active, relocates directly
-into its slot, and constructs the default at the source address. It does not
-snapshot the source: a valid write to it by the old destination's destructor
-must be visible. `init_at` uses the same boundary without dropping an
-old value. A Basic `take` remains a read. An untaken branch does not execute
+drops the old destination if active, evaluates the source place, relocates
+directly into the destination slot, and constructs the default at the
+source address. A valid write to the source by the old destination's
+destructor is therefore visible. `init_at` uses the same boundary without
+dropping an old value, and it prepares nothing before its pointer is
+evaluated. A Basic `take` remains a read. An untaken branch does not execute
 the operation, and merely preparing a runtime `take` does not require a
 proof that its operands are distinct.
+
+**Assignment order and `old`.** The evaluator runs an Advanced assignment
+as HUC0 specification section 6.3 gives it: the destination, the cleanup of
+the old value, and then the right side, built in the destination. It runs
+the `old` operands of a full expression first, in the order in which they
+are written (HUC0 specification section 5.1). A part of a new value is live
+as soon as it is built, and a field of a fieldwise init is live as soon as
+its argument is bound. A right side that reads the old value of its
+destination with no `old` meets a slot that holds no live value. The
+evaluator reports that read, also for a field, an element, and a pointee,
+where a runtime build has no check.
 
 An ordinary function cannot name `let1 mut` storage, which has no run-time
 equivalent. It may still change compile-time objects through pointers it
@@ -4249,7 +4261,7 @@ usual ones:
 
 | Declaration | Text | Rules |
 |---|---|---|
-| Fieldwise init with parameters | `fn [fieldwise] init(&mut self, a: A, mut b: B);` | Section 5.15.1 |
+| Fieldwise init with parameters | `fn [fieldwise] init(&mut self, a: A, b: B);` | Section 5.15.1 |
 | Default init | `fn [fieldwise] init(&mut self);` | Section 5.15.1 |
 | Fieldwise copy | `fn [fieldwise] copy(&self) -> T;` | Section 5.15.2 |
 
@@ -4289,19 +4301,17 @@ Advanced `[noinit]` field:
   an Advanced type counts as Advanced, however deeply it is nested, so a
   field of type `File[2][3]` counts too.
 
-**The fieldwise init with parameters** is added when both of these hold:
-
-- the structure has no base;
-- no parameter would have a non-relocatable type. The init would have to
-  relocate it into its field (HUC0 specification section 6.13).
+**The fieldwise init with parameters** is added when the structure has no
+base. A field of a non-relocatable type does not stop it: a call builds
+each argument in its field, so nothing is relocated
+(HUC0 specification section 4.6).
 
 Its text follows from the fields:
 
 - one parameter for each named field that has no declaration initializer
   and no `[noinit]`, in declaration order;
 - each parameter has the name and the type of its field;
-- a parameter of an Advanced type is a `mut` binding, so that it can be
-  relocated into its field;
+- no parameter has `mut`, as in every fieldwise init;
 - an unnamed padding field gets nothing.
 
 **The default init** takes no arguments. So it is added only when it can
@@ -4339,8 +4349,13 @@ Its text is always `fn [fieldwise] init(&mut self);`.
   usable only in a base entry.
 - **When a condition fails, that init is not added.** That is not an
   error, and the other init is still added when its own conditions hold.
-  The structure can write an `init` that builds a field directly, with an
-  entry such as `item = SelfLinked(value)`.
+  The structure can write an `init` of its own.
+- **A field of a non-relocatable type gets its parameter.** For
+  `struct Owner { let id: i32; let link: SelfLinked; }` HUC1 adds
+  `fn [fieldwise] init(&mut self, id: i32, link: SelfLinked);`. So
+  `Owner(1, SelfLinked(8))` builds the link in its field, in every place
+  (HUC0 specification section 6.13). An existing value as the argument
+  needs a relocation, and that is an error at the call.
 - **Both added inits are fieldwise inits.** So a global of a Basic
   structure that is built through one of them is data, when its arguments
   and the fields that the init fills in by itself are constant
@@ -4384,8 +4399,10 @@ let mut c: Header;                   // the added default init
 
 - **`Inner` and `Flags` get both inits.** Nothing in them is packed.
 - **`Record` gets `fn [fieldwise] init(&mut self, inner: Inner);`.**
-  `Inner(7)` is built in the parameter, at an aligned address. The init
-  then copies it into the field as a Basic value, which HUC0 allows.
+  An argument for an under-aligned field is built at an aligned address
+  first (HUC0 specification section 4.9.5). So `Inner(7)` is not built in
+  the field. It is copied into the field as a Basic value, which HUC0
+  allows.
 - **`Record` gets no default init.** It would run `Inner()` on the field.
   So `is_default_initializable<Record>()` is `false`.
 - **`Header` gets both inits.** Its field is not under-aligned, so
@@ -4606,7 +4623,7 @@ struct Packet {
     let payload: HeapText;
 
     // generated
-    fn [fieldwise] init(&mut self, tag: i32, mut payload: HeapText);
+    fn [fieldwise] init(&mut self, tag: i32, payload: HeapText);
     fn [fieldwise] copy(&self) -> Packet;
 }
 
@@ -4694,7 +4711,7 @@ struct __huc_entry_i32_text {
     let value: Text;
 
     // generated
-    fn [fieldwise] init(&mut self, key: i32, mut value: Text);
+    fn [fieldwise] init(&mut self, key: i32, value: Text);
     fn [fieldwise] copy(&self) -> __huc_entry_i32_text;
 }
 
@@ -4704,15 +4721,19 @@ struct __huc_entry_i32_file {
     let value: File;
 
     // generated
-    fn [fieldwise] init(&mut self, key: i32, mut value: File);
+    fn [fieldwise] init(&mut self, key: i32, value: File);
 }
 ```
 
 | Specialization | What the added lines show |
 |---|---|
-| `Entry<i32, f64>` | No `mut` parameter and no `copy` line. Both fields are Basic, so the type is Basic, and a binding copies it |
-| `Entry<i32, Text>` | A `mut` parameter: that field is Advanced, and its argument is relocated. A `copy` line: `copy` works |
-| `Entry<i32, File>` | A `mut` parameter and no `copy` line. The type is Advanced, and it cannot be copied |
+| `Entry<i32, f64>` | No `copy` line. Both fields are Basic, so the type is Basic, and a binding copies it |
+| `Entry<i32, Text>` | A `copy` line: `copy` works. No parameter has `mut`: the type of the field says that it is Advanced, and a call builds the argument in the field |
+| `Entry<i32, File>` | No `copy` line. The type is Advanced, and it cannot be copied |
+
+`Entry<i32, SelfLinked>` would get its init too, with `value: SelfLinked`,
+and a `copy` line, because `SelfLinked` declares a `copy`
+(HUC0 specification section 6.13).
 
 ## Appendix A: Consolidated example
 

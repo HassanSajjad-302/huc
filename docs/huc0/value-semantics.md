@@ -120,13 +120,14 @@ required:
 |---|---|---|---|
 | `let a: T = b;` or `a = b;` | Copy; `b` stays live | Relocate; `b` becomes inactive | Error |
 | `let a: T = make();` | Construct in the destination | Construct in the destination | Same; no relocation |
-| `a = make();` | Evaluate the result, then store | Prepare inputs, drop the old value, run the factory into `a` | Same; no relocation |
+| `a = make();` | Evaluate the result, then store | Drop the old value, then run the factory into `a` | Same; no relocation |
 | `copy b` | Ordinary copy | Logical copy if supported | Same; no relocation |
 | `take b` | Copy; `b` is unchanged | Extract and construct `T()` in the source, if valid | Error |
 | Scope exit for a live value | No cleanup | Run applicable structure, base, or element cleanup | Same |
 
-Initialization has no old value to destroy. Advanced assignment prepares the
-inputs and destroys the old value if active before initializing its replacement.
+Initialization has no old value to destroy. Advanced assignment destroys the
+old value if active, and then it builds its right side in place. Only an
+operand marked `old` runs before that (section 8).
 After a transfer from a named local or parameter, the compiler tracks it as
 inactive. Extracting a field, element, or pointee does not cancel the cleanup
 of its containing or aliased root (specification section 6.4).
@@ -314,13 +315,21 @@ struct Point {
 - **A field without a parameter** gets its declaration initializer or, for
   a mutable field, its default. A `[noinit]` field is left alone.
   Fixed-field initialization obligations still apply.
-- **An Advanced parameter is a `mut` binding,** and it is relocated into
-  its field.
+- **A call builds each argument in its field.** A fieldwise init is not a
+  function that a call runs, and no parameter stands between an argument
+  and its field. With the `Packet` of section 6.4, the text of
+  `Packet(7, HeapText("hello"))` is built in the field `payload`, in every
+  place where the `Packet` itself is built in place.
+- **A parameter has no `mut`,** and it may have any type, also a
+  non-relocatable one (section 7.2).
 - **With the receiver alone,** `fn [fieldwise] init(&mut self);` is the
   init with no arguments.
-- **The two spellings do the same at run time.** They differ in one rule:
-  only a fieldwise init counts in the test for a constant initializer of
-  a global (specification section 2.2.2).
+- **The two spellings give each field the same value.** They differ in
+  three rules. Only a fieldwise init counts in the test for a constant
+  initializer of a global (specification section 2.2.2). Its arguments
+  are built in the fields, where an ordinary init builds them in its
+  parameters and relocates them. And its Advanced parameters have no
+  `mut`, where an ordinary init needs it.
 
 See [the full construction rules](huc0-specification.md#46-structures).
 
@@ -605,20 +614,27 @@ destination = copy source;
 Conceptually:
 
 ```text
-retain(source)
 destroy(destination)
 CopyInto(destination, source)
 ```
 
-These are abstract compiler operations, not callable HUC functions. The source
-and everything the copy needs must survive destination destruction. Thus
-Advanced `value = copy value` is undefined behavior, even when written directly.
-To deliberately replace a value with its own copy, prepare the copy first:
+These are abstract compiler operations, not callable HUC functions. The
+source place is evaluated after the destination was destroyed, and
+everything that the copy needs must survive that destruction. For a local,
+Advanced `value = copy value` is a compile-time error: the right side uses
+the destination. Through a pointer it is undefined behavior. To replace a
+value with its own copy, make the copy first:
 
 ```huc
+value = (old copy value);
+
 let mut replacement: Text = copy value;
 value = replacement;
 ```
+
+The first line marks the whole right side with `old`, so the copy is made
+while the old value is alive (section 8). The two statements below it do
+the same.
 
 Direct construction in `let b: T = copy a` likewise uses `b` as the copy's
 result slot. A `copy` method that returns `T(...)`, another call, or
@@ -746,7 +762,8 @@ source comparison does not describe the generated backend code.
 
 The C++ copy assignment above copies before releasing the old allocation and
 explicitly guards self-assignment. HUC instead releases the old value before
-copying; self-assignment is unchecked undefined behavior. The examples share
+copying. A self-assignment is a compile-time error for a local, and unchecked
+undefined behavior through a pointer. The examples share
 the ownership intent, not identical assignment ordering or alias guarantees.
 
 ### 6.2 Copying through a raw pointer
@@ -799,12 +816,12 @@ struct Packet {
     let tag: i32;
     let payload: HeapText;
 
-    fn [fieldwise] init(&mut self, tag: i32, mut payload: HeapText);
+    fn [fieldwise] init(&mut self, tag: i32, payload: HeapText);
 
     fn [fieldwise] copy(&self) -> Packet;
 }
 
-let packet: Packet = Packet(7, HeapText("hello"));
+let packet: Packet = Packet(7, HeapText("hello")); // built in packet.payload
 let duplicate: Packet = copy packet; // tag is copied, then payload
 ```
 
@@ -1053,9 +1070,13 @@ Assignment replaces in place: `first = SelfIndexed(6)` destroys the old value
 and builds the new one in the same storage. The `drop` statement ends a
 local without moving it, and an assignment to its active flag moves nothing
 either (sections 9.4 and 9.5). A structure that holds a `[norelocate]` field
-inline is non-relocatable too; a pointer to one is not. A parameter cannot
-be relocated into such a field, so a fieldwise init cannot have a parameter
-for it. The owner writes an init that constructs the field directly.
+inline is non-relocatable too; a pointer to one is not. A fieldwise init
+may have a parameter for such a field: a call builds the argument in the
+field, so nothing is relocated. For a structure `Holder` with the line
+`fn [fieldwise] init(&mut self, id: i32, item: SelfIndexed);`, the call
+`Holder(1, SelfIndexed(8))` builds the `SelfIndexed` where it stays. An
+existing value as the argument still needs a relocation, and that stays an
+error. An ordinary init constructs such a field directly, with an entry.
 
 A fieldwise copy would be wrong for a type like `SelfIndexed`, because
 copying its fields would copy its self-pointer. Such a type declares a
@@ -1192,11 +1213,16 @@ An Advanced `take` gets the destination that a direct result gets. In
 `current = take spare`, the order is: destroy the old `current`, relocate
 `spare` into it, and then construct the replacement in `spare`. So the source
 and the destination must not overlap, and the source must still be there
-after the old destination was destroyed. Nothing checks either:
+after the old destination was destroyed. For a local destination the
+compiler rejects a source that names it. Through a pointer nothing checks
+either:
 
 ```huc
-x = take x;                     // Undefined for an Advanced x.
-head = take head.node->next;    // Undefined: the old head frees the node.
+x = take x;                     // Error for an Advanced local x.
+head = take head.node->next;    // Error: the source uses the destination.
+*list = take list->node->next;  // Undefined: the old head frees the node.
+
+head = (old take head.node->next);            // Valid: the take runs first.
 
 let mut rest: Link = take head.node->next;    // Valid: two statements.
 head = rest;
@@ -1310,11 +1336,15 @@ programs would never take the invalid path at runtime.
 
 A use is anything that reads or observes the value: relocating it, `copy`,
 a method call, field selection, or `&` applied to it or one of its fields.
-Storing into a field checks its containing root before and after RHS
-preparation, so `x.count = consume_and_count(x)` is rejected. Assigning a whole
-new value does not use the old value. It makes the place Active again. Where
-paths disagree, the active flag is kept at run time to decide whether the
-old value needs destruction. Uses on the right-hand side are still checked.
+Storing into a field checks its containing root when the destination is
+evaluated, and again after the right side. So
+`x.count = consume_and_count(x)` is rejected. Assigning a whole new value
+does not use the old value. It destroys the old value first, and it makes
+the place Active again when it ends. Where paths disagree, the active flag
+is kept at run time to decide whether the old value needs destruction.
+While the right side of an Advanced assignment runs, the place is Inactive.
+So the right side cannot use it, except in an operand marked `old`
+(section 8).
 Scope-exit cleanup does not read an inactive value either; it skips that value.
 `ptr_as<usize>(&value)` still performs the checked `&value` operation and is
 rejected when the named root is Inactive or MaybeActive.
@@ -1370,7 +1400,7 @@ ill-formed:
 merge(document, document.size()); // error: document already relocated
 compare_versions(document, copy document); // error: same reason
 document.absorb(document); // error: relocates the call's own receiver
-attach(&document, document); // error: earlier argument points at document
+attach(&document, document); // error: another argument points at document
 ```
 
 For a borrowed absorb receiver, that observer or the pointer argument would
@@ -1442,7 +1472,7 @@ struct Log : Handle {
 ```huc
 fn through_pointer(handle: mut Handle*) -> void {
     *handle = Handle(7);             // Closes the old fd; a Log stays a Log.
-    let old: Handle = take *handle;  // Moves the part out; leaves Handle().
+    let taken: Handle = take *handle; // Moves the part out; leaves Handle().
     let moved: Handle = *handle;     // Moves the part out; leaves it inactive.
     init_at(handle, Handle(9));      // Repairs it: this hierarchy is plain.
 }
@@ -1500,45 +1530,105 @@ current = replacement;
 All Advanced `=` assignments use one order:
 
 1. Evaluate the destination location once.
-2. Prepare the RHS inputs in left-to-right order.
-3. Destroy the old destination if it is still active after preparation.
-4. Construct, call, copy, or relocate into that slot.
-5. Mark the destination Active and finish normal temporary cleanup.
+2. Destroy the old destination if it is active.
+3. Build the right side in that slot, as a declaration builds its
+   initializer: construct, call, copy, or relocate.
+4. Mark the destination Active and finish normal temporary cleanup.
 
-What preparation does depends on the outer RHS operation:
+No part of the right side runs before step 2. So each form does what it
+does in a declaration:
 
-| RHS | Before destruction | After destruction |
-|---|---|---|
-| `T(arguments)` | Bind arguments | Construct in the slot |
-| `make(arguments)` | Retain callee/receiver and bind arguments | Run call into slot |
-| `copy source` | Retain or evaluate source; delay the copy itself | Copy into slot |
-| Existing eligible Advanced place | Retain source location | Relocate into slot |
-| Array literal | Prepare every element's inputs left to right | Build elements in increasing index order |
-| `condition ? yes : no` | Evaluate condition once, then prepare only the selected arm by these rules | Finish that arm directly in the slot |
-| `take place` | Retain the source place, without taking | Relocate the source into the slot, then construct `T()` in the source |
-| Other expression | Evaluate the whole value | Relocate the result |
+| Right side | What runs, after the old value has gone |
+|---|---|
+| `T(arguments)` | The arguments, left to right. Then the `init`, in the slot |
+| `make(arguments)` | The callee, the receiver, and the arguments. Then the call, into the slot |
+| `copy source` | The source place. Then the copy, into the slot |
+| Existing eligible Advanced place | The place. Then the relocation into the slot |
+| Array literal | Each element in turn: its arguments, then the element in its slot |
+| `condition ? yes : no` | The condition. Then the selected arm, by these rules |
+| `take place` | The place. Then the relocation, and then `T()` in the source |
 
-Parentheses do not change the selected form. This does not delay every nested
-operation: `current = identity(copy other)` copies before destroying `current`,
-then runs `identity`. A conditional forwards the destination to its selected
-arm recursively; an outer copy or factory in that arm runs after destruction.
-For `current = copy make_source()`, the factory builds a separate source that
-stays alive through the delayed copy. Retaining a source place is not a
-snapshot: legal changes made by the destination's destructor are visible to
-the later operation.
+A nested operation and an outer one are not two cases:
+`current = identity(copy other)` destroys `current`, copies `other`, and
+then runs `identity`. Legal changes made by the destination's destructor
+are visible to the whole right side.
+
+**`old` marks what must run first.** `(old e)` gives the value that `e` has
+before the rest of its statement runs (specification section 5.1). `old`
+stands right after an opening parenthesis, and it marks everything up to
+the matching closing one. So a part of the right side that needs the old
+value says so:
+
+```huc
+text = Text(old text.size());    // the size is read first
+text = wrap(old text);           // the text is moved out first
+text = (old Text(text.view()));  // the whole new text is built first
+```
+
+The parenthesis may be that of an argument list, when `old` marks its one
+argument. In a list with more arguments, the operand gets parentheses of
+its own: `join((old text), suffix)`.
+
+The form means a hidden local in the same parentheses. The operand is the
+initializer of a hidden local `t`, as in `let mut t: T = e;` just before the
+statement, and `t` stands where `old e` stood. So `Text(old text.size())`
+reads as `Text(t)`, and `(old first).renew()` reads as `(t).renew()`. The
+parentheses stay where they are, and `t` has no name that a program could
+write. Four things differ from a `let` that the program writes. The operand
+is checked where the form stands: `old` changes when it runs, and not its
+type, so a literal gets the same type as with no `old`. `t` ends with the
+statement, and not with the block. The temporaries of the operand last to
+the end of the statement too, and they end with `t` in one reverse order of
+when each was built. That order can differ from the order with no `old`,
+because `old` changes what is built first. And where the form is itself an
+argument of a function or an owned receiver, the parameter is `t`, so
+nothing is moved. A marked argument of a fieldwise init is a place of its
+own, and its value is copied or relocated into its field.
+
+| The right side | Order |
+|---|---|
+| No `old`: `x = T(a());` | The old value goes. Then everything is built in place |
+| `old` before an input: `x = T(old a());` | The input runs. The old value goes. The rest is built in place |
+| `old` before the whole right side: `x = (old T(a()));` | The new value is built in its hidden local. The old value goes. The new value is relocated in |
+
+Everything else follows from the rules of a local. A borrowed receiver
+observes `t`, and `&(old text)` is its address, good until the end of the
+statement. In the third row the destination is not free yet, so the new
+value waits in its hidden local, and that costs one relocation. An arm of a
+`?:` that is marked is such a local too: both arms run first, and the
+selected one is copied or relocated.
+`old` may stand in every expression, and it always runs first in its full
+expression: in each update of a `for` loop, `cursor = (old cursor).advance()`
+steps the loop.
 
 Basic assignment stays read-then-store, including self-assignment. Compound
 assignments are unchanged. Advanced assignment has type `void` and cannot be
-overloaded. It offers no rollback if the delayed operation terminates.
+overloaded. It offers no rollback if the build terminates.
 
 ### 8.1 Self-assignment and dependent inputs
 
-Same-storage and overlapping Advanced assignment are undefined behavior:
+While the right side of an Advanced assignment runs, the old value is gone.
+For a local or a by-value parameter the compiler knows that. The
+destination is Inactive during the right side, and every use of it there is
+a compile-time error, outside an `old` operand:
 
 ```huc
-current = current;        // Undefined behavior, not a no-op.
-current = copy current;   // Undefined behavior, not a safe self-copy.
-*destination = *source;   // Same rule if the Advanced slots alias.
+current = current;        // Error, not a no-op.
+current = copy current;   // Error, not a safe self-copy.
+text = Text(text.size()); // Error. Valid as Text(old text.size()).
+text = Text(text.view()); // Error.
+text = text.rebuilt();    // Error.
+tree = copy *tree.left;   // Error. Valid as copy *(old tree.left).
+```
+
+A destination that is not tracked gets no such check: a field of a borrowed
+`self`, an element, a pointee, and a global. There the same lines compile,
+and reading the old value is undefined behavior:
+
+```huc
+*destination = *source;                 // Undefined if the slots alias.
+self.name = Text(self.name.size());     // Undefined: reads the old name.
+self.name = Text(old self.name.size()); // Valid: the size is read first.
 ```
 
 The compiler adds no implicit address test or copy-first fallback. Ordinary
@@ -1547,25 +1637,26 @@ warn about obvious self-aliasing, overlap, or dependencies, but these are not
 required errors. Optional sanitizers do not change the language contract.
 Undefined behavior need not produce a runtime error or crash.
 
-Even different object addresses can be unsafe. The delayed operation must not
-need a resource destroyed with the old destination:
+Even different object addresses can be unsafe. The right side must not need
+a resource that is destroyed with the old destination:
 
 ```huc
-text = Text(text.size()); // Scalar observation finishes before destruction.
-text = Text(text.view()); // Undefined if construction reads freed characters.
-tree = copy *tree.left;   // Undefined if tree's destruction destroys left.
-text = text.rebuilt();    // The delayed receiver's old lifetime has ended.
+text = Text(old text.view()); // Undefined if the init reads freed characters.
+tree = copy *(old tree.left); // Undefined if tree's cleanup destroys left.
 ```
 
 No path or wrapper analysis is required. If `view()` returns an independently
-owned value instead, using it can be valid. Passing a pointer, retaining a
+owned value instead, using it can be valid. Passing a pointer, keeping a
 view, or wrapping it in another function does not itself keep storage alive.
-The retained destination address must also stay valid: RHS preparation must
-not reallocate a container holding the destination element.
+The destination address must also stay valid: an `old` operand and the right
+side must not reallocate a container holding the destination element.
 
-When the replacement needs the old value, complete it in a separate statement:
+When the replacement needs the old value while it is built, mark the whole
+right side, or complete it in a separate statement:
 
 ```huc
+text = (old make_replacement(&text));
+
 let mut replacement: Text = make_replacement(&text);
 text = replacement;
 ```
@@ -1593,10 +1684,11 @@ where it is still live. The destination is Active afterward. A fixed
 `[noinit]` local is the exception: it may be assigned only where it is
 Inactive (section 4.2).
 
-In `x = wrap(x)`, binding the parameter transfers the old `x` before
-destruction, so there is nothing left to drop. A conditional that transfers `x`
-also uses its post-preparation state. Existing containing-root checks still
-reject `packet.field = make_field(packet)` and `*(&x) = wrap(x)`.
+In `x = wrap(old x)`, the `old` operand transfers the old `x` before the
+destruction, so there is nothing left to drop. `x = wrap(x)` is an error:
+the destination is Inactive while the right side runs. Existing
+containing-root checks still reject `packet.field = make_field(packet)`
+and `*(&x) = wrap(x)`.
 
 A direct constructor, call, Advanced `copy`, array literal, or selected `?:`
 result uses its final destination for initialization as well as assignment.
@@ -1606,8 +1698,8 @@ constructor address is guaranteed even at `-O0` and without inlining. Returning
 an existing Advanced local still requires relocation; named-return optimization
 cannot make a forbidden relocation legal. A named Advanced arm also requires
 relocation; the conditional is a value, not a place. For example,
-`x = c ? copy x : copy other` has undefined
-behavior when `c` selects the copy of the destroyed `x`.
+`x = c ? copy x : copy other` is an error for a local `x`, because the
+right side uses the destination.
 
 The tracked-state reinitialization rule does not apply to a slot made
 inactive through pointer extraction.
@@ -1778,10 +1870,11 @@ nulls the pointer, or registers automatic cleanup. Constructors and `drop`
 methods still perform whatever resource operations their bodies specify.
 
 `init_at(pointer, value)` infers the type from `mut T*` and returns
-`void`. It evaluates the pointer once and prepares the initializer inputs as
-in Advanced assignment. It then ends any old value in the slot without
-cleanup and completes initialization there. Enclosing objects stay alive.
-For the replacement:
+`void`. It evaluates the pointer once. From then on any old value in the
+slot is gone, without cleanup. Then it builds the value there, as a
+declaration builds its initializer. Enclosing objects stay alive. Only an
+operand marked `old` runs before the pointer is evaluated. For the
+replacement:
 
 - Basic values copy.
 - Advanced values transfer from an eligible source, leaving that source
@@ -1813,10 +1906,11 @@ allowed, but skips its cleanup and can leak resources. Neither construction
 nor Advanced assignment has a same-storage no-op. Ordinary assignment drops
 the old Advanced value; `init_at` never does.
 
-`init_at(&item, Item(item.id))` reads the scalar argument before ending
-the old lifetime. In `init_at(&item, make(&item))`, the factory runs
-after that lifetime ends and must not read the old value. Retaining a pointer
-does not preserve the object.
+`init_at(&item, Item(old item.id))` reads the scalar argument before the
+old lifetime ends. With no `old` the argument would read a value that is
+gone. In `init_at(&item, make(&item))`, the factory runs after that
+lifetime ends and must not read the old value. Keeping a pointer does not
+preserve the object.
 
 **Automatic cleanup is not changed through aliases.** For example:
 
@@ -2134,9 +2228,12 @@ do not cancel the caller's automatic cleanup. Restore the slot or exclude its
 cleanup. Basic owned receivers copy. Direct-result receivers construct in the
 parameter's final slot, including non-relocatable types.
 
-In `x = x.transform()`, an owned receiver transfers x before assignment's
-destruction step; no old value remains to destroy. A borrowed receiver has the
-existing destroy-first lifetime hazard. Receiver-only overloads are forbidden;
+`x = x.transform()` is an error for an Advanced local `x`: the assignment
+destroys the old value first, so the right side cannot use `x`. In
+`x = (old x).transform()` an owned receiver takes `x` before that, and no
+old value remains to destroy. With a borrowed receiver, mark the whole
+call: `x = (old x.rebuilt())` builds the result first, and it is then
+relocated in. Receiver-only overloads are forbidden;
 the call cannot choose ownership behavior as an overload tie-breaker.
 See [receiver rules](huc0-specification.md#464-receivers-and-static-functions).
 
@@ -2518,9 +2615,10 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `let b: T = a` for Basic `T` | `T b = a` | Both copy |
 | `let b: T = a` for relocatable Advanced `T` | `T b = std::move(a)` | HUC destructively relocates and ends the source lifetime |
 | `copy a` for Advanced `T` | Copy construction | HUC makes a potentially expensive copy explicit |
-| `destination = copy source` | Copy assignment | HUC destroys the old value, then copies into its slot; self-copy is undefined |
+| `destination = copy source` | Copy assignment | HUC destroys the old value, then copies into its slot. A self-copy is an error for a local, and undefined through a pointer |
 | `destination = source` for relocatable Advanced `T` | Move assignment | HUC drops the active destination, then performs non-overridable relocation |
-| Advanced `destination = make(args)` | Assignment from a function result | HUC binds arguments, destroys destination, then runs the factory into that slot |
+| Advanced `destination = make(args)` | Assignment from a function result | HUC destroys the destination, then binds the arguments and runs the factory into that slot. An argument marked `old` is bound first |
+| `(old e)` | No direct equivalent | `x = T(old a());` has the order of `std::optional<T>::emplace(a())`. `x = (old T(a()));` has the order of a C++ assignment: the new value is complete before the old one goes |
 | `T*` | `const T*` by default | HUC pointer is always raw and unchecked |
 | `mut T*` | `T*` | Writable pointee |
 | `T**` and longer chains | Nested raw pointers with corresponding access permissions | HUC permits chains, including through aliases; none of the levels owns its pointee |
@@ -2534,7 +2632,7 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `struct [nocopy] S` | `S(const S&) = delete;` | The type still moves, by fixed relocation |
 | An Advanced structure that declares no `copy` | `S(const S&) = delete;` | Beside a destructor, C++ still generates the copy, which is deprecated there |
 | `fn [fieldwise] copy(&self) -> S;` | `S(const S&) = default;` | Both declare the member and leave its body to the compiler |
-| `fn [fieldwise] init(&mut self, x: i32);` | A constructor whose initializer list is `: x(x)` and whose body is empty | HUC writes it in one line; C++ writes the list out |
+| `fn [fieldwise] init(&mut self, x: i32);` | Aggregate initialization, or a constructor whose initializer list is `: x(x)` and whose body is empty | HUC writes it in one line, and a call builds each argument in its field, as aggregate initialization does since C++17. A C++ constructor moves its by-value parameter into the member |
 | `struct [norelocate] S` | `S(S&&) = delete;` | Direct results still build in place; a `copy` declaration stays allowed |
 | `drop x;` | No direct equivalent; ending the scope early | Runs cleanup now; a later use of `x` is a compile-time error |
 | `x.[active] = false;` | No direct equivalent; `release()` on an owning handle | Cancels the cleanup of the whole local; the object itself stays live |
@@ -2591,9 +2689,18 @@ The compiler must reject:
 - any named use of a tracked local or by-value parameter that is Inactive
   or MaybeActive at that point, including a `[noinit]` local that some path
   did not build, and a later argument of the same call (section 7.5);
+- a use of a local or by-value parameter in the right side of its own
+  Advanced assignment, outside an `old` operand (section 8.1);
+- `old` that does not stand right after the opening parenthesis of a
+  parenthesized expression or of an argument list, and an argument list
+  that holds an `old` operand beside another argument;
+- an `old` inside the operand of another `old`, and `old` before an operand
+  of the type `void`;
+- `mut` before a parameter of a fieldwise init (section 4);
 - a call whose argument evaluation relocates the root of its receiver, or
-  relocates a local or parameter after an earlier argument that is `&`
-  applied to it or to one of its fields;
+  relocates a local or parameter while another argument of that call is
+  `&` applied to it or to one of its fields, also where `old` puts that
+  argument first in the order of evaluation;
 - unary `&` applied to a non-place result, literal, type, or function symbol;
 - `ptr_as` with a source/target pair other than raw-pointer to raw-pointer,
   raw-pointer to `usize`, `usize` to raw-pointer, or the pairs with a plain
@@ -2635,8 +2742,9 @@ Useful warnings include:
   source;
 - a `drop` that manually destroys an automatically destroyed field;
 - extraction that leaves an inactive field or element reachable by cleanup;
-- obvious self-assignment, overlapping Advanced assignment, or inputs that
-  depend on the destroyed destination;
+- obvious self-assignment or overlap through a place that is not a tracked
+  local, and a right side that names such a destination outside an `old`
+  operand;
 - retaining a raw observer across value relocation or destruction;
 - placing a known self-addressing inline type that is not `[norelocate]` in a
   relocating container;
@@ -2664,13 +2772,16 @@ assuming LLVM provides HUC value lifetimes:
 4. Directly tracked inactive values are not dropped. Pointer, field, and
    element extraction leave prevention of source cleanup to the programmer.
    No per-field state or alias tracking is added.
-5. Advanced assignment prepares RHS inputs, destroys the old active value,
-   and executes the outer replacement operation in its slot. Same-storage
-   assignment is undefined; no implicit identity branch is emitted.
+5. Advanced assignment destroys the old active value, and then builds the
+   right side in its slot. Only the values of `old` operands are evaluated
+   before that, at the start of the full expression. No implicit identity
+   branch is emitted.
 6. `drop` runs before reverse field cleanup.
 7. Arguments and parameter initialization are left-to-right.
-8. The body of a fieldwise init or copy is implementation machinery, not an
-   extra HUC customization point.
+8. A fieldwise init has no parameter places: a call builds each argument in
+   its field, and what is left of the init takes only the receiver. That
+   code, and the body of a fieldwise copy, is implementation machinery, not
+   an extra HUC customization point.
 9. Active/inactive state belongs to a storage place and must not add a hidden
    field to nominal `T`.
 10. Automatic cleanup follows tracked root state on every normal exit and
@@ -2683,7 +2794,9 @@ assuming LLVM provides HUC value lifetimes:
 12. Raw-pointer copying leaves the source unchanged and never cleans up or
     extends the lifetime of a pointee.
 13. `init_at` initializes its supplied slot without destroying an old
-    value or creating an intermediate by-value parameter. `drop_at` ends
+    value or creating an intermediate by-value parameter. It prepares
+    nothing before its pointer is evaluated, except `old` operands.
+    `drop_at` ends
     a live value with its full cleanup, without deallocating its storage.
     Neither operation changes an aliased root's tracked cleanup state.
 14. Byte arrays provide aligned object storage without constructing payloads
@@ -2695,12 +2808,13 @@ assuming LLVM provides HUC value lifetimes:
     conditional arms use final destination slots through nested direct returns,
     even without inlining. Returning an existing Advanced local requires
     relocation.
-16. Record source transfer before destination activation. Self-assignment
-    therefore ends with Active bookkeeping without making its execution valid.
-17. Basic `take` is a read with no source changes. Advanced `take` retains
-    its source place, relocates it straight into the actual result slot, and
-    then constructs `T()` in the source slot. In an assignment the old
-    destination is destroyed before that relocation. Do not allocate a
+16. Mark the root of an Advanced assignment Inactive before its right side,
+    and Active when the assignment ends. A use of the root in the right
+    side, outside an `old` operand, is therefore rejected.
+17. Basic `take` is a read with no source changes. Advanced `take` relocates
+    its source straight into the actual result slot, and then constructs
+    `T()` in the source slot. In an assignment the old destination is
+    destroyed before the source place is evaluated. Do not allocate a
     second result, and do not branch on address equality. Source cleanup
     state is unchanged.
 18. A `[norelocate]` value is never moved by lowered code. Direct results,

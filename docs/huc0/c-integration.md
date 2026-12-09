@@ -636,8 +636,8 @@ extern "C" {
 
 fn [callconv(c)] on_interrupt(signal: i32) -> void { }
 
-let old: c::handler_fn = c::signal(c::my_sigint, on_interrupt);
-let same: fn [callconv(c)] (i32) -> void = old;    // one type, two spellings
+let previous: c::handler_fn = c::signal(c::my_sigint, on_interrupt);
+let same: fn [callconv(c)] (i32) -> void = previous; // one type, two spellings
 ```
 
 `handler_fn` has a signature in the set, so it is the HUC type

@@ -133,7 +133,7 @@ The examples below cover these use cases:
 | Runtime | Explicit deep copying with `copy` expressions and `copy` methods |
 | Runtime | A custom `copy` method opting a type into the Advanced category |
 | Runtime | Fixed, non-overridable destructive relocation |
-| Runtime | Destroy-first assignment, unchecked self-aliasing, and reinitialization |
+| Runtime | Destroy-first assignment, `old` for a part that needs the old value, and reinitialization |
 | Runtime | Address-dependent values, self-pointers, and stable storage |
 | Runtime | Constructor-required fixed fields |
 | Runtime | Deterministic default initialization |
@@ -533,9 +533,11 @@ Advanced.
 
 There is no user move constructor, move-assignment operator, or relocation
 hook. Relocation assignment first cleans an active destination and then applies
-the same fixed operation. Exact self-relocation is undefined behavior, not a
-no-op. Advanced copy assignment likewise destroys before copying into the
-destination; prepare a separate replacement first when it needs the old value.
+the same fixed operation. Exact self-relocation is not a no-op: for a local
+it is a compile-time error, and through a pointer it is undefined behavior.
+Advanced copy assignment likewise destroys before copying into the
+destination. When the right side needs the old value, mark it with `old`, or
+prepare a separate replacement first.
 
 ```huc
 module examples.native_lease;
@@ -580,11 +582,10 @@ fn lifecycle() -> void {
         2002,
     );
     current = copy duplicate; // drop current, then copy into its slot
-    // current = current; // undefined behavior; deliberately not executed
+    // current = current; // a compile-time error: current is its own source
 
-    // Intentional self-copying requires preparing the copy first.
-    let mut replacement: NativeLease = copy current;
-    current = replacement;
+    // Intentional self-copying makes the copy first, with `old`.
+    current = (old copy current);
 }
 ```
 
@@ -661,9 +662,11 @@ untyped address is still unchecked and is undefined when it accesses the
 inactive value.
 
 The C++ assignment above duplicates before closing the old resource and guards
-self-assignment. HUC drops before cloning and leaves same-storage Advanced
-assignment undefined. Use an explicit replacement temporary in HUC when the
-new value needs the old one to remain alive during construction.
+self-assignment. HUC drops before cloning. For a local, a right side that
+uses its own destination is a compile-time error, and through a pointer
+same-storage Advanced assignment is undefined. Mark the part that needs the
+old value with `old`, or the whole right side when the new value needs the
+old one to remain alive during construction.
 
 HUC makes the potentially expensive copy explicit and fixes relocation
 behavior instead of selecting user code through C++ value categories. The
@@ -3292,7 +3295,7 @@ fn serializer<>(target_type: compiler::Type) -> compiler::Code {
     for (; index < fields.size(); index += 1) {
         let field: compiler::Field = fields[index];
         if (!field.attributes().contains("skip")) {
-            body = body + compiler::statement(
+            body = (old body) + compiler::statement(
                 "writer.write_field({name}, value.{field})",
                 field.name(),
                 field.identifier(),

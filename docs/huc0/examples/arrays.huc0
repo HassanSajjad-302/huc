@@ -95,9 +95,9 @@ fn main() -> i32 {
         numbers.[active] = true; // live at once; the element is unwritten
         let slot: mut i32* = &numbers[0];
         init_at(slot, 10);
-        let old: i32 = *slot; // Basic copy: source remains live
+        let was: i32 = *slot; // Basic copy: source remains live
         init_at(slot, 20); // live Basic lifetime ends without cleanup
-        if (old != 10 || *slot != 20) {
+        if (was != 10 || *slot != 20) {
             return 8;
         }
     }

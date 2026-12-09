@@ -52,15 +52,23 @@ fn main() -> i32 {
         return 1;
     }
 
+    // An assignment drops the old value first, then builds the right side.
     events = 0;
     current = Probe(argument(8));
-    if (events != 124 || last_constructed != ptr_as<usize>(&current)) {
+    if (events != 214 || last_constructed != ptr_as<usize>(&current)) {
         return 2;
+    }
+
+    // An operand marked `old` runs before the old value is dropped.
+    events = 0;
+    current = Probe(old argument(8));
+    if (events != 124 || last_constructed != ptr_as<usize>(&current)) {
+        return 16;
     }
 
     events = 0;
     current = nested_make(argument(9));
-    if (events != 1234 || last_constructed != ptr_as<usize>(&current)) {
+    if (events != 2134 || last_constructed != ptr_as<usize>(&current)) {
         return 3;
     }
 
@@ -78,8 +86,8 @@ fn main() -> i32 {
     }
 
     events = 0;
-    current = identity(copy source); // Inner copy completes before old drop.
-    if (events != 542 || current.value != 10) {
+    current = identity(copy source); // The old drop comes first, then the copy.
+    if (events != 254 || current.value != 10) {
         return 6;
     }
 
@@ -92,17 +100,17 @@ fn main() -> i32 {
 
     events = 0;
     current = copy make(11); // Source temporary survives the copy, then drops.
-    if (events != 342542 || last_constructed != ptr_as<usize>(&current)) {
+    if (events != 234542 || last_constructed != ptr_as<usize>(&current)) {
         return 8;
     }
 
     events = 0;
-    current = identity(current); // Parameter binding moves current before drop.
+    current = identity(old current); // current moves out first: no drop.
     if (events != 0 || current.value != 11) {
         return 9;
     }
 
-    // Prepare the complete copy before replacing its source.
+    // Make the complete copy before replacing its source.
     events = 0;
     let mut replacement: Probe = copy current;
     current = replacement;
@@ -111,7 +119,7 @@ fn main() -> i32 {
     }
 
     events = 0;
-    init_at(&current, Probe(argument(current.value)));
+    init_at(&current, Probe(old argument(current.value)));
     // Read the scalar first; end the old lifetime without recording a drop.
     if (events != 14 || current.value != 11 ||
         last_constructed != ptr_as<usize>(&current)) {
@@ -120,15 +128,16 @@ fn main() -> i32 {
 
     events = 0;
     current = false ? Probe(argument(1)) : nested_make(argument(2));
-    if (events != 1234 || current.value != 2 ||
+    if (events != 2134 || current.value != 2 ||
         last_constructed != ptr_as<usize>(&current)) {
         return 13;
     }
 
     let mut array: Probe[2] = [Probe(1), Probe(2)];
     events = 0;
-    array = [Probe(argument(array[0].value)), Probe(argument(array[1].value))];
-    // All arguments, reverse old drops, then forward construction.
+    array = [Probe(old argument(array[0].value)),
+             Probe(old argument(array[1].value))];
+    // Marked arguments, reverse old drops, then forward construction.
     if (events != 112244 || array[0].value != 1 || array[1].value != 2 ||
         last_constructed != ptr_as<usize>(&array[1])) {
         return 14;

@@ -81,7 +81,7 @@ fn main() -> i32 {
     #compiler::local("if1 (true) { let expected: i32 = 42; }");
 
     let mut first: Ticket = Ticket::make(1);
-    first = first.renew(); // Receiver transfer leaves no old value to destroy.
+    first = (old first).renew(); // The receiver takes first: no old drop.
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish(); // Unchecked extraction, one cleanup.
     init_at(pointer, Ticket(3)); // Restore before first's tracked cleanup.

@@ -657,7 +657,10 @@ counts nesting depth and stops at the limit of section 4.3.
 `copy`'s precedence. `drop` is a reserved statement keyword that takes one
 name. Because `copy` and `drop` are reserved, the lifecycle method
 declarations `fn copy()` and `fn drop()` use their own grammar form, like
-`fn init`.
+`fn init`. `old` is reserved in both languages too. The parser accepts it
+only right after the opening parenthesis of a parenthesized expression or of
+an argument list, and it then parses one expression up to the closing
+parenthesis: `(old e)` and `f(old e)`. So `old` has no precedence of its own.
 
 **The active flag.** `active` is not reserved. The parser accepts the
 postfix form `.[name]` after any postfix expression. Semantic analysis then
@@ -1118,13 +1121,21 @@ and every place that needs its zero-argument `init`
   declares itself, above the init, and require field order. Only names are
   matched at the declaration. The type checks wait until the structure
   completes.
-- Build the long form: one entry `field = parameter` for each parameter,
-  no base entry, and an empty body. Then check and lower it as an ordinary
-  `init`. So an Advanced parameter needs `mut`, a parameter of a
-  non-relocatable type is a diagnostic, a field without a parameter gets
-  its initializer or its default, a `[noinit]` field without a parameter
-  is left alone, and a base part is default-initialized
-  (HUC0 specification section 4.10.9).
+- Check it by its own rules, and build no long form to lower. A parameter
+  has no `mut`, and `mut` before one is a diagnostic. A parameter may have
+  a non-relocatable type. Each parameter must convert to the type of its
+  field.
+- Give it no parameter places. At a call, bind each argument to its field,
+  left to right: a direct result is built in the field, an existing place
+  is relocated or copied into it once, and a scalar is converted and
+  stored. An argument for an under-aligned field is built at an aligned
+  address first, and then copied in (HUC0 specification section 4.9.5).
+- Lower what is left as a function that takes only the receiver: the
+  default initialization of the base part, the hidden pointer, and the
+  fields without a parameter, which get their initializer or their
+  default. A `[noinit]` field without a parameter is left alone
+  (HUC0 specification section 4.10.9). `inline`, `noinline`, and `cold`
+  apply to this function.
 - Reject entries, a body, a definition in an `impl`, and an argument of
   the attribute. Reject the attribute on anything but an `init` or a `copy`
   in a structure body.
@@ -1533,7 +1544,7 @@ DestructAt(pointer)
 DropLocal(root)
 SetActive(root, value)
 Call(function, arguments)
-Replace(destination, rhs_preparation_plan)
+Replace(destination, initializer)
 ```
 
 **`ConstructInPlace`.** It is not shorthand for “construct a temporary, then
@@ -1551,21 +1562,49 @@ relocate.”
 - An explicit named local still has a separate place and is relocated; no
   named-return optimization is guaranteed.
 
-**`Replace`.** It retains the RHS form rather than first materializing a
-complete replacement.
+**`Replace`.** It is the cleanup of the destination, and then the
+initialization of the same place. It keeps no plan of the right side across
+the cleanup.
 
-- Bind callee/receiver and arguments, or retain the copy/relocation source,
-  before dropping the destination. Only then run the outer call, constructor,
-  or copy into its slot, or relocate the retained source.
-- Conditionals evaluate the condition once and retain only the selected arm's
-  preparation plan, recursively.
-- Array literals prepare all element inputs first, then drop old elements in
-  reverse and construct new ones forward.
-- Other expressions are fully evaluated first.
-- Preserve this distinction through inlining.
-- Track ordinary source uses during preparation; the later operation uses
-  retained operands with unchecked lifetime preconditions, not a new required
-  alias/dependency check.
+- Evaluate the destination place once. Drop the old value if the place is
+  active. Then lower the right side as the initializer of that place, with
+  the rules of `ConstructInPlace` and of a declaration.
+- Array literals drop old elements in reverse, and then finish each new
+  element before the next one starts.
+- While the right side is lowered, a tracked root is Inactive. So the
+  ordinary use check rejects a right side that names its destination.
+- Preserve this order through inlining.
+
+**`old` operands.** The parser accepts `old` only right after the opening
+parenthesis of a parenthesized expression or of an argument list, and the
+operand is the whole expression in those parentheses. Before a full
+expression is lowered, collect its `old` operands in source order, and
+evaluate each one first (HUC0 specification section 5.1). The form then
+lowers as the same parentheses with that value in them: `f(old e)` is the
+call `f(t)`, and `(old e)` is the parenthesized `(t)`.
+
+- The form means a hidden local `t` with the operand as its initializer,
+  and `t` in the same parentheses. Where the form is itself a by-value
+  argument of a function or an owned receiver, the parameter place is `t`.
+  Everywhere else `t` is a place of its own that ends with the full
+  expression. That includes a marked argument of a fieldwise init, which
+  has no parameter places: copy or relocate `t` into its field when the
+  call binds that argument. A place operand is a relocation or a copy out
+  of the place. `&(old e)` is the address of `t`.
+- Check the operand where the form stands. Its type context is that of
+  the same expression with no `old`: a literal takes its type from there,
+  the same conversions apply, and the type of `t` follows.
+- Keep the temporaries of the operand alive to the boundary of the full
+  expression. At that boundary, destroy the hidden locals that still hold
+  a value and the remaining temporaries in one reverse order of completed
+  initialization. Take that order from the order of evaluation, and not
+  from the order of the source text: the `old` operands are built first.
+- Where the form is the whole right side of a `Replace`, or the whole value
+  of an `InitializeAt`, `t` is a place of its own too: relocate it into
+  the destination after the cleanup, or copy it for a Basic type.
+- An `old` operand inside an operand of `?:`, `&&`, or `||` is evaluated
+  too. If its position is not reached, destroy its value at the end of the
+  full expression.
 
 **Sources.** HIR records whether a source is a tracked root, a pointer
 dereference, or a direct subobject.
@@ -1617,21 +1656,23 @@ Examples are a discarded `take src;` and a receiver, as in
 Do not drop the old value, clear its bytes, or change automatic source cleanup
 state. The constructor sees the source slot's actual address.
 
-`Replace` treats Advanced `Take` as a retained source, like an existing
-place. Prepare it by evaluating and keeping the source place. After the old
-destination is destroyed, relocate the source straight into the destination,
-and emit the default construction in the source slot immediately after it.
-Do not allocate a second result, and do not branch on address equality when
-the two pointers might alias: an overlapping `x = take x` is undefined
-behavior (HUC0 specification section 6.6.1). These operations must keep
-their order without inlining.
+`Replace` treats Advanced `Take` like every right side. After the old
+destination is destroyed, evaluate the source place, relocate the source
+straight into the destination, and emit the default construction in the
+source slot immediately after it. Do not allocate a second result, and do
+not branch on address equality when the two pointers might alias: an
+overlapping `*p = take *q` is undefined behavior
+(HUC0 specification section 6.6.1). These operations must keep their order
+without inlining.
 
 **`InitializeAt` and `DestructAt`.** `InitializeAt` represents `init_at`:
 evaluate the pointer once, then initialize its slot from the second operand
 using `Copy`, `LogicalCopy`, `Relocate`, or destination construction. The
 result is `void`. Do not create a by-value initializer parameter or drop an
-old destination. `DestructAt` performs complete destruction at a retained
-pointer, without deallocation. Both leave automatic cleanup state of aliased
+old destination. Evaluate nothing of the second operand before the pointer,
+except its `old` operands. `DestructAt` performs complete destruction at a
+retained pointer, without deallocation. Both leave automatic cleanup state of
+aliased
 roots unchanged. A directly tracked source consumed by `Relocate` still
 updates its own state normally.
 
@@ -2759,9 +2800,10 @@ temporaries for the source address must not create a second owning value.
 non-overlapping source and destination storage. Basic `Copy` retains
 read-then-store self-alias behavior.
 Advanced assignment adds no identity comparison or no-op
-branch. Even direct self-assignment is accepted under the normal static rules,
-but has undefined execution. Optional warnings or sanitizer instrumentation
-are separate from ordinary lowering.
+branch. A direct self-assignment of a tracked root is rejected by the use
+check, because the root is Inactive while the right side is lowered. Through
+a pointer it is accepted, and its execution is undefined. Optional warnings
+or sanitizer instrumentation are separate from ordinary lowering.
 
 **State changes.** `ConstructInPlace` makes an inactive final destination
 active only after its constructor obligations succeed. `Call` consumes already
@@ -2771,20 +2813,22 @@ than returned through an observable temporary. `Drop` makes its place inactive.
 These state transitions are MIR semantics, not optional annotations for the
 backend.
 
-**Assignment.** Lower the retained assignment plan in order: prepare inputs,
-drop the old destination according to its post-preparation state, then
-`ConstructInPlace`, `Call`, `LogicalCopy`, or `Relocate` into that destination.
+**Assignment.** Lower an assignment in order: the `old` operands of the full
+expression, the destination place, the drop of the old destination according
+to its state, and then `ConstructInPlace`, `Call`, `LogicalCopy`, or
+`Relocate` into that destination.
 
-- A source temporary for `copy make_source()` survives through the copy.
-- A nested copy argument completes before drop, while a selected conditional
-  arm follows its own preparation plan and forwards the slot.
-- Source deactivation is recorded before destination activation, so a
-  self-relocation root ends Active in the flow model without giving its
-  undefined execution a meaning.
+- A source temporary for `copy make_source()` is created after the drop, and
+  it survives through the copy.
+- A nested copy argument runs after the drop, and a selected conditional arm
+  forwards the slot.
+- The root of the destination is Inactive from the drop until the assignment
+  ends. It is Active afterward.
 
-**`InitializeAt` and `DestructAt`.** Lower `InitializeAt` by preparing inputs,
-ending any old lifetime without cleanup, then initializing the retained
-indirect destination. Use the existing value operations, but return `void` and
+**`InitializeAt` and `DestructAt`.** Lower `InitializeAt` by evaluating its
+`old` operands and then its pointer, ending any old lifetime without cleanup,
+and then initializing the indirect destination. Use the existing value
+operations, but return `void` and
 register no automatic cleanup for that slot. Do not end enclosing structure or
 byte-array lifetimes. Lower `DestructAt` to `Drop` of an indirect manual place
 with its required-live precondition.
@@ -2844,39 +2888,42 @@ of a tracked root that is `Inactive` or `MaybeActive` at that point is a
 diagnostic in every compilation mode. HIR carries those uses into MIR: copying,
 relocating, taking an address, field projection, method-receiver formation, or
 storing into a field of the root. A field's root is checked when its destination
-is formed and after RHS preparation, before replacement. Storing a whole new
-value, scope-exit `Drop`, and `SlotAddress` are not uses of the old value.
+is formed, and again after the right side has been evaluated. Storing a whole
+new value, scope-exit `Drop`, and `SlotAddress` are not uses of the old value.
 Computing their operands may still read values and must be checked. Field
 projections used only to form `SlotAddress` through inline fields do not read
 the root. MIR is already sequenced in HUC evaluation order, so later arguments
 are checked against the state left by earlier parameter bindings.
 
-**Replacement.** Compiler-inserted destruction during replacement does not add a
-second source-use check on already retained operands. Otherwise `x = copy x`
-would become a required error instead of an unchecked precondition violation. On
-a normal completion edge, record a tracked source's transfer before marking the
-destination Active. This leaves `x = x` and `x = copy x` Active in the flow
-model without validating their executions. Relocation into an indirect
-destination makes the tracked source Inactive; possible aliasing does not add a
-no-op edge that would produce MaybeActive.
+**Replacement.** An Advanced `Replace` of a tracked root makes the root
+Inactive at its drop, before the right side is processed, and Active again on
+its normal completion edge. So a use of the root in the right side is a use
+of an Inactive place: `x = x`, `x = copy x`, and `x = rebuild(x)` are
+diagnostics. The `old` operands of the full expression are processed before
+the drop, in source order. So `x = rebuild(old x)` is valid: the operand
+relocates `x`, and the drop then finds nothing. Relocation into an indirect
+destination makes the tracked source Inactive; possible aliasing does not add
+a no-op edge that would produce MaybeActive.
 
 **Relocation inside a call.** The pass also rejects a `Relocate` from a root
 that happens during a call's argument evaluation, including in a nested
 expression, in two cases. The first is when the root is the root of the call's
-receiver place. The second is when an earlier argument of that call is an
-`AddressOf` of the root or of one of its fields. An address formed inside an
-earlier argument that does not itself become an argument does not count.
+receiver place. The second is when another argument of that call is an
+`AddressOf` of the root or of one of its fields, whatever its place in the
+list: an `old` operand is evaluated before the arguments that stand before
+it. An address formed inside an
+argument that does not itself become an argument does not count.
 Constructor expressions and intrinsic calls count as calls, including inside
 `field = expression` initializers. Receiver roots, destination roots, and
-earlier `AddressOf` arguments are recognized as HUC0 specification section 6.12
-describes. HIR records the source spellings needed for this: parentheses, field
-projections, `(&r)->f`, `*&r`, `ptr_as`, and either arm of `?:`. That
+`AddressOf` arguments are recognized as HUC0 specification section 6.12
+describes. HIR records the source spellings needed for this: parentheses, `old`,
+field projections, `(&r)->f`, `*&r`, `ptr_as`, and either arm of `?:`. That
 recognition does not change the cleanup mode of `*&r` (section 7).
 
 These checks concern relocations already tracked during argument binding.
-Following dependencies through later assignment destruction would require new
-analysis, which is not required. Keep those existing checks without turning
-`x = make_replacement(&x)` or `x = x.rebuilt()` into new required errors.
+An Advanced assignment needs no further analysis: its root is Inactive while
+the right side is processed, so `x = make_replacement(&x)` and
+`x = x.rebuilt()` are diagnostics of the ordinary use check.
 
 **Reporting.** The pass reports each diagnostic at the HIR source origin of the
 offending use, together with the relocation that made the root inactive.
@@ -3034,11 +3081,14 @@ Elaboration handles the operations as follows:
 - direct field and element extraction has the same meaning as `*(&place)`;
 - `take` becomes a Basic copy, or an Advanced relocation straight into the
   actual result slot followed by default construction in the source slot;
-- Advanced assignment retains a preparation plan, drops the old destination
-  if it remains active, then performs the outer operation in its slot;
-- `destination = copy source` retains source, drops destination, then runs
-  `LogicalCopy` there. `destination = make(args)` binds args, drops
-  destination, then runs the factory into that result slot;
+- Advanced assignment evaluates the `old` operands of its full expression,
+  drops the old destination if it is active, and then initializes its slot
+  from the right side;
+- `destination = copy source` drops destination, then evaluates the source
+  place and runs `LogicalCopy` there. `destination = make(args)` drops
+  destination, then binds args and runs the factory into that result slot;
+- a call of a fieldwise init binds each argument in its field, and then runs
+  what is left of the init on the receiver;
 - `drop name;` becomes `DropLocal`. It requires a mutable, Active root; a
   Basic operand emits no code but still becomes Inactive;
 - `name.[active] = true;` and `name.[active] = false;` become `SetActive`.
@@ -3226,7 +3276,7 @@ Basic byte copy does not.
 | Call through a plain function value | One indirect call, with the signature and convention of the function type |
 | Call through a `fn [virtual]` value | Load the hidden pointer, load the entry at `table + value - 1`, and call it (section 13.9) |
 | `copy value` | Resolved `copy` method call when required by the source type |
-| `init_at(pointer, value)` | Prepare inputs, end any old lifetime without cleanup, initialize in place; result is `void` |
+| `init_at(pointer, value)` | Evaluate `old` operands and then the pointer, end any old lifetime without cleanup, initialize in place; result is `void` |
 | `drop_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
 | Call to a virtual method | A direct call on an exact place; otherwise load the hidden pointer and the table entry, then call (section 13.8) |
 | `as<Base>(value)` | Copy the base part, or destroy the derived parts and then relocate the base part |
@@ -3270,6 +3320,20 @@ evaluate first(); initialize parameter place 0
 evaluate second(); initialize parameter place 1
 call implementation using those initialized places
 ```
+
+A call of a fieldwise init has no parameter places
+(HUC0 specification section 4.6). Evaluate each argument, and initialize its
+field, before starting the next argument. Then call what is left of the init
+with the receiver alone:
+
+```text
+evaluate first(); initialize field 0 of the destination
+evaluate second(); initialize field 1 of the destination
+call the rest of the init on the destination
+```
+
+An `old` operand is evaluated before all of this, at the start of its full
+expression (section 7).
 
 By-value parameters belong to the callee and are cleaned up before it returns,
 unless transferred onward. Caller-owned helper temporaries stay alive until
@@ -3920,7 +3984,9 @@ symbol hashes must be identical across processes for identical inputs.
 - contextual numeric literals, exact literal-only arithmetic, typed overflow,
   independent shift amounts, mixed-sign comparisons, and fit diagnostics;
 - fieldwise inits and their long forms, parameter matching and its errors,
-  `field = expression` entries, and `[noinit]` placement and unwritten reads;
+  an argument that is built in its field, `mut` before a parameter as an
+  error, a parameter of a non-relocatable type, `field = expression`
+  entries, and `[noinit]` placement and unwritten reads;
 - raw-pointer copying, including null, with no source changes or pointee
   cleanup;
 - HUC1 raw-pointer inference for `auto`, concrete output types, and
@@ -3948,16 +4014,32 @@ symbol hashes must be identical across processes for identical inputs.
 - drop-state analysis and relocation-state diagnostics for both `Inactive`
   and `MaybeActive` uses, covering branches, short-circuit operators, `?:`,
   loops, later arguments of the same call, and receiver or `&` arguments
-  followed by relocation of the same root.
+  of a call that relocates the same root, as in `f(&x, x)` and
+  `f(x, (old &x))`.
 
-Compile-only assignment tests must accept otherwise well-typed `x = x`,
-`x = copy x`, overlapping source paths, and destination-dependent pointer or
-wrapper arguments without required errors; optional warnings are allowed.
-Check that self-assignment leaves the named root Active in the flow model,
-and that a tracked source relocated into an indirect destination becomes
-Inactive. Preserve errors for already Inactive/MaybeActive sources,
-incompatible types, missing `copy` support, fixed sources, and containing-root
-relocations such as `packet.field = make_field(packet)`.
+Compile-only assignment tests must reject a tracked root that is used in the
+right side of its own Advanced assignment: `x = x`, `x = copy x`,
+`x = Text(x.size())`, `x = wrap(x)`, and `x = make_replacement(&x)`. They
+must accept the same lines with `old` before the part that uses `x`. For a
+destination that is not a tracked root, they must accept overlapping source
+paths and destination-dependent arguments without required errors; optional
+warnings are allowed. Check that a tracked source relocated into an indirect
+destination becomes Inactive. Preserve errors for already
+Inactive/MaybeActive sources, incompatible types, missing `copy` support,
+fixed sources, and containing-root relocations such as
+`packet.field = make_field(packet)`. Reject an `old` inside the operand of
+another `old`, and `old` before a `void` operand. Reject `old` with no
+opening parenthesis before it, as in `x = old e;`, and beside another
+argument, as in `f(old a, b)`. Accept one trailing comma, as in
+`f(old a,)`. Accept `&(old x)`. For a non-relocatable type, reject a marked
+arm, as in `f(c ? (old A(1)) : (old A(2)))`, and accept
+`f(old c ? A(1) : A(2))` for a function `f`. Reject a marked argument of a
+fieldwise init for such a type, also for a new object. For a fieldwise
+`init` with a `u8` parameter and a `u32` field, accept `Counter(old 200)`
+and reject `Counter(old 300)`: `old` does not change the type of a
+literal. In `f(a().read(), (old b().read()))` with a `read` that borrows
+its receiver, check that the temporary of `b()` is destroyed after that of
+`a()`.
 
 Do not run undefined-behavior cases expecting a particular crash or output.
 
@@ -3988,11 +4070,13 @@ pinned toolchain; normalize only documented nonsemantic toolchain metadata.
 
 Relocation goldens must show whole-value `Relocate`, including for nested
 Advanced aggregates, with no recursive source-field transfers or null stores.
-Replacement goldens must show input preparation, destination cleanup, and the
-delayed outer operation in that order, with no implicit alias comparison. Check
-nested copies that finish before cleanup, selected conditional arms that forward
-their result slot, and array-literal prepare/drop/build passes, and
-post-preparation active flags for `x = wrap(x)`. Address-taking goldens include
+Replacement goldens must show the `old` operands, the destination cleanup,
+and the initialization in that order, with no implicit alias comparison. Check
+nested copies that run after the cleanup, selected conditional arms that
+forward their result slot, array literals that drop in reverse and then finish
+each element in turn, an `old` operand that is built in a parameter, one that
+waits in its hidden local, and the active flags for `x = wrap(old x)`.
+Address-taking goldens include
 `&place` for pointer slots and `ptr_as<usize>(&place)` for integer conversion.
 The latter must reuse the ordinary address calculation and its permission and
 activation checks. Pointer-extraction goldens must evaluate the source address
@@ -4009,8 +4093,9 @@ existing tracked state. Byte-storage goldens must show aligned LLVM backing
 arrays, omitted writes for `[noinit]`, no implicit payload destruction, and no
 per-element flags. Test payload transfer inside a relocated container, typed
 pointer arithmetic through unused capacity, and address casts without
-uninitialized byte reads. Check live `init_at`: inputs are prepared before
-old lifetime end, there is no old drop, and no pointer result is produced.
+uninitialized byte reads. Check live `init_at`: the old lifetime ends before
+the value is evaluated, an `old` operand runs before that, there is no old
+drop, and no pointer result is produced.
 
 ### 17.3 Execute tests
 
@@ -4055,9 +4140,9 @@ Compile and run small programs that record:
 - `destination = take source` order: the old destination is destroyed, the
   source moves in, and the source is then refilled. Unoptimized MIR for
   `*p = take *q` has one relocation, no other `T`, and no branch on the two
-  addresses. Overlapping cases, including an Advanced `x = take x`, compile
-  and are not run. Discarded `take` results are destroyed at the
-  full-expression boundary;
+  addresses. An Advanced `x = take x` on a local is a compile-fail test.
+  An overlapping `*p = take *q` compiles and is not run. Discarded `take`
+  results are destroyed at the full-expression boundary;
 - function values (section 13.9): plain and `[virtual]` values in locals,
   parameters, results, fields, array elements, and globals; method values;
   a virtual method name in each place of HUC0 specification section 4.11.6;
@@ -4072,7 +4157,8 @@ Compile and run small programs that record:
 - Basic self-assignment and explicit library guards for equal slots;
 - destroy-first constructor, factory, and copy order, including final result
   addresses through nested factories and copies at `-O0` and without inlining;
-- explicit temporary preparation for intentional self-copying;
+- `old` before an input and before a whole right side, and explicit
+  temporary preparation for intentional self-copying;
 - fieldwise copies: base and field order, direct field copies, a
   declaration beside a `drop`, the errors for `[nocopy]` and for a field
   or a base part that cannot be copied, and no copy of an Advanced

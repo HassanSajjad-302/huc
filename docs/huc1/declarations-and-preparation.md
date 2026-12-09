@@ -626,7 +626,9 @@ printing time. The printer then makes each target explicit:
   structure with no written `init` (HUC1 specification section 5.15). A
   construction such as `Item(argument)` names no function, so there is
   nothing to rename. It is printed as it is, so construction directly
-  into the destination and argument order do not change. Choosing the
+  into the destination and argument order do not change. An assignment is
+  printed as it stands too, with each `old` where the author wrote it, and
+  each argument of a fieldwise init stays a direct result. Choosing the
   init in HUC0 is safe. A structure declares all its inits in its body
   (section 4.1), and init selection waits until the structure is
   complete, in HUC1 and HUC0 alike. The printer writes the inits that
@@ -1176,8 +1178,10 @@ fn main() -> i32 {
   use of an inactive root. A direct-result receiver constructs in the owned
   parameter's final slot, including for `[norelocate]`; an existing
   non-relocatable object cannot transfer into it.
-  In `x = x.transform()`, an owned receiver transfers `x` during assignment
-  preparation, so no old value remains to destroy (HUC0 specification section 6.3).
+  `x = x.transform()` with an owned receiver is an error for an Advanced
+  `x`, because the assignment destroys the old value first. In
+  `x = (old x).transform()` the receiver takes `x` before that, so no old
+  value remains to destroy (HUC0 specification section 6.3).
 - **Pointer and subobject calls.** Both `p->finish()` and
   `(*p).finish()` may bind an owned receiver. Basic objects copy. Advanced
   objects require writable storage (`mut T*` for a pointer), relocate into

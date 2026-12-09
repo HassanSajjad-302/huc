@@ -69,10 +69,13 @@ configured target toolchain and the relevant C libraries.
   A structure has exactly the ones that it declares; the compiler adds
   none. `fn [fieldwise] init(&mut self, x: i32);` is the short form of an
   `init` that only stores each parameter into the field of the same name.
+  A call builds each argument in its field, with no relocation in between.
   Relocation itself is fixed and cannot be overloaded.
-- Advanced assignment prepares inputs, destroys the old value if still live,
-  then initializes the replacement. Aliased self-assignment is unchecked
-  undefined behavior.
+- Advanced assignment destroys the old value if still live, and then builds
+  its right side in place. `(old e)` marks a part that must run first, as
+  in `text = Text(old text.size());`. A local in its own right side is
+  otherwise a compile-time error. Through a pointer, a right side that
+  reads the old value is unchecked undefined behavior.
 - `[noinit]` skips the initialization of a local, a field, or a global. A
   local then has no value yet: the first assignment builds it in place, and
   a use before that is a compile-time error. A fixed local is assigned once.

@@ -100,7 +100,9 @@ lifecycle-method-decl-0
    impl members require bodies; lifecycle declarations must exist in the struct.
    An init or a copy marked fieldwise ends at its semicolon and is complete
    there: it has no initializer list and no body, in the struct or in an impl
-   (HUC0 specification sections 4.6 and 6.6).
+   (HUC0 specification sections 4.6 and 6.6). A parameter of a fieldwise init
+   takes no mut before its name: the grammar allows the word, and section 4.6
+   rejects it.
    HUC0 has no ordinary overloads. Constructors are the sole exception.
 
    A base clause names one base structure, which must be marked base or
@@ -274,8 +276,11 @@ member-path-0     = name, { "::", name } ;
    structure, and a call must follow: shape->Shape::describe() calls that
    structure's own version (HUC0 specification section 4.10.5). A function
    value is called with the ordinary argument list. *)
-argument-list-0   = "(", [ expression-0,
-                    { ",", expression-0 }, [ "," ] ], ")" ;
+argument-list-0   = "(", [ ( old-operand-0
+                           | expression-0, { ",", expression-0 } ),
+                           [ "," ] ],
+                    ")" ;
+old-operand-0     = "old", expression-0 ;
 primary-expression-0
                   = symbol-path
                   | builtin-type
@@ -283,7 +288,7 @@ primary-expression-0
                   | literal
                   | "self"
                   | "null"
-                  | "(", expression-0, ")"
+                  | "(", ( old-operand-0 | expression-0 ), ")"
                   | type-intrinsic-call-0 ;
 
 array-literal-0   = "[", expression-0, { ",", expression-0 }, [ "," ], "]" ;
@@ -312,6 +317,13 @@ binary-op         = "||" | "&&"
    and T(), extracts the old value, then constructs T() in the source slot.
    Direct Advanced field and element sources use unchecked extraction, with
    the same permissions as *(&place) and no automatic cleanup-state changes.
+   "old" is a reserved keyword too. It stands only right after the opening
+   parenthesis of a parenthesized expression or of an argument list, and its
+   operand is the whole expression up to the matching closing parenthesis:
+   (old e) and f(old e). An argument list with an old operand holds no other
+   argument; one trailing comma may follow, as in every list. The operand is
+   evaluated before the rest of its full expression, and the form gives its
+   value; HUC0 specification section 5.1 gives the rules.
    init_at(pointer, value) and drop_at(pointer)
    are compiler-known, non-overloadable ordinary call forms with unqualified
    names. Semantic analysis checks their arity and operands. init_at

@@ -77,7 +77,7 @@ fn __huc_read_i32(value: i32*) -> i32;
 fn main() -> i32 {
     let expected: i32 = 42;
     let mut first: Ticket = Ticket::make(1);
-    first = first.renew();
+    first = (old first).renew();
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish();
     init_at(pointer, Ticket(3));

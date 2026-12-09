@@ -68,9 +68,9 @@ fn once(pointer: mut Probe*) -> mut Probe* {
 }
 
 fn extract_field(holder: mut Holder*) -> Probe {
-    let mut old: Probe = holder->envelope.item;
+    let mut out: Probe = holder->envelope.item;
     init_at(&holder->envelope.item, Probe());
-    return old;
+    return out;
 }
 
 fn main() -> i32 {
@@ -101,12 +101,12 @@ fn main() -> i32 {
         let mut source: Probe = Probe();
         source.id = 7;
         events = 0;
-        let old: Probe = take *once(&source);
-        if (evaluations != 1 || events != 1 || old.id != 7 ||
+        let out: Probe = take *once(&source);
+        if (evaluations != 1 || events != 1 || out.id != 7 ||
             source.id != 0 || last_default != ptr_as<usize>(&source)) {
             return 2;
         }
-    } // old, then the replacement in source
+    } // out, then the replacement in source
     if (events != 122) {
         return 3;
     }
@@ -115,14 +115,14 @@ fn main() -> i32 {
         let mut holder: Holder = Holder();
         holder.envelope.item.id = 3;
         events = 0;
-        let old: Probe = holder.envelope.item; // direct nested-field extraction
+        let out: Probe = holder.envelope.item; // direct nested-field extraction
         init_at(&holder.envelope.item, Probe());
-        if (old.id != 3 || holder.envelope.item.id != 0 ||
+        if (out.id != 3 || holder.envelope.item.id != 0 ||
             events != 1 ||
             last_default != ptr_as<usize>(&holder.envelope.item)) {
             return 4;
         }
-    } // old and the reconstructed field each receive cleanup
+    } // out and the reconstructed field each receive cleanup
     if (events != 122) {
         return 5;
     }
@@ -131,8 +131,8 @@ fn main() -> i32 {
         let mut holder: Holder = Holder();
         holder.envelope.item.id = 4;
         events = 0;
-        let old: Probe = extract_field(&holder);
-        if (events != 1 || old.id != 4 || holder.envelope.item.id != 0) {
+        let out: Probe = extract_field(&holder);
+        if (events != 1 || out.id != 4 || holder.envelope.item.id != 0) {
             return 6;
         }
     }
@@ -151,8 +151,8 @@ fn main() -> i32 {
         events = 0;
         items[0] = items[1]; // drop destination, then extract source element
         init_at(items + 1, Probe()); // source element was inactive
-        let old: Probe = take items[0]; // source now receives a replacement
-        let valid: bool = events == 211 && old.id == 5 &&
+        let out: Probe = take items[0]; // source now receives a replacement
+        let valid: bool = events == 211 && out.id == 5 &&
             items[0].id == 0 && items[1].id == 0;
         drop_at(items + 1);
         drop_at(items); // byte-array storage never supplies payload cleanup
@@ -176,8 +176,8 @@ fn main() -> i32 {
             return 10;
         }
 
-        // An Advanced `current = take current` is undefined, so it is not
-        // run. Two statements do the same job.
+        // An Advanced `current = take current` is a compile-time error, so it
+        // is not written here. Two statements do the same job.
         events = 0;
         let mut held: Probe = take current; // current now holds Probe()
         current = held; // drop the replacement, then move the value back
@@ -193,8 +193,8 @@ fn main() -> i32 {
         }
 
         events = 0;
-        let old: Probe = take current; // direct-local take keeps current Active
-        if (events != 1 || old.id != 0 || current.id != 0) {
+        let out: Probe = take current; // direct-local take keeps current Active
+        if (events != 1 || out.id != 0 || current.id != 0) {
             return 13;
         }
     }
@@ -207,8 +207,8 @@ fn main() -> i32 {
         holder.envelope.item.id = 6;
         let pointer: mut Holder* = &holder;
         events = 0;
-        let old: Probe = take pointer->envelope.item;
-        if (old.id != 6 || holder.envelope.item.id != 0 || events != 1 ||
+        let out: Probe = take pointer->envelope.item;
+        if (out.id != 6 || holder.envelope.item.id != 0 || events != 1 ||
             last_default != ptr_as<usize>(&holder.envelope.item)) {
             return 15;
         }

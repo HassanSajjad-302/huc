@@ -487,8 +487,11 @@ postfix-expression-1
 (* x.[active] names the active flag of a local, as in HUC0: it stands only
    as the whole destination of an assignment statement whose right side is
    the literal true or false (HUC0 specification section 7.7). *)
-argument-list-1   = "(", [ expression-1,
-                    { ",", expression-1 }, [ "," ] ], ")" ;
+argument-list-1   = "(", [ ( old-operand-1
+                           | expression-1, { ",", expression-1 } ),
+                           [ "," ] ],
+                    ")" ;
+old-operand-1     = "old", expression-1 ;
 primary-expression-1
                   = symbol-path
                   | builtin-type
@@ -496,7 +499,7 @@ primary-expression-1
                   | literal
                   | "self"
                   | "null"
-                  | "(", expression-1, ")"
+                  | "(", ( old-operand-1 | expression-1 ), ")"
                   | type-intrinsic-call-1 ;
 
 array-literal-1   = "[", expression-1, { ",", expression-1 }, [ "," ], "]" ;

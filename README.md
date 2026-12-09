@@ -267,14 +267,20 @@ leaving it active. The pointee must be live and accessible in either case.
 - Copying a raw pointer does not clear it. Pointee `mut` may be dropped but
   never gained by ordinary pointer conversion.
 - Replacing an existing value requires a writable destination. An active
-  Advanced destination uses destroy-first assignment: prepare RHS inputs,
-  destroy the old value, then construct, call, copy, or relocate into its
-  slot. Nested argument operations finish before destruction; a conditional
-  prepares only its selected arm and forwards the final destination. Prepare
-  a separate replacement first when it needs the old value.
-- Advanced self-assignment, including `x = copy x`, is undefined behavior,
-  with no implicit alias check or fallback. Optional warnings are allowed;
-  ordinary type and moved-value checks remain. Basic self-assignment is valid.
+  Advanced destination uses destroy-first assignment: destroy the old
+  value, then construct, call, copy, or relocate into its slot, as a
+  declaration would. No part of the right side runs before the destruction.
+- `(old e)` gives the value that `e` has before the rest of its statement
+  runs. `old` stands right after an opening parenthesis, and it marks
+  everything up to the matching closing one. A part of a right side that
+  needs the old value is marked with it: `text = Text(old text.size());`
+  and `text = wrap(old text);`. `text = (old make_text(&text));` marks the
+  whole right side, so the new value is built first.
+- A local in the right side of its own Advanced assignment is a
+  compile-time error, outside an `old` operand. Through a pointer, a right
+  side that reads the old value is undefined behavior, with no implicit
+  alias check or fallback. Optional warnings are allowed; ordinary type and
+  moved-value checks remain. Basic self-assignment is valid.
 - Replacing a raw pointer never destroys its old pointee. Initialization has
   no old value to clean up. Direct constructor, call, Advanced `copy`, array
   literal, and selected `?:` results use the final destination through nested
@@ -293,8 +299,9 @@ checks slot reconstruction, source cleanup, Basic copies, and assignment order.
 
 ### Manually managed storage
 
-`init_at(pointer, value)` prepares initializer inputs, ends any old
-value in the slot without cleanup, then constructs the replacement there.
+`init_at(pointer, value)` evaluates its pointer, ends any old value in
+the slot without cleanup, then constructs the replacement there. Only an
+operand marked `old` runs before that.
 It returns `void`. `drop_at(pointer)` destroys a live value and its fields
 without freeing the slot's storage.
 
