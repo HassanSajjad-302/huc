@@ -196,6 +196,7 @@ meaning of the HUC code above it.
 CMakeLists.txt
 include/
   huc/common/
+    Diagnostics.td
   huc/front/
   huc/interp/
   huc/clang/
@@ -418,10 +419,37 @@ otherwise overflow the host stack. The interpreter keeps HUC call frames in its
 own stack, so a HUC call adds no host stack frame, and the limit of 512 active
 calls (section 8.4.1) is reached first.
 
-**Diagnostic codes.** Every diagnostic has a stable code. Negative tests match
-the code, the location, and the named arguments, not the full message. Message
-wording can then improve without breaking tests. A small set of rendering tests
-still fixes exact text (section 17.2).
+**Diagnostic codes.** [Diagnostics.td](../include/huc/common/Diagnostics.td)
+owns the stable codes, named message templates, reporting phase,
+warning status, and related notes. The record `warn_old_move` supplies
+the public code [warn-old-move](huc0/diagnostics.md#warn-old-move).
+Keep that name stable when the wording changes. The
+[runtime reference](huc0/diagnostics.md) and
+[staging reference](huc1/diagnostics.md) give the triggers and examples.
+
+Run LLVM TableGen at build time. The [generator](../tools/diagnostics.mjs)
+reads its resolved records and writes a C++20 header for `huc_common`.
+`huc::diag::lookup(huc::diag::Id::warn_old_move)` provides the template,
+argument names, and possible notes. Enum ordinals are build-local.
+Persist the public codes. No LLVM header enters the shared checker.
+See the [generation commands](README.md#diagnostic-messages).
+
+**One report.** The checker supplies the code, primary range, named
+arguments and evidence. Validate argument names against the template,
+then substitute values once. User text in `compiler::error` stays
+literal even if it contains braces. Attach only relevant notes. Add
+context such as a specialization, insertion or evaluation stack from
+the origin chain (section 5.1). Context can accompany any applicable
+primary message. Suppressing a warning suppresses its notes too.
+
+Lead with the operation the user can change. For a move in `old`,
+underline the moved place and point back to the assignment with
+[note-cleanup](huc0/diagnostics.md#note-cleanup). Name a definite
+violation only when established. Offer a repair when its conditions
+are clear. Avoid automatic changes that could reorder calls, bypass
+cleanup of a live value, duplicate an index or move a read outside a
+guard. Tests match codes, named arguments and source ranges, with
+separate rendering tests for exact text (section 17.2).
 
 ## 5. Frontend
 
@@ -1269,14 +1297,16 @@ not a conversion from runtime memory to compiler memory. Preserve the source
 context for initial typing and diagnostics;
 later text insertion performs ordinary lookup again.
 
-The diagnostic should name both sides:
+For [err-phase-condition](huc1/diagnostics.md#err-phase-condition)
+identify the operand and its declaration.
 
 ```text
-error: compile-time condition requires a compile-time bool
+error [err-phase-condition] 'if1' requires a compiler-known boolean
   --> file.huc1:18:10
    |
 18 |     if1 (runtime_flag) {
-   |          ^^^^^^^^^^^^ runtime value originates here
+   |          ^^^^^^^^^^^^ this reads a runtime parameter
+note [note-declaration] 'runtime_flag' was declared here
 ```
 
 ### 6.4 Overload resolution
@@ -1478,6 +1508,17 @@ toolchain diagnostics, including their C-block locations.
 `huc lower` run by hand on the same file reports an ordinary diagnostic,
 because the file may have been edited.
 
+**Warnings across both checks.** Run the shared checks on each prepared
+body, including inserted code, and independently on the printed text.
+Use the same target and warning settings. In a combined build, present
+a repeated warning once. Match its code, mapped source span, resolved
+arguments and specialization or insertion origin. Compare declarations
+by identity across canonical naming. Keep two distinct sites or
+specializations separate. The driver does this when presenting the
+reports. No private analysis state crosses the textual boundary.
+A standalone invocation reports its own warnings. Suppression never
+applies to an error encountered during compiler execution.
+
 For example, Clang accepts this C body during syntax checking but rejects its
 nonconstant immediate operand during machine-code generation:
 
@@ -1621,9 +1662,23 @@ call `f(t)`, and `(old e)` is the parenthesized `(t)`.
 - Where the form is the whole right side of a `Replace`, or the whole value
   of an `InitializeAt`, `t` is a place of its own too: relocate it into
   the destination after the cleanup, or copy it for a Basic type.
-- An `old` operand inside an operand of `?:`, `&&`, or `||` is evaluated
-  too. If its position is not reached, destroy its value at the end of the
-  full expression.
+- Before folding runtime conditions, walk the prepared full expression.
+  Record the enclosing right operands of `&&` and `||` and the two
+  value arms of `?:`. A marker anywhere inside one of them, including
+  in a nested call, gets [err-guarded-old](huc0/diagnostics.md#err-guarded-old).
+  Point at the marker and the guarding operator. Reset this context at
+  a new full expression. A guard inside a marked operand retains
+  ordinary short-circuit evaluation.
+
+**Direct array addresses.** For a direct `&a[i]` with an addressable
+array, look through parentheses and check the base, permissions,
+alignment and index type as usual. Evaluate the base and then the
+index once, producing a pointer without a load or an intermediate
+element access. Use `0 <= i <= N` for this address and `0 <= i < N`
+for an element ([warn-array-bounds](huc0/diagnostics.md#warn-array-bounds)).
+In `&a[i].field` the field projection requires a real element.
+Carry the selected array's bounds into the interpreter. No implicit
+runtime bounds test is needed.
 
 **Sources.** HIR records whether a source is a tracked root, a pointer
 dereference, or a direct subobject.
@@ -1650,8 +1705,8 @@ without changing any pointer's address value.
 - HUC does not track partially inactive aggregates; extraction does not
   suppress the enclosing object's field/element cleanup.
 - Do not reject a typed runtime program solely because extraction leaves an
-  inactive slot for later use or cleanup. Optional warnings are separate;
-  existing whole-root and permission errors remain.
+  inactive slot for later use or cleanup. Section 12.1 covers the
+  warnings. Existing whole-root and permission errors remain.
 - Neither pointer provenance nor stack/heap allocation selects the cleanup
   mode. In particular, `*(&local)` does not acquire the direct local's cleanup
   behavior.
@@ -1810,6 +1865,11 @@ return. A non-relocatable result uses one logical object throughout.
 - Pointer arithmetic follows array/allocation slots or the whole byte-storage
   region, including one-past addresses. A pointer to any other object behaves
   like a pointer into a one-element sequence.
+- A direct `&a[N]` forms the array's end. For a nested array, preserve
+  each row's bounds. Reject an executed access through the end pointer.
+  Check actual offsets, remaining bytes and target alignment for every
+  scalar load, scalar store, `init_at` and `drop_at`, including cases
+  where static warning evidence was unavailable.
 - Ordering pointers into different blocks and converting a pointer to an
   integer are diagnostics.
 - Actual `u8` and `c8` objects are ordinary values; viewing an object of
@@ -2832,8 +2892,9 @@ read-then-store self-alias behavior.
 Advanced assignment adds no identity comparison or no-op
 branch. A direct self-assignment of a tracked root is rejected by the use
 check, because the root is Inactive while the right side is lowered. Through
-a pointer it is accepted, and its execution is undefined. Optional warnings
-or sanitizer instrumentation are separate from ordinary lowering.
+a pointer it is accepted, and its execution is undefined. Warning
+analysis and checking-build instrumentation are separate from ordinary
+lowering.
 
 **State changes.** `ConstructInPlace` makes the destination active once its
 constructor obligations succeed. `Call` takes arguments already bound in
@@ -2987,6 +3048,117 @@ residual specialization produced by HUC1, before runtime constant folding
 removes branches. Active flags remain a cleanup mechanism: no runtime test of a
 flag is added to permit a use of an Inactive or MaybeActive root. This guarantee
 covers tracked state, not lifetime changes through unchecked pointer aliases.
+
+#### 12.1.1 Evidence for default warnings
+
+Run the [default warnings](huc0/diagnostics.md#default-warnings) in
+the shared checker. Preserve source expressions in HIR, consult the
+sequenced operations for each body, and finish the global check on the
+whole translation unit. Use the selected target. These facts never
+alter the required state check, inserted cleanup, flags or generated
+code. Prefer a required error to a warning for the same cause.
+
+**Match resolved operations.** Compare roots, field declarations,
+receivers, index expressions and pointer paths. Ignore parentheses
+and alternate spellings of the same declaration. Evaluating the same
+index or following a mutable pointer twice can give different objects.
+Conversely, different paths can alias. No general alias analysis is
+required. Distinguish an observation, an address, a copy, a move,
+and a `take` using resolved operations, including implicit receivers.
+
+- [warn-read-after-drop](huc0/diagnostics.md#warn-read-after-drop)
+  compares the right side of an Advanced assignment with its untracked
+  destination, including reads of inline parts. Apply
+  [warn-init-at-read](huc0/diagnostics.md#warn-init-at-read) to the
+  initializer of `init_at(&place, value)`, including Basic slots.
+  Exclude `old` operands and mere address formation. Suppress a
+  provably unreachable read or one of a finished new part, such as a
+  field already bound by a fieldwise init.
+- [warn-take-after-drop](huc0/diagnostics.md#warn-take-after-drop)
+  covers a `take` after cleanup whose source is the destination or a
+  path through it, including a link that the destructor can free.
+  Prefer this explanation to a second read warning.
+- [warn-old-move](huc0/diagnostics.md#warn-old-move) follows a visible
+  move from the untracked destination in any `old` operand. Include
+  argument binding and owned receivers inside early calls. For
+  `self.buffer = grow(old self.buffer);` cleanup precedes `grow`.
+  In `self.buffer = (old grow(self.buffer));` the call runs first.
+  A successful `take` leaves a default, a copy leaves its source live,
+  and a tracked whole-root transfer follows ordinary state rules.
+  If a later marker may repair the slot, explain what must be live at
+  cleanup. A proven repair removes the warning.
+
+For example, suppose `refill` constructs a new owner with `init_at`
+and returns an integer.
+
+```huc
+self.buffer = combine((old self.buffer), (old refill(&self.buffer)));
+```
+
+The field is live again at cleanup. Destroy the rebuilt owner exactly
+once before `combine` runs. Neither a matching path nor the position of
+the last marker can cancel cleanup.
+
+**Follow a known empty slot.** For
+[warn-empty-cleanup](huc0/diagnostics.md#warn-empty-cleanup), track
+evidence within one function, separately for each local, by-value
+parameter and inline field.
+
+1. Start at `drop_at(&x)`, `drop_at(&x.f)` or an extraction of the
+   resolved field. A fixed pointer initialized with that address can
+   identify both the operation and a repair through the pointer.
+2. Follow each path to the next destruction, including `drop`,
+   `drop_at`, replacement, and automatic cleanup. In
+   `drop_at(&x); x = make();` an Active root still has cleanup before
+   `make`. A `never` path has no later cleanup. Respect the order of
+   implicit calls at every exit.
+3. A successful `init_at` or whole assignment to a tracked Inactive
+   root restores the slot. Rebuilding `x.left` leaves evidence about
+   `x.right` intact. A new lifetime of `x` ends evidence about its
+   previous fields. Clearing a flag cancels pending automatic cleanup.
+   Setting it again creates no value.
+4. Stop claiming a known empty slot after a possible repair through
+   an alias. Following `remember(&x); drop_at(&x);`, an opaque call to
+   `restore_saved()` can rebuild `x` without receiving it as an argument.
+   Include implicit destructor calls. Resume at a new visible event.
+   Keep distinct paths separate so that a cancellation on the empty
+   path cannot be combined with cleanup on a live path.
+5. Report both the cause and the destruction. If the same move also
+   matches `warn-old-move`, give one report using the stronger evidence.
+   Uncertainty can still justify the possible-move warning.
+
+**Check storage and addresses.**
+
+- [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) starts from
+  `u8[N]` or `c8[N]` storage. Follow fixed pointer bindings and
+  address-preserving casts. Scale each arithmetic step by the pointee
+  size at that step, without wrapping. At byte offset `k` in `0..N`,
+  exactly `N - k` bytes remain. Outside that range the address itself
+  violates bounds. With guaranteed base alignment `B` and required
+  alignment `A`, both powers of two, misalignment is certain when
+  `k % min(A, B) != 0`. If `B < A`, weaker alignment alone proves
+  nothing. Report size and alignment separately on the same typed use.
+- [warn-self-address](huc0/diagnostics.md#warn-self-address) looks
+  for an init of a relocatable type storing `&self` or an inline
+  part's address into a field, global or through a pointer.
+  [warn-result-alias](huc0/diagnostics.md#warn-result-alias) uses
+  the actual reserved slot of a relocatable non-scalar result.
+  An argument can be an independent path even when `old` saved it.
+  Mere address comparison is legal.
+- [warn-return-local-address](huc0/diagnostics.md#warn-return-local-address)
+  follows addresses of automatic storage through parentheses, pointer
+  casts, fixed pointer bindings and either value arm of `?:`. Include
+  inline fields and elements, owned `self` and `&(old x)`. Stop at
+  indirection. `&x.data` can expose a pointer slot in the frame while
+  `x.data` may designate a separate allocation. Borrowed `self` refers
+  to caller storage. No inference of a view method's contract is needed.
+
+**Check global order.** For
+[warn-global-order](huc0/diagnostics.md#warn-global-order), follow
+statically resolved calls from each initializer through available
+bodies. Visit a recursive cycle once per search and report a call
+chain to a later global. A runtime branch may skip that use. Do not
+require resolving indirect calls or analyzing foreign bodies.
 
 ### 12.2 Active flags
 
@@ -3489,6 +3661,21 @@ the source at handover, and reserve the destination until the call finishes.
 Check actual lifetimes and inline payloads at handover. Address comparison is
 legal and may prevent a bad access from executing: a clean checking run is
 not proof that another permitted placement is safe.
+
+**Optional storage fill.** A checking build may fill vacated private
+storage with a recognizable byte pattern after its last legitimate use.
+For a relocation, finish the representation transfer first. For
+destruction, wait for field and base cleanup. Skip a fill if a live
+destination shares the physical storage or if the write could be
+observed in a defined execution, including through shared or device
+storage. Restrict writes to allocated, writable bytes. A flag change
+alone ends no lifetime.
+
+The same conditions apply to an empty private result slot or fresh
+`[noinit]` storage. A pattern neither builds an object nor makes
+unwritten bytes readable. It can look like a valid value, and a stale
+store can overwrite it. Use separate lifetime records to diagnose the
+actual operation. The evaluator already has those records.
 
 ### 13.5 Names, translation units, and artifacts
 
@@ -4085,8 +4272,8 @@ right side of its own Advanced assignment: `x = x`, `x = copy x`,
 `x = Text(x.size())`, `x = wrap(x)`, and `x = make_replacement(&x)`. They
 must accept the same lines with `old` before the part that uses `x`. For a
 destination that is not a tracked root, they must accept overlapping source
-paths and destination-dependent arguments without required errors; optional
-warnings are allowed. Check that a tracked source relocated into an indirect
+paths and destination-dependent arguments. Check the applicable warning
+and repeat with warnings disabled. A tracked source relocated into an indirect
 destination becomes Inactive. Preserve errors for already
 Inactive/MaybeActive sources, incompatible types, missing `copy` support,
 fixed sources, and containing-root relocations such as
@@ -4094,11 +4281,12 @@ fixed sources, and containing-root relocations such as
 another `old`, and `old` before a `void` operand. Reject `old` with no
 opening parenthesis before it, as in `x = old e;`, and beside another
 argument, as in `f(old a, b)`. Accept one trailing comma, as in
-`f(old a,)`. Accept `&(old x)`. For a non-relocatable type, reject a marked
-arm, as in `f(c ? (old A(1)) : (old A(2)))`, and accept
-`f(old c ? A(1) : A(2))` for a function `f`. Reject a marked argument of a
-fieldwise init for such a type, also for a new object. For a fieldwise
-`init` with a `u8` parameter and a `u32` field, accept `Counter(old 200)`
+`f(old a,)`. Accept `&(old x)`. Reject a marker inside either value arm
+for every type, as in `f(c ? (old A(1)) : (old A(2)))`. Accept
+`f(old c ? A(1) : A(2))` even for non-relocatable `A` passed by value.
+Reject a marked non-relocatable argument of a fieldwise init, also for
+a new object. For a fieldwise `init` with a `u8` parameter and a `u32`
+field, accept `Counter(old 200)`
 and reject `Counter(old 300)`: `old` does not change the type of a
 literal. In `f(a().read(), (old b().read()))` with a `read` that borrows
 its receiver, check that the temporary of `b()` is destroyed after that of
@@ -4108,8 +4296,9 @@ Do not run undefined-behavior cases expecting a particular crash or output.
 
 Compile-only extraction cases must accept otherwise well-typed direct
 field/element moves followed by inactive-slot access, ordinary assignment, or
-enclosing cleanup. Optional warnings are allowed, but these are not required
-errors. Do not execute them as runtime conformance tests.
+enclosing cleanup. Verify the
+[warning cases](implementation-plan.md#diagnostic-cases) without
+executing undefined paths as runtime conformance tests.
 
 Ordinary lowering tests should use possibly aliasing parameters to check the
 absence of an implicit comparison or fallback; optimizers need not preserve

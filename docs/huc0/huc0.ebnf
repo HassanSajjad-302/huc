@@ -322,16 +322,21 @@ binary-op         = "||" | "&&"
    operand is the whole expression up to the matching closing parenthesis:
    (old e) and f(old e). An argument list with an old operand holds no other
    argument; one trailing comma may follow, as in every list. The operand is
-   evaluated before the rest of its full expression, and the form gives its
-   value; HUC0 specification section 5.1 gives the rules.
+   evaluated before the rest of its full expression. Within that expression
+   reject an old marker anywhere inside the right operand of && or || or
+   either value arm of ?:. The marked expression can itself contain these
+   operators. See HUC0 specification section 5.1.
+   A direct &a[i] on an addressable array also permits i equal to the
+   length, forming the end pointer (HUC0 specification section 4.7.4).
    init_at(pointer, value) and drop_at(pointer)
    are compiler-known, non-overloadable ordinary call forms with unqualified
    names. Semantic analysis checks their arity and operands. init_at
    infers T from mut T*, treats value as an initializer for that slot rather
    than a by-value parameter, and returns void. drop_at requires mut T*
    and returns void. They have no angle-delimited type operand.
-   ptr_as has exactly one value operand. It permits raw-pointer to raw-pointer,
-   raw-pointer to usize, and usize to raw-pointer casts; other pairs are rejected.
+   ptr_as takes one value. It converts between raw pointers, between plain
+   function values, or between either kind and usize. It never converts a
+   virtual slot (HUC0 specification section 5.5).
    size_of/align_of take no value operands and return target usize
    constants.
    init_at can end an old lifetime without cleanup; drop_at still

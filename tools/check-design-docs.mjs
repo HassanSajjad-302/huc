@@ -51,6 +51,11 @@ for (const [file, text] of texts) {
       const [target, fragment] = match[1].split('#');
       if (/^[a-z]+:/i.test(target)) continue;
       const dest = target ? path.normalize(path.join(path.dirname(file), target)) : file;
+      if (path.basename(dest) === 'diagnostics.md' &&
+          /^(err|warn|note)-/.test(fragment) &&
+          !match[0].startsWith('[' + fragment + ']')) {
+        report(file, i + 1, 'link text must match ' + fragment);
+      }
       if (!fs.existsSync(path.join(root, dest))) report(file, i + 1, `missing link ${match[1]}`);
       else if (fragment && headings.has(dest) && !headings.get(dest).has(decodeURIComponent(fragment)))
         report(file, i + 1, `missing anchor ${match[1]}`);

@@ -1,42 +1,102 @@
 # HUC0 programming guidelines
 
-When reading a replacement or a call, ask: **What gets destroyed? What
-still has to be read? Who owns it until that read finishes?** HUC0 tracks
-the state of named locals, but not ownership through arbitrary pointers.
-The practices below make those lifetimes visible. They are advice, not
-additional language rules.
+HUC0 tracks whole locals and by-value parameters. The programmer manages
+lifetimes through pointers and inside fields and array elements. This
+guide shows how to keep those values live until their last use under the
+adopted rules. See the [specification](huc0-specification.md) and its
+[undefined behavior summary](huc0-specification.md#10-undefined-behavior-summary).
 
-The examples below are independent. `File`, `Text`, and `Table` are
-relocatable Advanced owners. **Error** means the compiler must reject the
-code. **UB** means the language does not define that execution; a trap is
-not required. A comparison for which the language permits *either* answer
-is neither an error nor UB. See the [specification's UB summary](huc0-specification.md#10-undefined-behavior-summary)
-for the broader list.
+Before a replacement or a call, ask three questions:
 
-## Prefer a named local to `old`
+> What is destroyed? What still has to be read? Who owns it until that
+> read is done?
 
-If a replacement needs something from the old value, give it a name on the
-line before the assignment. Save the smallest value that can stand on its
-own. Here that is a count, so there is no need to copy the whole text:
+Three words mark the outcome of an example:
+
+- **Error:** the compiler must reject the code.
+- **UB:** undefined behavior. The language does not say what happens, and
+  no trap is promised.
+- **Either answer:** a comparison that may be true or false. That is
+  neither an error nor UB.
+
+The examples are independent of each other. In them, `File`, `Text`,
+`Table`, and `Buffer` are Advanced types that can be relocated.
+
+## 1. The traps at a glance
+
+| When you write | What to check | Section |
+|---|---|---|
+| `x = e;` for Advanced `x` | Save any inputs that must survive destruction of the old value | [2.1](#21-prefer-a-named-local-to-old) |
+| `items[i] = copy items[j];` | If the indices can coincide, guard the assignment or finish the copy first | [2.2](#22-two-indices-may-select-the-same-element) |
+| `old` | Check whether you saved a value, an address, or a borrowed view. The marked expression runs before the destination is selected | [2.3](#23-check-what-old-saves) |
+| `init_at(p, e)` over a live value | After any `old` operands, the old lifetime ends without cleanup before the initializer runs | [2.4](#24-init_at-ends-the-old-value-before-it-builds) |
+| A relocation or a container reallocation | Take a new pointer to the element in its new storage | [3.1](#31-take-a-new-pointer-after-a-relocation) |
+| A fresh relocatable argument or result | Identify the first handover. Saved addresses into the source lose access there | [3.2](#32-a-call-hands-a-fresh-value-over) |
+| `return name;` of a `[result]` local | A relocatable local ends at return. For a non-relocatable type, cleanup can still change the caller's object and must leave it live | [3.3](#33-a-later-locals-cleanup-runs-after-the-return) |
+| A call returning a relocatable aggregate | Access the reserved storage only through the result while it is being built | [3.4](#34-the-destination-of-a-call-is-reserved) |
+| `make_text().view()` | Keep the owner alive through the last read of the characters | [4](#4-a-view-does-not-keep-its-owner-alive) |
+| `drop_at`, `x.[active]`, or field extraction | Determine which object will be there when cleanup runs | [5](#5-manual-lifetime) |
+| `*dst = take *src;` | Check whether destroying the destination can invalidate the source | [5.4](#54-different-addresses-do-not-make-an-advanced-take-safe) |
+| Raw storage or a whole-value transfer | Check size, alignment, and the lifetimes of the contained objects | [6](#6-copying-relocating-and-handing-over-a-whole-value) |
+| Replacing a base part | Use assignment to preserve the derived object | [7](#7-a-base-pointer-is-not-the-whole-object) |
+| Globals, end pointers, `[noalias]`, casts, or C callbacks | Check the order, pointer, and calling rules for that operation | [8](#8-other-boundaries) |
+
+## 2. An assignment destroys the old value first
+
+After the `old` operands run, an Advanced assignment selects the
+destination, performs any cleanup due there, and builds the right side
+in that slot. A whole tracked local that has already been moved out has
+no old value to drop. For an untracked destination, ordinary assignment
+requires a live value to destroy (HUC0 specification section 6.3).
+
+| The destination | What happens when the right side reads the old value after cleanup |
+|---|---|
+| A whole local or by-value parameter read by name | **Error.** The tracked root is Inactive during initialization |
+| A field, element, pointee, or global | **UB** at the read. A visible dependency should get [warn-read-after-drop](diagnostics.md#warn-read-after-drop) |
+
+A finished part of a new value is already live. For example, suppose
+`self.pair` is a mutable field of type `Item[2]` and `Item` is Advanced.
+In `self.pair = [Item(8), Item(self.pair[0].tag)];`, the second
+initializer reads the **new** first element. If its tag was set to 8, the
+read gives 8.
+
+For a live Basic destination, assignment selects the place, evaluates
+the right side, and then stores the result. For example, swapping the
+elements of a mutable `i32[2]` with `a = [a[1], a[0]];` is valid.
+
+### 2.1 Prefer a named local to `old`
+
+If the new value needs something from the old one, read it on the line
+before. Save the smallest value that stands on its own. Here that is a
+count, so the text need not be copied:
 
 ```huc
-let count: usize = text.size();
-text = Text(count);
+let count: usize = self.name.size();
+self.name = Text(count);
 ```
 
-Use `(old expr)` sparingly. It helps in an expression such as a field
-initializer where there is no place for a local declaration. In an
-ordinary statement, a local makes the order of the read and the cleanup
-explicit. Don't split an expression mechanically: a temporary owner
-created in the first statement dies at its semicolon. If the second
-statement needs that owner, name the owner, not a pointer or view into it.
+- **In one statement this is UB.** `self.name = Text(self.name.size());`
+  reads the size of a text that is destroyed already.
+- **`(old e)` does the work of the local.** In
+  `self.name = Text(old self.name.size());` the operand runs before the
+  old value is destroyed (HUC0 specification section 5.1).
+- **Use the local where a statement can stand.** The reader then sees the
+  order. Use `old` where no statement can stand: in an entry of an
+  `init`, in an update of a `for` loop, and in the initializer of a field
+  or a global.
+- **Do not split a statement blindly.** A temporary owner that the first
+  statement creates ends at its semicolon. If the second statement needs
+  that owner, give the owner a name, and not a pointer or a view into it
+  (section 4).
 
-### When two indices might select the same element
+### 2.2 Two indices may select the same element
 
-For an array of Advanced `Text` values, `items[i] = copy items[j];`
-destroys element `i` **before** copying element `j`. If the indices are
-equal, the copy reads a destroyed object. If assigning an element to
-itself should do nothing, say so:
+For an array of `Text` values, `items[i] = copy items[j];` destroys
+element `i` before it copies element `j`. With equal indices the copy
+reads a destroyed text. This is UB even when the compiler cannot tell
+whether the indices coincide ([warn-overlap](diagnostics.md#warn-overlap)).
+
+If the assignment of an element to itself should do nothing, say so:
 
 ```huc
 if (i != j) {
@@ -44,49 +104,169 @@ if (i != j) {
 }
 ```
 
-If the operation should make a fresh copy even when the indices are equal,
-or you cannot tell whether two accesses overlap, prepare the copy first:
+If it should make a fresh copy also for equal indices, or if you cannot
+tell whether two places overlap, build the copy first:
 
 ```huc
 let mut replacement: Text = copy items[j];
 items[i] = replacement;
 ```
 
-Here `Text` owns its copied characters. The local is independent of the
-element about to be destroyed; saving `&items[j]` instead would not help.
-Different indices establish distinct elements **of the same array**, not
-of two possibly overlapping views. Even with distinct elements, check
-that destroying the destination cannot invalidate data the source borrows.
-Ordinary Basic assignment does not drop first: copying an `i32` array
-element onto itself needs no guard or local.
+With stable indices and storage, `items[i] = (old copy items[j]);`
+does this in one statement. The entire copy finishes before the
+destination is even selected. If selecting the destination has side
+effects that must run first, save the slot explicitly.
 
-### When reading `old`, check exactly what it saves
+```huc
+let target: mut Text* = &items[next_index()];
+*target = (old copy items[j]);
+```
 
-Suppose `rebuild` borrows a table, reads it, and returns a new one.
-For a mutable local `table`, the parentheses change which object it reads:
+Here `next_index()` runs once before the copy. The copy must leave the
+selected slot live and its address valid. A container operation that
+can reallocate should save an index and obtain a fresh address after
+the operation, provided that index still identifies the intended element.
+
+- **The copy must own what it needs.** Here the new `Text` owns its
+  characters. Saving `&items[j]` would not help: a pointer does not keep
+  the element alive.
+- **Different indices mean different elements of one array.** They say
+  nothing about two pointers or two views that may overlap.
+- **Different elements can still depend on each other.** Check that
+  destroying the destination does not free something that the source
+  only points at.
+
+### 2.3 Check what `old` saves
+
+Suppose `rebuild` takes a pointer to a table, reads it, and returns a new
+table. For a mutable local `table`, the parentheses decide which object
+it reads:
 
 | Statement | What happens |
 |---|---|
-| `table = rebuild(&table);` | **Error.** Advanced assignment destroys the old value before the RHS; the tracked local is Inactive when named. |
-| `table = rebuild(old &table);` | Passing the address is legal. **Reading through it is UB:** the old table is gone, and the pointer is independent of the new result. |
-| `table = rebuild(&(old table));` | Valid. Move the old table into a temporary first. The pointer reaches that live temporary for the call. |
-| `table = (old rebuild(&table));` | Valid. Finish the call while the original table is live, then replace it. |
+| `table = rebuild(&table);` | **Error.** The old table is destroyed before the right side runs, and `table` is Inactive where it is named |
+| `table = rebuild(old &table);` | The address is taken first, and passing it is valid. **A read through it is UB:** the old table is gone, and the pointer does not come from the new result (section 3.4) |
+| `table = rebuild(&(old table));` | Valid. The old table is moved into a hidden local first, and the pointer reaches it there |
+| `table = (old rebuild(&table));` | Valid. The whole call runs while the old table is alive. Then the old table is destroyed |
 
-The same distinction applies to a field read:
-`init_at(&item, Item(item.id))` ends the old lifetime **before** reading
-`id`. Save `item.id` in a local before calling `init_at`; the expression
-form `init_at(&item, Item(old item.id))` also saves the scalar first.
-Building over a live object with `init_at` is allowed; it skips the old
-cleanup. Saving a *view* before cleanup does not save the bytes it borrows.
+- **Save the owner when the constructor needs its characters.** In
+  `text = Text(old text.view());` the view is taken first, but the old
+  text releases the characters before `init` reads them. For a mutable
+  tracked local, `text = Text((old text).view());` moves the owner into
+  a hidden local. It stays live through construction. This works when
+  the new text copies the characters into independent storage.
+- **Place the guard inside `old` if the whole test should run early.**
+  `p != null && (old p->count != 0)` is an error
+  ([err-guarded-old](diagnostics.md#err-guarded-old)). Write
+  `p != null && p->count != 0` to read at the usual time, or
+  `(old p != null && p->count != 0)` to run the test early. Both
+  skip the read when `p` is null.
 
-**A guard outside `old` does not guard its operand.** In
-`p != null && (old p->count != 0)`, the field read runs before the null
-test. If `p` is null, that read is UB. Remove `old` if early evaluation
-isn't needed, or move the guard inside: `(old p != null && p->count != 0)`.
-See [evaluation order](huc0-specification.md#51-left-to-right-evaluation)
-and [Advanced assignment](huc0-specification.md#63-destroy-first-advanced-assignment).
+When only one branch should consume a value, put the assignment inside
+that branch. In the following example, the false path leaves the
+mutable Advanced local `source` live.
 
-## Take a new pointer after relocation
+```huc
+if (replace) {
+    dst = wrap(old source);
+} else {
+    dst = make();
+}
+```
+
+After this `if`, `source` is MaybeActive. Use it inside the `else`
+or reinitialize it before using it after the branches meet.
+`dst = replace ? wrap(old source) : make();` is an error because the
+marker occurs in a value arm. Moving just the marker outside the
+conditional would also move the test and selected call before cleanup.
+
+**Choose when the test runs.** An `if` around an assignment tests
+before destruction. To read the size early and test a flag changed by
+the destructor, save only the size.
+
+```huc
+let n: usize = dst.size();
+dst = Text(after_drop ? n : 0);
+```
+
+If `after_drop` starts false and the destructor sets it to true, this
+builds `Text(n)`. Marking the whole conditional with `old` would select
+zero instead.
+
+**Moving a field out leaves its cleanup due.** Moving a whole tracked
+local makes it Inactive. A field has no such flag, even when the same
+field name appears on both sides. Here `grow` takes a relocatable
+Advanced `Buffer` by value and returns a new one.
+
+```huc
+buffer = grow(old buffer);                     // a local: valid
+self.buffer = grow(old self.buffer);           // a field: UB
+init_at(&self.buffer, grow(old self.buffer));  // valid
+self.buffer = grow(old take self.buffer);      // valid, if Buffer() exists
+```
+
+The second line should get [warn-old-move](diagnostics.md#warn-old-move).
+It tries to destroy the empty field **before** calling `grow`.
+Moving the call inside `old` changes the timing but leaves the
+same problem. In `self.buffer = (old grow(self.buffer));`, the result
+waits in a hidden local while assignment tries to destroy the empty
+field.
+
+Use `init_at` when the field is empty. Use `old take` when a default
+value is suitable and can be destroyed immediately. If only one path
+moves the field out, use `init_at` on that path and ordinary assignment
+on the path that still owes cleanup. The same applies to an element,
+a pointee, or a global. For example, in
+`self.buffer = grow(old reuse ? self.buffer : make());` only the true
+path empties the field. Preserve the early call of `make` on the other
+path.
+
+```huc
+if (reuse) {
+    init_at(&self.buffer, grow(old self.buffer));
+} else {
+    self.buffer = grow(old make());
+}
+```
+
+For an element, select its slot once, before the move. Here
+`next_index()` runs once and `grow` takes the old buffer by value.
+
+```huc
+let slot: mut Buffer* = &items[next_index()];
+init_at(slot, grow(old *slot));
+```
+
+`init_at` installs the result without trying to drop the moved-out
+buffer. The saved address must stay valid through installation. For
+example, if `grow` reallocates the buffer containing the elements
+through another pointer, `slot` can no longer be used to rebuild one.
+
+### 2.4 `init_at` ends the old value before it builds
+
+`init_at(p, e)` builds `e` in the slot `*p`. A value that is in the slot
+ends first, and no cleanup runs for it
+(HUC0 specification section 6.7.1).
+
+- **The value must not read the slot.** `init_at(&item, Item(item.id))`
+  reads `id` from an item that has ended. This is UB
+  ([warn-init-at-read](diagnostics.md#warn-init-at-read)) for a Basic type
+  too. Read the field first, in a local or with `old`:
+  `init_at(&item, Item(old item.id))`.
+- **Building over a live value is allowed.** Its cleanup is skipped.
+  Release or transfer any resource that depended on that cleanup.
+- **The tracked state stays the same.** Even with a written `&item`,
+  `init_at` leaves automatic cleanup of `item` unchanged.
+
+## 3. A value can move away from its pointers
+
+After relocation, a pointer into an Advanced value still identifies the
+old storage. At a call boundary, even reuse of the same physical address
+can invalidate access through an earlier pointer. The two cases below
+show when to obtain a fresh pointer (HUC0 specification sections 6.2
+and 6.4).
+
+### 3.1 Take a new pointer after a relocation
 
 ```huc
 let mut first: File = File(fd);
@@ -96,13 +276,14 @@ inspect(&second);  // reads the live File
 inspect(saved);    // UB when inspect reads the old File
 ```
 
-`saved` still points to the original slot after the transfer. The same
-applies to a pointer into a field. If a container grows by relocating its
-elements, take a new pointer to the element after growth.
-
-If an object registers its own address, its type needs a stable address.
-Here the bus keeps the listener's address to deliver events. The bus must
-outlive the listener.
+- **`saved` still points at the old place.** The same holds for a pointer
+  to a field. [warn-inactive-access](diagnostics.md#warn-inactive-access)
+  can flag a read of that empty slot.
+- **Growth can move elements.** Reacquire element pointers after any
+  operation that may have reallocated the backing storage.
+- **Use `[norelocate]` for a registration that relies on a stable
+  address.** Here the bus saves a pointer for future events and must
+  outlive the listener.
 
 ```huc
 struct [norelocate] Listener {
@@ -122,210 +303,439 @@ fn attach(bus: mut Bus*) -> Listener {
 }
 ```
 
-In `let listener: Listener = attach(&bus);`, the registered address is
-`&listener`. Without `[norelocate]`, the factory's return would hand over
-the listener. A later callback through the registered pointer would then
-be undefined. See [non-relocatable types](huc0-specification.md#613-non-relocatable-types).
+In `let listener: Listener = attach(&bus);` the registered address is
+`&listener`, because a non-relocatable value is built in its final place.
+Without `[norelocate]`, the `return` of `attach` hands the listener over
+(section 3.2), and a later call through the registered pointer is UB
+(HUC0 specification section 6.13).
 
-## A named view does not keep a temporary owner alive
+### 3.2 A call hands a fresh value over
 
-```huc
-print(make_text().view());            // valid: print only reads during the call
-let view: View = make_text().view();  // this Text dies at the semicolon
-print(view);                          // UB when print reads freed characters
-```
+A fresh value of a relocatable type that is passed by value, or returned,
+is *handed over*. It may be built in one place and arrive in another. A
+pointer into the value from before the handover must not be used to reach
+it afterward, also when the address did not change. A value is fresh when
+the argument or the `return` builds it: a constructor call, the result of
+another call, a `copy`, a `take`, or an array literal. An existing value
+is relocated or copied where it is bound, as in section 3.1.
 
-Here `view()` borrows the receiver, and the returned `Text` owns the
-characters. Naming the **view** does not extend the owner's lifetime.
-Name the **owner** instead: `let text: Text = make_text();` then borrow
-`text.view()` while `text` is live and its buffer is still valid.
-See [temporary values](huc0-specification.md#651-temporary-values).
+| The value | When it is handed over |
+|---|---|
+| A by-value argument | When the call starts, after all arguments are bound |
+| The result of a call | At the `return` |
 
-## Handover: a factory return can invalidate a pointer one call earlier
-
-Suppose `Marker` is relocatable. Its initializer writes the address of its
-own field into `saved`; `touch_saved` writes 7 to that field through the
-saved pointer. `consume` takes the marker by value.
+Below, `Marker` is relocatable. Its `init` stores the address of its own
+field through a pointer to `saved`. This should get
+[warn-self-address](diagnostics.md#warn-self-address).
+`touch_saved` stores 7 through that pointer, and `consume` takes the
+marker by value.
 
 ```huc
 let mut saved: mut i32* = null;
-consume(Marker(&saved), touch_saved(&saved));       // valid: consume receives 7
+consume(Marker(&saved), touch_saved(&saved));       // valid: 7 arrives
 consume(make_marker(&saved), touch_saved(&saved));  // UB in touch_saved
 ```
 
-With `Marker(&saved)`, the field is still live in the fresh argument when
-`touch_saved` writes it. Handover happens **at entry to `consume`**, after
-both arguments have been bound. Inside `consume`, read the field through
-the parameter, not through the pointer in `saved`. With `make_marker(&saved)`,
-the first handover happens **at the factory's return**, before the write.
+- **In the first line the marker is still the caller's** while
+  `touch_saved` runs. It is handed over when `consume` starts. Inside
+  `consume`, read the field through the parameter, and not through
+  `saved`.
+- **In the second line `make_marker` has handed the marker over** at its
+  `return`. So the saved pointer is dead before `touch_saved` runs.
+- **Comparing is allowed.** The saved address and the address on arrival
+  may be equal or not: either answer. Equal addresses give no right to
+  use the old pointer.
+- **A pointer to a separate allocation is not affected.** A handover moves
+  the marker, and not what a field of the marker points at.
+- **A value that must keep its address** needs a non-relocatable type.
 
-Comparing the saved address with the address on arrival is legal; they
-may compare equal. Equality does not authorize access through the old
-pointer. A pointer *stored in* the marker that points to a separate live
-allocation is different: handing over the marker does not move that
-allocation. If the marker itself must keep its address across calls, make
-its type non-relocatable. See [direct results and handover](huc0-specification.md#62-destructive-relocation-initialization).
+### 3.3 A later local's cleanup runs after the `return`
 
-### A later local's destructor runs after the result has been bound
+At `return name;` the result is bound first. The other locals are
+destroyed after that. Suppose the `drop` of a later local stores 2
+through a pointer to an integer field of the returned local. The field
+held 1 at the `return`:
 
-Suppose a later local's destructor stores `2` through a pointer saved
-from the returned local's writable integer field. The field held `1` at
-`return name;`.
-
-| Returned local | What the write means |
+| The returned local | What the store means |
 |---|---|
-| Unmarked Basic | Valid: the local still lives during cleanup. The caller gets the copy containing `1`. |
-| Unmarked relocatable Advanced | Valid. The caller gets `1`. The store initializes a scalar in the old local's storage. Reading the old field there would be UB. |
-| Marked `[result]`, relocatable (Basic or Advanced) | **UB at the write.** The return ended the local, even if no bytes moved. Write before returning instead. |
-| Marked `[result]`, non-relocatable | Valid: the local is the caller's object. The caller gets `2`; cleanup must leave a live result. |
+| No mark, Basic | Valid. The local still lives, and the caller has a copy that holds 1 |
+| No mark, Advanced and relocatable | Valid. The caller gets 1. The store builds a number in the old storage of the local. A read of the old field there is UB |
+| `[result]`, relocatable, Basic or Advanced | **UB at the store.** The `return` ended the local, also when no byte moved |
+| `[result]`, non-relocatable | Valid. The local is the caller's object, so the caller gets 2. The cleanup must leave a live value there |
 
-See the [worked example in the ABI guide](abi.md#7-what-a-program-can-observe).
+For a relocatable `[result]` local, finish the work before the `return`
+([warn-result-cleanup](diagnostics.md#warn-result-cleanup),
+HUC0 specification section 7.8). The
+[ABI document](abi.md#7-what-a-program-can-observe) has this example as
+code.
 
-### Same address, different permission to access a result
+### 3.4 The destination of a call is reserved
 
-Inside a factory returning a relocatable `Table`, `fill(&table)` may
-update its live `[result]` local before return. But if the caller passed
-`outside` pointing to the destination that will receive that table, even
-*reading* a field through `outside` is UB during the call. So is
-`init_at(outside, ...)`: apparently empty storage can still be reserved.
-Storing a pointer and loading it again does not change which path it came
-from. Between return and the end of the factory's cleanup, neither path
-may access the result. **After the call finishes**, the caller may use its
-destination pointer to access the new table.
+While a call runs that returns a relocatable structure or array, the
+place that will receive the result is reserved. A C structure or union
+counts as a structure here. The place may be reached only through the
+result: the `[result]` local of the called function, the value that its
+`return` builds, and pointers that come from them. Every other access is
+UB. That includes a read, and it includes `init_at` into storage that
+looks empty.
 
-Two more cases show what counts as a path. Here `shared` is a global
-`Table`, and `len` is a writable integer field. `publish` saves the pointer
-that it is given in a global, and `tick` stores a number through it:
+Below, `fill` writes a field of a `Table`. `shared` is a global `Table`,
+and `len` is a writable integer field. `publish` saves the pointer that
+it is given in a global, and `tick` stores a number through it:
 
 ```huc
+fn build(outside: mut Table*) -> Table {
+    let [result] mut table: Table = Table(8);
+    fill(&table);           // valid: the pointer comes from the result
+    fill(outside);          // UB when outside points at the destination
+    return table;
+}
+
 fn build_shared() -> Table {
     let [result] mut table: Table = Table(8);
-    fill(&shared);          // UB in the call below: not derived from table
+    fill(&shared);          // UB when the destination is `shared`
     return table;
 }
 
 fn build_published() -> Table {
     let [result] mut table: Table = Table(8);
-    publish(&table.len);    // the pointer is derived from the result
+    publish(&table.len);    // the pointer comes from the result
     tick();                 // valid: the store is in the result
-    return table;           // from here on the saved pointer is stale
+    return table;           // from here on the saved pointer is dead
 }
 
-shared = build_shared();    // the destination is `shared` itself
+squares = build(old &squares);  // `outside` points at the destination
+shared = build_shared();        // the destination is `shared` itself
 ```
 
-- **`&shared` is made inside the factory, but from the name of the
-  global.** It does not come from `table`, so it is an independent path.
-  `build_shared` is valid in a call that assigns to another table.
-- **The published pointer comes from `table`.** So `tick` may use it until
-  the `return`. After the call, take a new pointer to the table in the
-  caller. The saved one must not be used, even if the address is the same.
+- **Check the source of each pointer.** Passing `old &squares` should
+  get [warn-result-alias](diagnostics.md#warn-result-alias).
+  `outside` and `&shared` can hold the address of the destination.
+  Neither comes from `table`.
+- **Storing a pointer and loading it again changes nothing.** The
+  published pointer comes from `table`, so `tick` may use it until the
+  `return`.
+- **Between the `return` and the end of the call nobody may use the
+  result.** The cleanup of the function's other locals runs there
+  (section 3.3).
+- **After the call the caller can access the destination again.** Use
+  an independent pointer to that destination or take a fresh pointer.
+  A pointer that the function published from its relocatable result
+  before handover may still be compared, but accessing the result
+  through it is undefined.
+- **`build` and `build_shared` are valid in other calls,** where the
+  pointer does not reach the destination.
+- **Only such a result reserves a place.** A scalar result reserves none.
+  A Basic assignment `x = compute(&x);` evaluates its right side into a
+  separate result, so `compute` may read `x`. A non-relocatable result is
+  built in its final place, and other pointers may reach it once it is
+  built.
 
-The reservation is for a **relocatable non-scalar result**, not every left
-side of an assignment. With Basic `x`, `x = compute(&x);` evaluates the
-RHS into a separate result: `compute` may read the live `x`. A scalar
-result reserves no caller storage. See [result storage](huc0-specification.md#62-destructive-relocation-initialization).
+## 4. A view does not keep its owner alive
 
-## Manual lifetime: the active flag does not build or destroy an object
+A view is a value that points into another value. Nothing extends the
+life of that owner (HUC0 specification section 6.5.1).
 
 ```huc
-drop_at(&file);          // ends the File; the mutable local still tracks Active
-file.[active] = true;    // valid flag assignment; still no File
-drop file;               // UB here: cleanup reaches an empty slot
+print(make_text().view());            // valid: print reads during the call
+let view: View = make_text().view();  // this Text ends at the semicolon
+print(view);                          // UB when print reads the characters
 ```
 
-To close an ordinary live local early, just use `drop file;`: it destroys
-the value **and** updates tracking. After manual destruction, use
-`init_at` to rebuild before cleanup, or set `file.[active] = false;` to
-cancel cleanup. Conversely, clearing the flag on a live object does not
-close its handle; failure to release it can be a leak without being UB.
-See [the active flag](huc0-specification.md#77-the-active-flag-of-a-local).
-
-### Moving out a field leaves the enclosing cleanup in place
+- **The temporary owner survives the outer call.** In the first line
+  `print` reads the characters before the full expression ends.
+- **Name the owner, and not the view.** Write
+  `let text: Text = make_text();` and use `text.view()` while `text` is
+  alive.
+- **A by-value parameter can be destroyed inside the call.** Here
+  `text` owns the characters. Its cleanup releases them before the
+  caller can read them through the returned view:
 
 ```huc
-let extracted: File = packet.file;    // writable Advanced field; now empty
-init_at(&packet.file, File(next_fd));  // restore it before packet's cleanup
+fn first_word(text: Text) -> View {
+    return text.view();  // the Text is destroyed when the call ends
+}
 ```
 
-Omit the second line and cleanup of `packet` will try to destroy the
-missing field. Ordinary Advanced assignment to `packet.file` would also
-try to destroy it first. If a default replacement is appropriate and
-`File()` exists, `let extracted: File = take packet.file;` leaves a live
-field in one step. See [relocation](huc0-specification.md#64-bitwise-relocation-of-advanced-values).
+If the result should borrow the caller's text, take a pointer and give
+the caller responsibility for keeping the text and its buffer alive.
 
-### Distinct addresses do not make an Advanced `take` safe
+```huc
+fn borrow_view(text: Text*) -> View {
+    return text->view();
+}
 
-`*dst = take *src;` destroys the old destination before taking the source.
-Equal or overlapping slots are invalid. **Even disjoint slots can fail:**
-if the destination owns the node containing `*src`, its destructor frees
-the node before the read. Checking `dst != src` misses that case.
+let owner: Text = make_text();
+let word: View = borrow_view(&owner);
+print(word);
+```
 
-For an owning list, take the next link *while its node is live*, leaving a
-default link there for the node's destructor:
+Returning the address of a local or by-value parameter has the same
+lifetime problem. In `fn address(n: i32) -> i32* { return &n; }` the
+pointer designates the callee's copy of `n`.
+[warn-return-local-address](diagnostics.md#warn-return-local-address)
+can flag that escape even though it may miss what `text.view()` borrows.
+Reading through the pointer in the caller is undefined. Return the
+integer by value, or return a pointer
+into storage whose owner will outlive its use
+(HUC0 specification section 6.10).
+
+## 5. Manual lifetime
+
+`init_at`, `drop_at`, and a move through a pointer change what the slot
+holds. The compiler still uses the local's tracked state to decide
+whether cleanup is due. It needs a runtime flag only where control-flow
+paths disagree and cleanup depends on the result
+(HUC0 specification sections 6.7.3 and 7.7).
+
+### 5.1 The active flag does not build or destroy an object
+
+```huc
+drop_at(&file);        // ends the File. The flag of `file` is still true
+file.[active] = true;  // changes nothing: the flag builds no File
+drop file;             // UB: the cleanup reaches an empty slot
+```
+
+- **Look for both locations.** In
+  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup), `drop_at`
+  empties the slot and the final `drop` tries to destroy it again.
+- **To close a live mutable local early, write `drop file;`.** It
+  destroys the value and marks the root Inactive. A scope that ends
+  immediately after `drop_at(&file);` still has cleanup due for a
+  tracked Active `file`, and that cleanup would destroy it a second time.
+- **After `drop_at(&file)`,** build a new value with `init_at` before the
+  cleanup comes, or cancel the cleanup with `file.[active] = false;`.
+- **Ordinary assignment can itself be the second destruction.** In
+  `drop_at(&file); file = File(fd);` the tracked state is still Active,
+  so assignment tries to drop the empty slot. After `drop file;`,
+  the same assignment initializes the Inactive root directly.
+- **Account for every exit.** If a helper rebuilds the object on
+  success but leaves the slot empty on failure, handle the failure
+  before a `return`, `break`, or `continue` can run its cleanup.
+- **Clearing the flag of a live object destroys nothing.** Its handle
+  stays open. That can be a leak, and it is no UB.
+
+### 5.2 Moving a value out leaves its cleanup in place
+
+```huc
+let extracted: File = packet.file;     // the field is now empty
+init_at(&packet.file, File(next_fd));  // build it again before the cleanup
+```
+
+- **Without the second line, the cleanup of `packet` destroys an empty
+  field.** That is UB.
+  [warn-partial-cleanup](diagnostics.md#warn-partial-cleanup) can flag
+  a possible missing part. A proven empty slot gets the more specific
+  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup).
+- **An assignment does not repair the field.** `packet.file = File(n);`
+  destroys the empty field first.
+- **`take` does both steps.** `let extracted: File = take packet.file;`
+  moves the file out and builds `File()` in the field, if `File` has an
+  `init` with no arguments.
+- **The same holds through a pointer to a local.** If `steal(&file)`
+  moves the file out through its pointer, the flag of `file` is still
+  true, and the end of the scope destroys an empty slot. Build a new
+  value there with `init_at`, or write `file.[active] = false;` after the
+  call (HUC0 specification section 6.4).
+
+### 5.3 Assign only to a slot that holds a value
+
+An Advanced assignment through a pointer always tries to destroy the
+old value first. Use `init_at` to build in an empty slot.
+
+```huc
+*slot = File(fd);         // UB when *slot holds no File
+init_at(slot, File(fd));  // builds in an empty slot
+```
+
+- **Use `init_at` for raw storage, for a slot whose value was moved out,
+  and for an Advanced `[noinit]` field or global** that was not built yet
+  (HUC0 specification section 4.9.8).
+- **A virtual structure needs `init_at` too.** Only construction sets its
+  hidden pointer.
+- **Storing each field does not build a structure.** Its `init` builds
+  it. That holds for a Basic structure too.
+- **A plain store can initialize a number or pointer.** The storage must
+  be writable, suitably aligned, and large enough.
+
+### 5.4 Different addresses do not make an Advanced `take` safe
+
+`*dst = take *src;` destroys the old destination before it takes the
+source. [warn-take-after-drop](diagnostics.md#warn-take-after-drop)
+can flag `*dst = take *dst;` but two different pointer names can hide
+the same dependency.
+
+- **Equal or overlapping slots are UB.**
+- **Separate slots can fail too.** If the destination owns the node that
+  holds `*src`, its `drop` frees that node before the source is read. A
+  test `dst != src` does not see that.
+
+For an owning list, take the next link while its node is alive. The
+`take` leaves a default link in the node, for the `drop` of the node:
 
 ```huc
 let mut rest: Link = take head.node->next;
 head = rest;
 ```
 
-Merely moving out `next` would leave a hole for cleanup. This is why
-`take`, rather than just an extra local, matters here. See
-[taking a value](huc0-specification.md#661-taking-a-value-while-keeping-its-source-live).
+A plain move out of `next` would leave an empty field for that `drop`.
+`head = (old take head.node->next);` does the same in one statement
+(HUC0 specification section 6.6.1).
 
-## Unwritten bytes can travel; a missing object cannot
+## 6. Copying, relocating, and handing over a whole value
 
-A whole-value copy or handover may carry a partly written array of scalar
-bytes. Reading an unwritten element *as a scalar* is UB. In contrast, if a
-HUC structure field or structure element was never built, or was moved out
-and not rebuilt, **the handover itself is UB**. No later field read or
-physical movement is needed. Build the missing object before handing over
-its owner. See [skipping initialization](huc0-specification.md#498-skipping-initialization).
+### 6.1 Unwritten bytes can travel, and a missing object cannot
 
-Inline byte storage has the opposite trap: it may hold a live object that
-the owner's type does not name. Handing over an Advanced owner with a live
-non-relocatable payload in its inline bytes is UB. Keep the owner
-non-relocatable too, or put the payload in separate stable storage. Copying
-a Basic byte array copies bytes; it does not construct payload objects in
-the copy. See [byte storage](huc0-specification.md#675-byte-arrays-as-object-storage).
+- **Unwritten numbers may travel.** A whole value may be copied,
+  relocated, or handed over while some of its scalar data was never
+  written. Reading such data as a number is UB.
+- **A missing structure may not.** Suppose a field or an element of a HUC
+  structure type was never built, or it was moved out and not built
+  again. Then the copy, the relocation, or the handover of the enclosing
+  value is UB itself. No later read is needed, and no byte has to move.
+- **So build the missing part first**
+  (HUC0 specification sections 4.9.8 and 6.2).
 
-## A base pointer is not a whole derived object
+### 6.2 Inline bytes can hold an object that the type does not show
 
-Through a writable pointer to the base part of a live virtual derived
-object, `*base = Base(...);` updates the base and preserves derived
-dispatch. `init_at(base, Base(...));` constructs an actual base instead.
-Construction is not the UB: it is the *later* derived method call,
-whole-object use, or automatic destruction as the original derived type.
-Use assignment if the derived object is supposed to survive.
+A byte array can be the storage of objects that the program builds in it
+(HUC0 specification section 6.7.5).
 
-Likewise, a pointer to the first base part in an array of derived objects
-is not a pointer into an array of bases. Index the **derived array** first,
-then convert the element's address. See [slicing](huc0-specification.md#4107-slicing)
-and [converting pointers](huc0-specification.md#4106-converting-pointers).
+- **Check the space after the chosen offset.** A `u8[4]` aligned to 8
+  still has only four bytes. On a target where `u64` has size and
+  alignment 8, a `u8[16]` aligned to 8 can hold one at offset 8.
+  At offset 4 the bytes fit but the address is misaligned. At offset
+  12 only four bytes remain. Casting the pointer changes neither fact.
+  [warn-byte-slot](diagnostics.md#warn-byte-slot) applies to a typed
+  load, store, `init_at`, or `drop_at` at a known bad offset.
+- **A Basic copy copies bytes.** It builds no object in the copy.
+- **A relocation or a handover of an Advanced owner takes the live
+  objects along.** That is UB when one of them has a non-relocatable
+  type. Make the owner `[norelocate]` too, or keep such an object in
+  separate storage that does not move.
 
-## Four other boundaries worth checking
+For a runtime byte offset, check the space remaining **before** taking
+an element address. For example, suppose `offset` has type `usize`
+and the target gives `u64` size and alignment 8.
 
-- **Global startup and shutdown.** Reading a later global from an earlier
-  global's initializer is UB, even indirectly and even when the later value
-  is a literal already present in the binary. Destruction runs in reverse:
-  a destructor must not use an already-destroyed dependency. Put the
-  dependency first. See [globals](huc0-specification.md#222-globals).
-- **One-past pointers.** For an array of length `N`, `&a[0] + N` forms
-  a valid end pointer. `&a[N]` tries to index a nonexistent element;
-  taking its address is not a workaround. Do not dereference the end
-  pointer. See [indexing and addresses](huc0-specification.md#474-indexing-and-addresses).
-- **Read-only aliases.** If a function writes a byte through a `[noalias]`
-  parameter, reading that byte through an independent pointer during the
-  call is UB, even if that pointer is read-only. Two readers of memory
-  nobody modifies are allowed. Indirect calls preserve the promise.
-  See [parameter attributes](huc0-specification.md#497-function-and-parameter-attributes).
-- **Function-pointer casts.** `ptr_as` does not adapt a pointer parameter
-  to a pointer-sized integer: the cast can succeed but calling through
-  that signature is UB. For a call through a cast plain HUC function value,
-  the arity and calling convention must match. Corresponding parameter and
-  result types must be identical or both raw pointers; the pointee must
-  still support the access. Do not apply that exception
-  to C callbacks. Match C's signature and cast the context pointer inside
-  the callback; if C retains it, keep the context live and at the same
-  address through the last call. See [indirect calls](huc0-specification.md#41112-a-call-through-another-type)
-  and [C callbacks](c-integration.md#63-callbacks-and-function-pointers).
+```huc
+let [align(8)] mut storage: u8[16];
+let capacity: usize = size_of<u8[16]>();
+if (offset <= capacity && size_of<u64>() <= capacity - offset &&
+    offset % align_of<u64>() == 0) {
+    let slot: mut u64* = ptr_as<mut u64*>(&storage[offset]);
+    init_at(slot, 1u64);
+    use_word(*slot);
+}
+```
+
+The first comparison protects the subtraction from unsigned wraparound.
+The second leaves room for the whole word, excluding the end pointer.
+The last check works because the array itself has the required alignment.
+Even an aligned slot with enough space needs a value before its first
+read.
+
+### 6.3 A fieldwise copy is a promise
+
+`fn [fieldwise] copy(&self) -> T;` copies field by field, and it runs no
+`init`. Beside a `drop`, it promises that both objects can be destroyed
+(HUC0 specification section 6.6). Nothing checks the promise.
+
+- **Do not declare it when the `drop` releases something that a field
+  only names,** such as a file descriptor. Both objects would release it.
+- **Do not declare it when a pointer field points into the object
+  itself.** The copy would point into the source.
+- **Such a type writes a `copy` with a body, or it has none.**
+
+## 7. A base pointer is not the whole object
+
+Below, `base` is a writable pointer to the base part of a live object of
+a virtual derived structure (HUC0 specification section 4.10.7):
+
+| Statement | What it does |
+|---|---|
+| `*base = Base(1);` | Replaces the base part. The object keeps its derived type |
+| `init_at(base, Base(1));` | Builds an object that is exactly a `Base`. The derived object is no longer whole |
+
+- **The `init_at` line itself is no UB.** A later method call on the old
+  object as its derived type is. So are a use of it as a whole value and
+  its automatic cleanup.
+- **Use the assignment when the derived object must survive.** Calling
+  `drop_at(base)` first is dangerous too. A virtual `drop` destroys
+  the whole derived object. Without virtual destruction only the base
+  part is destroyed (HUC0 specification section 4.10.10).
+- **An array of derived objects is no array of bases.** A base pointer to
+  its first element must not be indexed or stepped. Index the derived
+  array first, and convert the address of the element
+  (HUC0 specification section 4.10.6).
+- **A cast down is not checked.** `ptr_as<mut Derived*>(base)` may be
+  used only when the object is in fact a `Derived`.
+
+## 8. Other boundaries
+
+- **Globals are built in order.** An initializer that names a later
+  global is an error. A read of a later global through a function
+  compiles, and it is UB. That holds also when the later value is a
+  constant that is in the program's data already. Globals are destroyed
+  in the reverse order. So the `drop` of a global must not use a global
+  that was declared later. [warn-global-order](diagnostics.md#warn-global-order)
+  can show a chain of direct calls. Put what others depend on first
+  (HUC0 specification section 2.2.2).
+- **Use `&a[N]` for the end of an array of `N` elements.** It gives
+  the same pointer as `&a[0] + N`. Forming `&a[N].field`, reading
+  `a[N]`, or storing there still needs an element and is UB. For a
+  matrix, `&grid[row][cols]` can end a valid row. `&grid[rows][0]`
+  already indexes a missing row (HUC0 specification section 4.7.4).
+- **`[noalias]` binds readers too.** A helper may read through a pointer
+  derived from the annotated parameter. If memory accessed through that
+  parameter is modified during the call, a read through an independent
+  pointer is UB, even through a read-only pointer. Two readers of memory
+  nobody modifies are allowed. Indirect calls carry the same promise
+  (HUC0 specification section 4.9.7).
+- **A function value may be called through another type only where the
+  two types differ in pointers alone.** The number of parameters and the
+  calling convention must match. Each parameter and the result must have
+  the same type in both, or a raw pointer type in both. So a pointer
+  parameter cannot be called as an integer of pointer size: the cast
+  compiles, and the call is UB. The pointer that is passed must still
+  point at what the function expects
+  (HUC0 specification section 4.11.12).
+- **That rule is for calls that HUC0 code makes.** A callback that C
+  calls must have exactly the signature that C expects. Cast the context
+  pointer inside the callback. If C keeps that pointer, the context must
+  stay alive, and at the same address, until the last call
+  ([C integration](c-integration.md#63-callbacks-and-function-pointers)).
+- **A cast adds no permission.** Writing a fixed place through a pointer
+  that a cast made writable is UB. For a typed read, the pointer must be
+  compatible with the object it accesses. A base pointer can reach a
+  live base part. The specification also permits byte access through
+  `u8*` and `c8*` (HUC0 specification sections 5.3 and 5.5).
+- **C code must leave the usual way.** A `longjmp` across a HUC0 frame is
+  UB. So is a return from a C function that C declares as not returning
+  (HUC0 specification section 9).
+
+## 9. What a compiler can tell you
+
+- **Required error.** Reading a directly named root whose tracked state
+  is Inactive or MaybeActive is a compile-time error. In an Advanced
+  assignment this includes reading the destination local by name
+  after cleanup. A raw pointer can end a lifetime without updating that
+  state (HUC0 specification section 6.12).
+- **Warnings by default.** The [ten checks](diagnostics.md#default-warnings)
+  include a move before cleanup, an escaping address, a later global,
+  and an access that does not fit its byte slot. Each entry gives the
+  message, a triggering example and a repair. A warning can point to
+  valid code. For example, passing the address of a result slot is legal
+  if the callee never accesses the result through it.
+- **Read the notes.** For
+  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup), look for
+  the earlier move or destruction and the path to cleanup.
+  A single change at the point of extraction may fix several exits.
+- **Aliases can hide a dependency.** A compiler that flags
+  `self.name = Text(self.name.size());` can still miss the same read
+  through a pointer saved earlier. Check what the pointer reaches at
+  the time of the read.
+- **Maybe a report at run time.** A checking mode may report a use of a
+  dead pointer, an invalid handover, and an access to a reserved
+  destination, on the path that runs. A clean run says nothing about
+  another path.

@@ -48,8 +48,11 @@ work.
 
 The words **must**, **must not**, **shall**, **shall not**, and **undefined
 behavior** state language requirements. “May” gives the implementation a
-choice. “Diagnostic” means the implementation must reject the program and
-report the relevant source location.
+choice. When a rule requires a diagnostic, the implementation must
+reject the program and report the relevant source location. A warning
+is advisory. “Should” gives a recommendation, including which warnings
+to enable by default (section 8.4). The
+[diagnostic reference](diagnostics.md) gives names and sample messages.
 
 Other recurring terms:
 
@@ -389,8 +392,10 @@ fn read_limit() -> i32 {
 ```
 
 `first` is initialized before `limit`, and its initializer reads `limit` too
-early. That read is undefined behavior. The compiler adds no check and does
-not reorder the globals. The rule is the same for every global, also for one
+early. That read is undefined behavior. The compiler should issue
+[warn-global-order](diagnostics.md#warn-global-order) for a visible
+chain of direct calls. It adds no runtime check and preserves declaration
+order. The rule is the same for every global, also for one
 with a constant initializer such as `limit`. The bytes `42` may already be in
 the program's data, but that is a detail of the build. A global may be used
 only from its place in the order onward.
@@ -520,7 +525,9 @@ The program must make sure of the following:
   must be `mut`, and its type must be relocatable. Its slot is then inactive,
   and the compiler keeps no flag for it. Ordinary assignment does not repair
   it, because assignment would first destroy the old value. `init_at`
-  builds a new one.
+  builds a new one. A move in `old` that leaves the global empty at
+  assignment cleanup should get
+  [warn-old-move](diagnostics.md#warn-old-move).
 - **The slot must be live again before its next use and before its
   destruction**, whichever comes first. The same holds after `drop_at`.
   The next use can come during shutdown, from the `drop` of a global
@@ -926,9 +933,11 @@ The non-overloadable unary operator `&place` returns `T*` for a fixed inline
 `T` place and `mut T*` for a writable inline `T` place. For a pointer slot it
 adds one pointer level, so taking the address of a `Widget*` place produces
 `Widget**`, or `mut Widget**` when the pointer slot is writable. Its operand
-must be an addressable data place. It evaluates the place once without
-copying, relocating, destroying, or extending the lifetime of its value. It
-does not allocate or create a temporary, or change activation or cleanup state.
+must be an addressable data place. For a direct array index, section
+4.7.4 also allows the address just past the last element. The operator
+evaluates its operand once without copying, relocating, destroying, or
+extending the lifetime of its value. It allocates no storage, creates no
+temporary, and leaves activation and cleanup state unchanged.
 Literals, non-place results, types, and function symbols are not valid operands.
 A function's name is already a value, with no `&` (section 4.11.2).
 
@@ -977,7 +986,9 @@ if (pointer) {
 A function value may be null too, and it converts to `bool` in the same way
 (section 4.11.2).
 
-Nullability is intentionally not tracked in the type system.
+Nullability is intentionally not tracked in the type system. A compiler
+may report [warn-null-dereference](diagnostics.md#warn-null-dereference)
+at a likely invalid use.
 
 ### 4.6 Structures
 
@@ -1172,10 +1183,9 @@ parameter in between:
   that temporary (section 6.5.1).
 - **An argument marked `old`** is a hidden local in every case
   (section 5.1). A fieldwise init has no parameter for it to be built in.
-  And the field is not always free, or not always its own: in an
-  assignment it still holds the old value, and in an arm of a `?:` another
-  arm may claim it. When the call binds that argument, the hidden local is
-  an existing value, and the rows above apply to it: an Advanced value is
+  In an assignment the destination field may still hold the old value
+  when the marked argument runs. When the call binds that argument,
+  the hidden local is an existing value. An Advanced value is
   relocated into the field, a Basic structure or array is copied, and any
   other value is converted and stored. So a marked argument cannot have a
   non-relocatable type. `old` changes when the argument runs, and not how
@@ -1379,11 +1389,13 @@ receiver.
 Borrowed receivers transfer nothing and receive no cleanup on return. They are
 not tracked locals. Extracting an Advanced field through `&mut self` is
 unchecked pointer extraction; the method must restore the slot or otherwise
-arrange valid later use and cleanup. `drop self;` and an assignment to
-`self.[active]` (section 7.7) are errors for borrowed receivers. Read-only
-access covers the object's fields, not objects reached through a writable
-pointer field: `*self.target = 5` may be valid even when
-`self.target = null` is not.
+arrange valid later use and cleanup. In `self.item = wrap(old self.item);`
+the move leaves an empty Advanced field for assignment cleanup
+([warn-old-move](diagnostics.md#warn-old-move)). `drop self;` and an
+assignment to `self.[active]` (section 7.7) are errors for borrowed
+receivers. Read-only access covers the object's fields. Through a
+field of type `mut i32*`, `*self.target = 5;` may still be valid even
+when `self.target = null;` is forbidden.
 
 Owned receivers copy existing Basic values and relocate eligible existing
 Advanced values. An existing non-relocatable receiver is rejected. A named
@@ -1479,14 +1491,30 @@ and the target object-size limits; invalid or recursive layouts are errors.
 
 #### 4.7.4 Indexing and addresses
 
-`a[i]` on an array place is the place of element `i`. The index may have any
-integer type. Indexing is unchecked: `i` must be at least `0` and less than
-`N`, so `a[N]` is undefined behavior. Use `&a[0] + N` for a one-past-the-end
-pointer. An array does not convert to a pointer implicitly: `&a` is a
-`T[N]*`, and `&a[0]` is a `T*`.
+For an array place `a` of type `T[N]`, `a[i]` selects element `i`.
+The index may have any integer type. An element requires `0 <= i < N`.
+An array does not convert to a pointer implicitly. For a fixed array,
+`&a` has type `T[N]*`, and `&a[0]` has type `T*`.
 
-A constant index that is out of range, such as `a[5]` on an `i32[4]`, should
-get a warning. It is not a required error.
+When `&` takes the address of the indexed place directly, allowing
+parentheses, `&a[i]` evaluates the array and then the index, once each.
+For `i == N` it forms the end pointer, equivalent to `&a[0] + N` with
+the same type and permissions. This holds for a computed index too.
+Forming this pointer requires no element at `N`. The array must still
+be addressable, aligned, and Active where tracked (sections 4.4,
+4.9.5 and 6.12).
+
+| Operation | Valid indices for an array of length `N` |
+|---|---|
+| `&a[i]` or `&(a[i])` | `0 <= i <= N` |
+| Reading or writing `a[i]`, or forming `&a[i].field` | `0 <= i < N` |
+
+For a matrix, `&grid[row][cols]` can form the end of a valid row.
+`&grid[rows][0]` would first require a row at the outer end.
+Indexing outside the applicable bounds or dereferencing the end pointer
+is undefined behavior. There is no required runtime check. A constant
+out-of-range index should get
+[warn-array-bounds](diagnostics.md#warn-array-bounds).
 
 #### 4.7.5 Array literals
 
@@ -2813,7 +2841,8 @@ longer an object of its derived structure:
 
 Implementations are encouraged to warn when `init_at` is given the
 address of the base part of a virtual structure, as in
-`init_at(as<mut Base*>(&object), value)` (section 8.4).
+`init_at(as<mut Base*>(&object), value)`
+([warn-init-base](diagnostics.md#warn-init-base)).
 
 **The base part of a named object.** Whole-value operations on it go through
 the pointer cast of section 4.10.6:
@@ -3137,7 +3166,8 @@ object through a base pointer skips the derived cleanup. In C++, `delete`
 through such a pointer is undefined behavior. In HUC the result is defined:
 the base part is destroyed, and the rest leaks. Implementations are encouraged
 to warn when `drop_at` is used through a pointer to a virtual `[base]`
-structure that has no virtual `drop` (section 8.4).
+structure that has no virtual `drop`
+([warn-drop-base](diagnostics.md#warn-drop-base)).
 
 A plain hierarchy cannot ask for dynamic destruction. If objects of different
 structures are destroyed through one base pointer, make the hierarchy virtual.
@@ -4111,8 +4141,9 @@ after the consuming example. Fixed Advanced operands cannot be transferred.
 Selecting a named Advanced value transfers it in every context. Direct-result
 positions can instead construct the selected arm in their destination,
 without an intermediate temporary (section 6.2). Elsewhere, a fresh selected
-arm constructs directly in the conditional's temporary. section 8.4
-recommends a warning for the consuming receiver form above.
+arm constructs directly in the conditional's temporary. The consuming
+receiver form above should get
+[warn-conditional-move](diagnostics.md#warn-conditional-move).
 
 **`old`.** One operand does not follow the order above:
 
@@ -4195,13 +4226,6 @@ Everything else follows from the rules of a local:
   and it is good until the end of the full expression. Where `(t)` gives
   its value to another place, a Basic value is copied, and an Advanced one
   is relocated.
-- **An arm of a `?:` is a `t` that exists already.** Both arms of
-  `c ? (old a()) : (old b())` run first. The selected `t` then gives its
-  value to where the `?:` builds its value, as every named arm does: a
-  Basic value is copied, and an Advanced one is relocated. So for a
-  non-relocatable type `A`, `consume(c ? (old A(1)) : (old A(2)))` is an
-  error. `consume(old c ? A(1) : A(2))` is valid: the whole conditional
-  runs first, and only the selected value is built, in the parameter.
 - **A marked right side is such a use too:** `x = (old e);` is `x = (t);`
   (section 6.3).
 
@@ -4223,17 +4247,33 @@ The remaining rules:
 - **In an assignment and in `init_at`, the rest includes the destination
   and the end of the old value** (section 6.3, section 6.7.1). So an `old`
   operand sees the old value, and nothing else in the right side does.
-- **Under `?:`, `&&`, and `||` it runs first too,** whether or not its
-  operand is evaluated later. If its branch does not run, nothing takes
-  `t`, and it is destroyed at the end of the full expression. So a test
-  outside the parentheses does not guard the operand: in
-  `p != null && (old p->ready())` the call runs before the test. A test
-  inside does: `(old p != null && p->ready())`.
-- **`old` may stand in every expression.** Where nothing depends on the
-  order, it gives the same values: `let size: usize = (old text.size());`
-  reads the size as the same line with no `old` does.
-- **Two forms are errors,** because they have no use: an `old` inside the
-  operand of another `old`, and an operand of the type `void`.
+- **A marker under a guard is an error.** Within one full expression,
+  reject `old` anywhere inside the right operand of `&&` or `||` or
+  either value arm of `?:`. Check before constant folding, including
+  inside call arguments. The left operand of `&&` or `||` and the
+  condition of `?:` permit a marker unless an outer operator guards
+  it. For example, `q && ((old f()) || r)` is an error
+  ([err-guarded-old](diagnostics.md#err-guarded-old)).
+- An `old` inside another `old` and a marked operand of type `void` are
+  errors too. The form remains available outside assignment, as in
+  `consume(x, (old x.size()))`.
+
+The marked expression can itself contain a guard. It runs early with
+ordinary short-circuit evaluation. A statement inside an `if` has its
+own full expression and runs only on the selected path.
+
+```huc
+p != null && (old p->ready());     // error, the marker is under &&
+(old p != null && p->ready());     // valid, the test runs early
+consume(c ? (old A(1)) : A(2));    // error, the marker is in a value arm
+consume(old c ? A(1) : A(2));      // valid, only one A is built
+```
+
+In the last line, even a non-relocatable `A` can be built directly in
+the by-value parameter. To make just one branch read an old value, put
+the assignment in an `if`. To keep the decision after assignment cleanup,
+save the input before the statement and leave the condition on the
+right side ([examples](guidelines.md#23-check-what-old-saves)).
 
 Each update of a `for` loop is a full expression of its own
 (section 7.3). So a loop can step with a method that takes its receiver
@@ -4777,8 +4817,10 @@ config = Config(directory());         // Undefined if directory reads config.
 *destination = copy *source;          // Undefined if both name one object.
 ```
 
-No assignment-specific diagnostic is required for these lines.
-Implementations may warn under section 8.4, but must not reject an
+The compiler should give
+[warn-read-after-drop](diagnostics.md#warn-read-after-drop) for a
+visible dependency. A different index, a call, or an alias can hide
+it. Implementations must not reject an
 otherwise well-typed program solely for these unchecked preconditions.
 There is no implicit identity check, no-op, copy-first fallback, or
 required runtime trap. Optional sanitizers remain separate from the
@@ -4811,9 +4853,9 @@ tree = copy *(old tree.left);              // The pointer is read first.
 - **A marked right side is a value that exists already.** By the meaning
   of the form, `x = (old T(a()));` is `x = (t);`. The new value is built
   in the hidden local, the old value goes in step 2, and the local is then
-  relocated into the destination. The same order holds for an arm of a
-  `?:` that is the right side, for an element of an array literal, and for
-  an argument of a fieldwise init: the destination is not free while the
+  relocated into the destination. The same order holds for a marked
+  element of an array literal and for a marked argument of a fieldwise
+  init. The destination may still hold the old value while the
   operand runs. There an Advanced value is relocated, and a Basic one is
   copied. A non-relocatable type is an error in such a position.
 - **The address of the old value.** `text = rebuild(&(old text));` moves
@@ -4834,6 +4876,14 @@ text = replacement;
   its cleanup on a pointee whose value was moved out. With
   `*pointer = wrap(old take *pointer);` the cleanup finds the `T()` that
   the `take` left.
+- **Moving a field in `old` leaves its cleanup due.** In
+  `self.buffer = grow(old self.buffer);` the assignment tries to destroy
+  the empty Advanced field before calling `grow`. This is undefined
+  behavior ([warn-old-move](diagnostics.md#warn-old-move)). For an exact
+  slot that stays valid, use `init_at(&self.buffer, grow(old self.buffer));`.
+  If a later marked operand rebuilds the field, ordinary assignment
+  destroys that new value once. Marker position never cancels the
+  cleanup of an untracked slot.
 - **Saving only an observer does not preserve its pointee.** In
   `text = Text(old text.view());` the view is taken first, but the
   characters are gone when the `init` reads them.
@@ -4962,8 +5012,11 @@ moves only the base part of the object.
 Reading an inactive slot, destroying it, or relocating/copying an enclosing
 inline object that contains it is undefined behavior. Methods and user `drop`
 bodies must likewise not access an inactive field. These unchecked
-preconditions add no required diagnostic or runtime check, even for a directly
-written field path. Implementations may warn under section 8.4, but must not
+preconditions add no required runtime check, even for a directly written
+field path. Section 8.4 recommends
+[warn-old-move](diagnostics.md#warn-old-move) for a move in `old` and
+[warn-empty-cleanup](diagnostics.md#warn-empty-cleanup) for a known
+empty slot. Implementations must not
 reject an otherwise well-typed runtime program solely for these lifetime
 hazards. Existing type, mutation-permission, and whole-root checks remain.
 
@@ -5104,9 +5157,8 @@ before that of `a()`, and so it is destroyed after it.
 Where the form is itself an argument of a function, the callee owns the
 value once the call starts, as it owns every by-value parameter. If that
 call does not run, the value ends at the boundary like any other hidden
-local. An `old` operand runs also inside an operand of `&&`, `||`, or `?:`
-that is not evaluated later, and its hidden local then ends in the same
-way.
+local. Section 5.1 rejects a marker inside a short-circuited operand or
+a conditional's value arm before this lifetime rule applies.
 
 For example, assume `make_text()` returns an Advanced `Text`, `view()`
 returns a non-owning `View` into it, and `print` uses the view only during
@@ -5480,10 +5532,10 @@ old `head` is destroyed, which frees the first node only, and the link is
 relocated in (section 6.3). The same forms stand in for an Advanced
 `x = take x`.
 
-Where the destination is not a tracked local, implementations may warn
-when the source is written as a path through the destination, as above, or
-when both are the same place (section 8.4). This is never a required
-diagnostic.
+For unchecked destinations, the compiler should issue
+[warn-take-after-drop](diagnostics.md#warn-take-after-drop) when a
+`take` after cleanup names the destination or reaches its source through
+the destination. A `take` inside `old` runs before that cleanup.
 
 **Which destination a `take` gets.** It is the destination that a direct
 result gets (section 6.2):
@@ -5602,7 +5654,9 @@ object does not stay what it was (section 4.10.7).
 
 `init_at(&item, Item(old item.id))` reads the scalar argument before the
 old lifetime ends. With no `old`, the argument reads a value that is gone,
-and that is undefined behavior. In `init_at(&item, make(&item))`, the call
+and that is undefined behavior
+([warn-init-at-read](diagnostics.md#warn-init-at-read)).
+In `init_at(&item, make(&item))`, the call
 must not read the old value either. The compiler rejects neither line: the
 intrinsic works through a pointer, and it does not change the tracked
 state of `item` (section 6.7.3). The rule holds for a Basic type too: the
@@ -5679,6 +5733,13 @@ extraction; inlining does not change it.
   does not cancel automatic field cleanup. Restore that field before
   enclosing-object use or cleanup requires it to be live.
 
+When a path reaches cleanup of a slot known to be empty, the compiler
+should issue [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup).
+For example, `drop_at(&file);` at the end of a function can leave an
+Advanced parameter scheduled for a second destruction. For a mutable
+Active parameter, write `drop file;` instead of `drop_at(&file);` to
+destroy the value once and clear its pending cleanup.
+
 `take place` (section 6.6.1) performs extraction and reconstruction together
 for an Advanced value. Unlike plain extraction, it leaves a live source for
 normal cleanup. For a Basic value it simply copies without changing the source.
@@ -5743,8 +5804,12 @@ let file: File = *slots; // extraction: slot 0 no longer holds a live File
 
 Arithmetic on a typed pointer into the byte array may use its whole region,
 including a one-past address, whether or not objects of that type are live
-there. Each access or destruction still requires a valid live object; each
-construction requires suitable alignment, size, and writable storage.
+there. A value read or destruction requires a live object. Construction,
+including a scalar store under section 4.9.8, requires suitable alignment,
+size, and writable storage. The compiler should issue
+[warn-byte-slot](diagnostics.md#warn-byte-slot) for a typed use that
+provably exceeds the array or fails the target alignment requirement.
+The end pointer alone uses no bytes.
 
 The byte array remains Basic. Copying or handing over a Basic aggregate
 carries only its bytes. Relocating or handing over an enclosing Advanced value
@@ -5855,7 +5920,10 @@ Fresh results follow section 6.2, including a forwarded `return make();`.
 Returning `T*` never transfers or extends the pointee's lifetime.
 The return value is bound before return-expression temporaries and active
 locals are destroyed (section 6.5.1). Returning an observer into either does
-not keep its source alive for the caller.
+not keep its source alive for the caller. For a visible escape such as
+`return &n;` with a by-value parameter `n`, the compiler should issue
+[warn-return-local-address](diagnostics.md#warn-return-local-address).
+Returning a pointer parameter itself does not expose its local slot.
 
 ### 6.11 Value and pointer conversions
 
@@ -5921,6 +5989,9 @@ assignment ends. So a use of the root in the right side is a use of an
 Inactive place: `x = x` and `x = copy x` are ill-formed for an Advanced `x`
 (section 6.3).
 
+Before processing the `old` operands, reject any marker under a guard
+as specified in section 5.1, even in an arm known to be unreachable
+([err-guarded-old](diagnostics.md#err-guarded-old)).
 The analysis follows the evaluation order of section 5.1, including inside
 expressions. The `old` operands of a full expression are processed first,
 in the order in which they are written. Operands and arguments are then
@@ -5965,11 +6036,12 @@ checking still apply.
 
 #### Uses and reinitialization
 
-A use of a tracked place whose state is Inactive or MaybeActive is
-ill-formed, and the compiler must issue a diagnostic. A use is any operation
-that reads or observes the value: relocating it, `copy`, calling a method on
-it, selecting a field or an element, or applying `&` to it or to a field or
-element path of it. Storing into a field or an element is checked twice.
+The compiler must reject a use of an Inactive or MaybeActive tracked
+place ([err-inactive-root](diagnostics.md#err-inactive-root)).
+Uses include reading or observing the value, relocating it, `copy`,
+calling a method on it, selecting a field or an element, or applying
+`&` to it or one of its fields or elements. Storing into a field or
+element is checked twice.
 Selecting it is a use when the destination is evaluated, and the containing
 root must still be Active when the right side has been evaluated. So
 `x.count = consume_and_count(x)` is ill-formed.
@@ -6660,6 +6732,10 @@ These are errors:
   such as `|=`, or writing it inside a larger expression.
 - **Any other name in the brackets,** as in `x.[other]`.
 
+Setting the flag to `true` without a rebuild can enable cleanup of a
+known empty slot ([warn-empty-cleanup](diagnostics.md#warn-empty-cleanup)).
+The warning belongs at the cleanup. The flag assignment is valid.
+
 **What the program must make sure of.** The compiler trusts the flag. It
 uses it in four places:
 
@@ -6875,8 +6951,9 @@ For a relocatable result, a guard whose destructor writes through a saved
 returning. A pointer to a separate allocation held by the value follows that
 allocation's lifetime instead. The same destructor has different effects
 on an unmarked Basic local and on a non-relocatable result. See the
-[worked comparison](abi.md#7-what-a-program-can-observe) and the
-[programming guidelines on cleanup after return](guidelines.md#a-later-locals-destructor-runs-after-the-result-has-been-bound).
+[worked comparison](abi.md#7-what-a-program-can-observe) and, in the
+programming guidelines,
+[this case](guidelines.md#33-a-later-locals-cleanup-runs-after-the-return).
 
 ## 8. Lifetime and safety model
 
@@ -6900,8 +6977,9 @@ fn example() -> void {
 // Dereferencing saved later is undefined behavior.
 ```
 
-The compiler does not infer or check a relationship between `saved` and
-`widget`.
+No lifetime rule ties `saved` to `widget`. A compiler may issue
+[warn-dangling](diagnostics.md#warn-dangling) when it can see that the
+pointer outlives the local.
 
 ### 8.2 Conditional relocation
 
@@ -6930,50 +7008,59 @@ memory model is undefined behavior. HUC does not infer thread-safety traits.
 Atomic operations are provided by a standard library that maps to the target
 platform's atomic memory model.
 
-### 8.4 Optional diagnostics and sanitizers
+### 8.4 Warnings and checking builds
 
-Implementations may warn about likely dangling pointers, null dereferences, or
-access to inactive storage through raw pointers, and obvious Advanced
-self-assignment, overlap, or destroy-first dependencies. The last warning
-has a simple test. One of these holds, outside every `old` operand: the
-destination of an Advanced assignment is not a tracked root, and the right
-side names the destination or a place inside it; or the value of
-`init_at(&place, value)` names `place` or a place inside it. This includes
-an Advanced `take` whose source is the destination, or is written as a path
-through the destination (section 6.6.1). Such warnings do not
-make the unchecked assignment cases required errors. Debug modes may insert
-checks. These facilities must not be presented as a language guarantee and
-their absence must not change the meaning of a well-defined program.
+A compiler should enable the following ten warnings by default. A
+warning can be disabled. It changes neither the validity of a program
+nor the order of evaluation, transfer, or cleanup. Required errors take
+precedence, including the checks in sections 5.1 and 6.12.
 
-Implementations are encouraged to warn when `?:` selects a named Advanced
-local or parameter into a temporary that is only observed through member
-access or discarded, as in `(c ? a : b).size()` (section 5.1). The warning
-should suggest `(c ? &a : &b)->size()`, or a named binding when consumption is
-intended. Initializing, returning, or passing an owned result through `?:`
-gets no such warning.
+| Warning | When to warn |
+|---|---|
+| [warn-read-after-drop](diagnostics.md#warn-read-after-drop) | Outside `old`, an Advanced assignment may read its untracked destination or a part of it after cleanup, including through a borrowed receiver |
+| [warn-init-at-read](diagnostics.md#warn-init-at-read) | Outside `old`, the initializer of `init_at(&place, value)` may read the former contents of `place` or one of its parts |
+| [warn-take-after-drop](diagnostics.md#warn-take-after-drop) | An Advanced `take` after cleanup takes the destination or reaches its source through the destination |
+| [warn-self-address](diagnostics.md#warn-self-address) | An `init` of a relocatable type stores the address of `self` or an inline part in a field, a global, or through a pointer |
+| [warn-result-alias](diagnostics.md#warn-result-alias) | A call returning a relocatable non-scalar receives an independent pointer to its reserved result storage |
+| [warn-old-move](diagnostics.md#warn-old-move) | A move in `old` may leave the untracked destination empty at assignment cleanup |
+| [warn-global-order](diagnostics.md#warn-global-order) | A global initializer reaches a later global through statically resolved calls |
+| [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup) | A path reaches destruction of a known empty Advanced local, by-value parameter, or inline field after `drop_at` or extraction |
+| [warn-byte-slot](diagnostics.md#warn-byte-slot) | An `init_at`, `drop_at`, scalar load or scalar store in byte storage provably lacks space or violates target alignment |
+| [warn-return-local-address](diagnostics.md#warn-return-local-address) | A return exposes an address into storage that expires with the call |
 
-Implementations are also encouraged to warn about two inheritance mistakes:
+Use resolved operations and declarations. A matching index or pointer
+can reach another object on its second evaluation. A later `old` operand
+can restore a moved field before cleanup. Taking an address or passing
+it without accessing the object can be valid. Report uncertainty as
+such, and give one warning for one hazard. A proven read of a
+finished new field or a proven repair needs no warning.
 
-- `drop_at` through a pointer to a virtual `[base]` structure that has no
-  virtual `drop`, which cleans up only the base part (section 4.10.10);
-- `init_at` given the address of the base part of a virtual structure,
-  as in `init_at(as<mut Base*>(&object), value)`, which does not repair
-  the object (section 4.10.7). The warning may also cover a pointer that the
-  compiler saw converted from a derived pointer.
+The following warnings retain their separate recommendations.
 
-A checking mode follows the lifetime of the object, not the active flag
-(section 7.7). After `x.[active] = false;` on a live object, a read through
-a pointer that was saved before is valid and must not be reported. After
-`drop x;` or `drop_at(&x)`, `x.[active] = true;` does not bring the
-object back, and such a read may be reported. A checking build may use
-separate storage at handover and report stale pointers, invalid handovers,
-and independent accesses to reserved result storage on the executed path.
-Warnings may flag a constructor that publishes its address, a call given
-its own destination, or a marked local used by a later cleanup. A hint to
-add `[result]` must account for uses after return; it is not a mechanical edit.
+- [warn-array-bounds](diagnostics.md#warn-array-bounds) covers constant
+  indices outside the applicable bounds (section 4.7.4).
+- [warn-conditional-move](diagnostics.md#warn-conditional-move) covers a
+  conditional that consumes an Advanced local or parameter only to
+  observe or discard the selected value (section 5.1).
+- [warn-drop-base](diagnostics.md#warn-drop-base) covers destruction
+  through a virtual base type without virtual `drop` (section 4.10.10).
+- [warn-init-base](diagnostics.md#warn-init-base) covers rebuilding the
+  base part of a virtual structure with `init_at` (section 4.10.7).
 
-The section 6.12 check on named locals and parameters is not one of these
-optional facilities. It is required in every compilation mode.
+The [diagnostic reference](diagnostics.md#optional-warnings) also covers
+optional warnings about pointers, unchecked overlap, and resource
+lifetimes. A suggestion to add `[result]` must account for uses after
+return (section 7.8).
+
+**Checking builds.** An implementation may instrument lifetime and
+access checks. Track the actual object lifetime. Clearing `x.[active]`
+on a live object leaves a previously saved pointer usable. Setting the
+flag after `drop x;` or `drop_at(&x);` creates no object. A checking
+build may use separate storage at handover and report stale pointers,
+invalid handovers and independent accesses to reserved result storage
+on the path that runs. It may fill private, vacated storage only when
+the extra writes preserve every defined execution. Instrumentation adds
+no guarantee that an unchecked violation will be detected.
 
 ## 9. Foreign interfaces
 
@@ -7084,7 +7171,8 @@ The following list is representative rather than exhaustive:
   reconstruction, or transferring an enclosing inline object with inactive
   fields;
 - violation of an external function's contract;
-- out-of-range unchecked indexing;
+- indexing outside the bounds of section 4.7.4. Direct `&a[N]` forms
+  the end pointer for `T[N]`. Reading or writing `a[N]` is undefined.
 - signed overflow, invalid shifts, and integer division by zero;
 - data races;
 - accessing a value through an incompatible pointer type;
@@ -7094,8 +7182,10 @@ The following list is representative rather than exhaustive:
 - `drop_at` on an inactive slot;
 - relocating an enclosing object that carries a live payload of a
   `[norelocate]` type (section 6.13);
-- `drop` on a local that was already ended as a whole, or on one with an
-  inactive or rebuilt part (section 7.6);
+- `drop` on a local that was already ended as a whole or still has an
+  inactive part (section 7.6). Rebuilding an ordinary field restores
+  it. Constructing only a base over the base part of a virtual derived
+  object leaves the derived object incomplete (section 4.10.7).
 - a read, a cleanup, or an Advanced assignment that reaches a local whose
   active flag the program set to true while no value is there (section 7.7);
 - a marked local with no live value at its return; for a non-relocatable

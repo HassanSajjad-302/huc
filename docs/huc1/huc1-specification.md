@@ -1998,6 +1998,13 @@ isolation or fresh-name API is introduced: generated identifiers use ordinary
 lookup and can still collide. Code builders must form valid identifiers and
 escape literals correctly.
 
+Use the same origins for warnings. The [diagnostic reference](diagnostics.md)
+gives the messages and examples. Attach the
+[note-insertion](diagnostics.md#note-insertion) and
+[note-specialization](diagnostics.md#note-specialization) locations
+when available. Keep errors in a selected body distinct from unchecked
+operations reached only during execution (section 5.8).
+
 ### 3.5 Facilities not added by text generation
 
 HUC does not define `quote`, structural syntax values, a first-class expression
@@ -2015,8 +2022,9 @@ HUC0 specification section 7.3; text generation adds no special loop syntax.
 
 ### 3.6 Explicit compile-time errors
 
-`compiler::error(message)` reports a user-written diagnostic and fails the
-current translation when execution reaches it. It accepts exactly one
+`compiler::error(message)` reports the supplied text
+([err-user](diagnostics.md#err-user)) and fails the current translation
+when execution reaches it. It accepts exactly one
 compile-time text argument, using the same text forms as the code constructors
 in section 3.2. Its result type is `never` (HUC0 specification section 7.1), like `panic`:
 control does not continue past a reached call. It is a compiler operation, not a
@@ -2149,8 +2157,10 @@ diagnostic with the evaluation call stack, never host undefined behavior:
 - destroying an inactive slot; constructing over a live value is allowed
   without cleanup, but leaked resources still follow section 4.3;
 - relocating an enclosing object that carries a live `[norelocate]` payload;
-- `drop` of a local that was already ended as a whole
-  (HUC0 specification section 7.6);
+- `drop` of a local whose lifetime ended or that still has an inactive
+  part. Restoring an ordinary field permits cleanup. Rebuilding only a
+  virtual base does not restore the derived object (section 5.11,
+  HUC0 specification section 7.6).
 - a read, a cleanup, or an Advanced assignment that reaches a local whose
   active flag was set to true while no value is there. The assignment to
   `.[active]` itself is always valid, also for a local whose parts are gone
@@ -2172,14 +2182,23 @@ diagnostic with the evaluation call stack, never host undefined behavior:
 - a reached `panic`. At run time it ends the process
   (HUC0 specification section 6.5). The compiler reports it and stops there.
 
+**End pointers.** For an addressable array of length `N`, evaluate
+`&a[i]` by selecting the array and then evaluating the index, once each.
+At `i == N` form the end pointer, including for a computed index. Keep
+the bounds of this array, including a single row of a nested array.
+Report an index outside `0..N` for direct address formation, or outside
+`0..N-1` for an element, and any read or write through the end pointer
+([err-eval-bounds](diagnostics.md#err-eval-bounds),
+HUC0 specification section 4.7.4).
+
 **Direct-result `take`.** The evaluator uses the result slot and the order
 of HUC0 specification section 6.6.1. For an Advanced `dst = take src`, it
 drops the old destination if active, evaluates the source place, relocates
 directly into the destination slot, and constructs the default at the
 source address. A valid write to the source by the old destination's
 destructor is therefore visible. `init_at` uses the same boundary without
-dropping an old value, and it prepares nothing before its pointer is
-evaluated. A Basic `take` remains a read. An untaken branch does not execute
+dropping an old value. Only marked `old` operands run before its pointer
+is evaluated. A Basic `take` remains a read. An untaken branch does not execute
 the operation, and merely preparing a runtime `take` does not require a
 proof that its operands are distinct.
 
@@ -2193,6 +2212,13 @@ its argument is bound. A right side that reads the old value of its
 destination with no `old` meets a slot that holds no live value. The
 evaluator reports that read, also for a field, an element, and a pointee,
 where a runtime build has no check.
+
+An `old` operand that moves an untracked Advanced field leaves ordinary
+cleanup due. If the evaluator reaches that cleanup with the field empty,
+it reports [err-eval-empty-drop](diagnostics.md#err-eval-empty-drop),
+even with warnings disabled. If a later marked operand rebuilds the
+field, the assignment destroys the rebuilt value once. No marker
+position changes the cleanup rule.
 
 **Call boundaries and marked locals.** The evaluator uses distinct logical
 objects for a fresh relocatable argument and its parameter, and for a
@@ -2233,7 +2259,10 @@ values. Viewing an object of another type as bytes through `u8*` or `c8*` is
 deferred; it needs a byte-level model of target representation. Constructing
 and accessing typed payloads inside byte-array storage is supported: the
 evaluator tracks target offsets, live payloads, and written bytes without
-exposing another type's raw representation.
+exposing another type's raw representation. Check the remaining space
+and target alignment at each executed `init_at`, `drop_at`, scalar
+load, and scalar store. A dynamic offset can fail even when no static
+[warn-byte-slot](../huc0/diagnostics.md#warn-byte-slot) was possible.
 
 Eligibility is checked along the executed path, following the call chain into
 ordinary and concrete generic callees. An unsupported operation in an untaken
@@ -2924,6 +2953,48 @@ each concrete generic specialization. Resolved `if1`, `for1`, and `while1`
 are not runtime branches. A body that transfers one argument twice can be valid
 for a Basic argument and invalid for an Advanced one. Diagnostics identify the
 specialization and its generation chain.
+
+**Guards and warnings.** Apply HUC0 specification section 5.1 to each
+prepared full expression after phase selection and insertion, before
+folding runtime conditions. An `old` marker inside a call in the right
+operand of `&&` or `||` or in either value arm of `?:` is an error
+([err-guarded-old](../huc0/diagnostics.md#err-guarded-old)).
+An `if1` selects statements. The discarded branch contributes no
+marker, and each selected statement keeps its own full expressions.
+
+Apply the [shared warnings](diagnostics.md#shared-diagnostics) to the
+resolved program, including inserted operations. Check the actual
+receiver kind, bindings, layout and storage of each specialization.
+An expression binding alone creates no local slot whose address could
+escape. Check global initialization order after the program is complete.
+
+Suppose `Holder<T>` has a mutable `item: T`. The statement
+`holder->item = flag ? wrap(old holder->item) : make<T>();` is an
+error for every `T`. An ordinary `if` separates the assignments. In
+the true branch a Basic `T` copies the field, while a relocatable
+Advanced `T` moves it out. For a `wrap` that takes and returns `T`
+by value, write the two cases explicitly.
+
+```huc
+fn renew<T: auto>(holder: mut Holder<T>*, flag: bool) -> void {
+    if (flag) {
+        if1 (is_basic<T>()) {
+            holder->item = wrap(old holder->item);
+        } else {
+            init_at(&holder->item, wrap(old holder->item));
+        }
+    } else {
+        holder->item = make<T>();
+    }
+}
+```
+
+Basic assignment keeps the old field live during `wrap`. On the
+Advanced path `init_at` builds in the empty slot. Using `=` there
+would merit [warn-old-move](../huc0/diagnostics.md#warn-old-move).
+The address must stay valid through the call. The false branch still
+needs ordinary cleanup. A non-relocatable field cannot be moved out
+by either spelling.
 
 **The result local.** The rules of HUC0 specification section 7.8 are
 checked on each prepared body too. In this example, `T` is copyable and
@@ -4585,8 +4656,10 @@ HUC1 adds `fn [fieldwise] copy(&self) -> T;` when all of these hold:
 - **When a condition fails, nothing is added,** and that is not an error.
   The ordinary rules then decide. A Basic structure is still copied, and
   a `copy` that the structure declares is still used. Any other structure
-  has no `copy`, so a `copy` expression on it is rejected. The message
-  says which condition failed.
+  has no `copy`, so a `copy` expression on it is rejected. Attach
+  [note-member-unavailable](../huc0/diagnostics.md#note-member-unavailable)
+  to [err-copy-unavailable](../huc0/diagnostics.md#err-copy-unavailable)
+  and identify which condition failed.
 - **The author stays responsible for what the fields mean together.** A
   structure with a pointer into the buffer of another field can meet the
   five conditions. Its added `copy` would leave the pointer of the new

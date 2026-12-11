@@ -492,6 +492,9 @@ argument-list-1   = "(", [ ( old-operand-1
                            [ "," ] ],
                     ")" ;
 old-operand-1     = "old", expression-1 ;
+(* On the prepared full expression, enforce the guard restriction of
+   HUC0 specification section 5.1 before folding runtime conditions.
+   Phase selection and insertion follow HUC1 specification section 5.8. *)
 primary-expression-1
                   = symbol-path
                   | builtin-type

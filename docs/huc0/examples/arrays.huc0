@@ -52,6 +52,11 @@ struct [nocopy] InlineProbes {
     }
 }
 
+fn end_index(count: mut usize*) -> usize {
+    *count += 1;
+    return 2;
+}
+
 fn main() -> i32 {
     if (size_of<Probe[2]>() != 2 * size_of<Probe>()) {
         return 1;
@@ -137,6 +142,15 @@ fn main() -> i32 {
     } // moved and duplicate each drop once; source does not drop.
     if (drop_order != 77) {
         return 14;
+    }
+    let mut evaluations: usize = 0;
+    let end: mut i32* = &pair[end_index(&evaluations)];
+    if (evaluations != 1 || end != &pair[0] + 2) {
+        return 15;
+    }
+    let row_end: i32* = &(grid[1][3]);
+    if (row_end != &grid[1][0] + 3) {
+        return 16;
     }
     return 0;
 }

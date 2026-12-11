@@ -10,7 +10,8 @@ A module's C blocks form one C unit, as in HUC0 (C integration section 2.1).
 Embedded Clang parses that unit once, and HUC code sees only the C blocks above
 it. C blocks are allowed only at module scope, never inside `if1`, `for1`,
 or `while1`, or in generated text. So the whole unit is known before any HUC
-code is prepared. C blocks cannot depend on HUC compile-time values; use C
+code is prepared ([err-generated-c](diagnostics.md#err-generated-c)).
+C blocks cannot depend on HUC compile-time values. Use C
 preprocessing inside a block. The scanner balances raw C braces without
 evaluating `#if`.
 
@@ -98,7 +99,9 @@ is written in one module but printed in the family's module section in HUC0. Its
 HUC names are printed in full, so they keep their meaning. Its `c::` names would
 be looked up again in the family's module. So a specialization may use a `c::`
 name only if it is available at its source use and denotes the same entity in
-the family's C context for printing; otherwise it is a compile-time error.
+the family's C context for printing. Otherwise
+[err-foreign-context](diagnostics.md#err-foreign-context) identifies
+the name and its destination module.
 There is no program-wide fallback in either context. A `static` function or
 global cannot satisfy that rule across modules, because it belongs to one
 module. Wrap the C name in a HUC function in your own file instead:
@@ -284,7 +287,8 @@ type that HUC0 can spell prints as `fn [callconv(c)] (...) -> R`, with no
 `typedef` (HUC0 specification section 4.11.13). If a foreign type has
 no usable HUC spelling, such as an unnamed nested record or a function
 pointer that takes a structure by value, inference
-fails with a request to add a C `typedef`. Parenthesized pointer types preserve
+fails with [err-foreign-spelling](diagnostics.md#err-foreign-spelling).
+Add a C `typedef`. Parenthesized pointer types preserve
 inner permissions: `mut T*` with `T = mut c8*` prints as `mut (mut c8*)*`.
 
 ## 5. Reproducibility and callbacks

@@ -21,6 +21,8 @@ the compiler already implements every feature.
    by the specification.
 6. [Programming guidelines](guidelines.md): when to use a local, how to handle
    possibly overlapping elements, and how to avoid subtle lifetime errors.
+7. [Diagnostic reference](diagnostics.md) with warning and error messages,
+   examples, and the locations reported in notes.
 
 Module loading and visibility are in specification section 2. Incomplete types,
 methods, receivers, and `impl` are in section 4.6. Inheritance and virtual
@@ -81,6 +83,14 @@ configured target toolchain and the relevant C libraries.
   in `text = Text(old text.size());`. A local in its own right side is
   otherwise a compile-time error. Through a pointer, a right side that
   reads the old value is unchecked undefined behavior.
+- `old` cannot occur inside the right operand of `&&` or `||` or a value
+  arm of `?:`. The whole test can run early, as in
+  `(old p != null && p->ready())`.
+- For an addressable array of `N` elements, `&a[N]` forms the end
+  pointer. Reading or writing `a[N]` is undefined.
+- The [default warnings](diagnostics.md#default-warnings) leave cleanup
+  unchanged. [warn-old-move](diagnostics.md#warn-old-move) explains
+  why moving a field out in `old` can leave an empty slot to destroy.
 - `[noinit]` skips the initialization of a local, a field, or a global. A
   local then has no value yet: the first assignment builds it in place, and
   a use before that is a compile-time error. A fixed local is assigned once.

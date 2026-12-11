@@ -283,12 +283,15 @@ leaving it active. The pointee must be live and accessible in either case.
   everything up to the matching closing one. A part of a right side that
   needs the old value is marked with it: `text = Text(old text.size());`
   and `text = wrap(old text);`. `text = (old make_text(&text));` marks the
-  whole right side, so the new value is built first.
+  whole right side, so the new value is built first. A marker in the
+  right operand of `&&` or `||` or a value arm of `?:` is an error.
+  A test inside the marker still short-circuits normally.
 - A local in the right side of its own Advanced assignment is a
   compile-time error, outside an `old` operand. Through a pointer, a right
   side that reads the old value is undefined behavior, with no implicit
-  alias check or fallback. Optional warnings are allowed; ordinary type and
-  moved-value checks remain. Basic self-assignment is valid.
+  alias check or fallback. The
+  [default warnings](docs/huc0/diagnostics.md#default-warnings) flag
+  visible dependencies. Basic self-assignment is valid.
 - Replacing a raw pointer never destroys its old pointee. Initialization has
   no old value to clean up. A constructor initializing a local sees the
   local's address. A fresh relocatable argument is handed over at call
@@ -322,6 +325,8 @@ slots are live. See
 
 Fixed arrays use `T[N]` and literals such as `[1, 2, 3]`. They do not decay
 to pointers: `&a` addresses the array, and `&a[0]` addresses its first element.
+For an array of length `N`, `&a[N]` forms its end pointer. Dereferencing
+that pointer is undefined.
 An aligned `[noinit]` byte array can reserve inline object storage without
 initializing the bytes. Use `ptr_as` to obtain a typed pointer and
 `init_at` to start a payload's lifetime. The containing Advanced value
@@ -363,7 +368,9 @@ it is not a prerequisite for the first implementation slice.
 ## Documents
 
 The [documentation map](docs/README.md) describes every document. The design is
-in two directories, one for each language:
+in two directories, one for each language. Look up a message in the
+[standalone diagnostic reference](docs/huc0/diagnostics.md) or
+[diagnostics for staged programs](docs/huc1/diagnostics.md).
 
 - **HUC0, the runtime language** ([start here](docs/huc0/README.md)): the
   [specification](docs/huc0/huc0-specification.md),

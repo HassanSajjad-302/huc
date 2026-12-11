@@ -1941,7 +1941,7 @@ prepared when encountered, so it sees the 25 primes stored by then.
 
 ### 6.8 Undefined behavior and leaks stop translation
 
-This example also assumes the probable `Vector<T>` from section 6.4.
+These examples use a fixed array so the end of its storage is known.
 
 ```huc
 module examples.compile_time_checks;
@@ -1960,13 +1960,17 @@ fn checked_div(a: i32, b: i32) -> i32 {
     return a / b;
 }
 
-fn last_of(values: Vector<i32>*) -> i32 {
-    return *(values->data() + values->size()); // one past the end
+fn plus_one(value: i32) -> i32 {
+    return value + 1;
+}
+
+fn last_of(values: i32[1]*) -> i32 {
+    let end: i32* = &(*values)[1]; // valid end pointer
+    return *end;                  // invalid read
 }
 
 fn read_last<>() -> i32 {
-    let mut values: Vector<i32> = Vector<i32>();
-    values.push(7);
+    let values: i32[1] = [7];
     return last_of(&values);
 }
 
@@ -1976,22 +1980,26 @@ fn lose_slots<>() -> void {
 
 let1 quotient: i32 = checked_div(10, 2); // 5; report_error is not reached
 let1 failed: i32 = checked_div(1, 0);    // diagnostic: foreign call reached
-let1 too_big: i32 = 2147483647 + 1;      // diagnostic: signed overflow
+let1 too_big: i32 = plus_one(2147483647); // signed overflow during evaluation
 let1 last: i32 = read_last();            // diagnostic: read one past the end
 @lose_slots();                           // diagnostic: 4 slots leaked
 ```
 
-Each failing line is a separate example; in one file, the first failure stops
-translation. At run time, the overflow and the past-the-end read would be
-unchecked undefined behavior. In the compiler, each failure is reported with
-the evaluation call stack, such as `read_last -> last_of`, and nothing falls
-back to run time. `checked_div(10, 2)` succeeds because its foreign call sits
-on a branch that does not run.
+Try the failing lines separately. Each stops translation at the first
+executed violation and reports the evaluation stack.
 
-`values` in `read_last` is an Advanced local. When such a call returns
-normally, its `drop` releases the buffer, as at run time. `lose_slots` keeps
-only a raw pointer, which owns nothing, so its allocation is unreachable when
-`@lose_slots()` finishes.
+| Use | Diagnostic | Why |
+|---|---|---|
+| `checked_div(1, 0)` | [err-eval-body](diagnostics.md#err-eval-body) | The zero branch reaches a C declaration without a HUC body. The successful call skips it |
+| `plus_one(2147483647)` | [err-eval-overflow](diagnostics.md#err-eval-overflow) | The function adds one to a typed `i32` at its upper limit |
+| `read_last()` | [err-eval-bounds](diagnostics.md#err-eval-bounds) | `last_of` dereferences the array's end pointer. Its last element is `(*values)[0]` |
+| `@lose_slots()` | [err-eval-leak](diagnostics.md#err-eval-leak) | No `let1` owner retains the four slots when the evaluation ends |
+
+At runtime the typed overflow and invalid read are unchecked undefined
+behavior. In `let1 n: i32 = 2147483647 + 1;` both operands are literals,
+so the exact value fails
+[err-literal-range](../huc0/diagnostics.md#err-literal-range) before
+any typed addition runs.
 
 ### 6.9 A function as a phase argument
 

@@ -789,12 +789,13 @@ A variadic call has two additional rules:
 
 **A macro is not a C entity.** `c::` names only real C entities: functions,
 types, globals, and enumeration constants. A macro cannot be read
-from HUC code, so `c::EOF` is an unknown name. The compiler knows the macro
-table, so the error can say more:
+from HUC code, so `c::EOF` is an unknown name where `EOF` is only a
+macro. The compiler can attach [note-c-macro](diagnostics.md#note-c-macro)
+to [err-c-name](diagnostics.md#err-c-name).
 
 ```text
-error: unknown C entity 'EOF'
-note: 'EOF' is a C macro, which HUC code can't read; publish it from a C block
+error [err-c-name] unknown C entity 'EOF'
+note [note-c-macro] 'EOF' is a C macro. Publish it as a C entity or use a helper
 ```
 
 Many common C constants are macros. In a test with 12 common headers on glibc,
@@ -986,7 +987,9 @@ matches a marked function only when all of these hold:
 
 Equal sizes or equal LLVM types are not enough. Nothing is converted: there is
 no integer conversion, no change of pointer permission, and no reordering of
-arguments. A mismatch is a diagnostic.
+arguments. Use [err-c-callback](diagnostics.md#err-c-callback) for a
+callback mismatch or [err-c-prototype](diagnostics.md#err-c-prototype)
+for a conflicting C prototype.
 
 ### 6.3 Callbacks and function pointers
 

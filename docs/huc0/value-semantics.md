@@ -1168,9 +1168,10 @@ Ordinary assignment cannot refill an extracted Advanced field or element:
 it would destroy the inactive value first. Relocating or copying an enclosing
 inline object before restoring its field, or letting a method or `drop` read
 that field, is also undefined behavior. These lifetime mistakes are not
-required errors, even for direct field paths. Implementations may warn, but
-must not reject otherwise well-typed runtime code for them. Type, permission,
-and whole-root checks remain. No per-field flags or alias checks are added.
+required errors, even for direct field paths. A known empty slot at
+cleanup should get [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup).
+Type, permission, and whole-root checks remain. No per-field flags or
+alias checks are added.
 Unused byte-array capacity is different: it may accompany relocation of an
 enclosing Advanced value under section 9.3.
 
@@ -1528,8 +1529,8 @@ All Advanced `=` assignments use one order:
    initializer: construct, call, copy, or relocate.
 4. Mark the destination Active and finish normal temporary cleanup.
 
-No part of the right side runs before step 2. So each form does what it
-does in a declaration:
+Only the `old` operands run before step 1. After cleanup the rest of
+the right side follows the same rules as a declaration.
 
 | Right side | What runs, after the old value has gone |
 |---|---|
@@ -1589,12 +1590,16 @@ relocated into its field.
 Everything else follows from the rules of a local. A borrowed receiver
 observes `t`, and `&(old text)` is its address, good until the end of the
 statement. In the third row the destination is not free yet, so the new
-value waits in its hidden local, and that costs one relocation. An arm of a
-`?:` that is marked is such a local too: both arms run first, and the
-selected one is copied or relocated.
-`old` may stand in every expression, and it always runs first in its full
-expression: in each update of a `for` loop, `cursor = (old cursor).advance()`
-steps the loop.
+value waits in its hidden local, and that costs one relocation. In a
+`for` loop, `cursor = (old cursor).advance()` runs its marked operand
+at the start of each update.
+
+**A guard can be inside `old`.** `consume(old c ? A(1) : A(2))` tests
+`c` early and builds only the selected value. The parameter can hold
+even a non-relocatable `A`. Putting `old` in either value arm instead
+is an error, as is placing it in the right operand of `&&` or `||`
+([err-guarded-old](diagnostics.md#err-guarded-old)). Put a statement
+inside an `if` to guard the entire operation.
 
 Basic assignment stays read-then-store, including self-assignment. Compound
 assignments are unchanged. Advanced assignment has type `void` and cannot be
@@ -1627,10 +1632,18 @@ self.name = Text(old self.name.size()); // Valid: the size is read first.
 ```
 
 The compiler adds no implicit address test or copy-first fallback. Ordinary
-typing, permission, and moved-value checks still apply. Implementations may
-warn about obvious self-aliasing, overlap, or dependencies, but these are not
-required errors. Optional sanitizers do not change the language contract.
+typing, permission, and moved-value checks still apply. The second line
+should get [warn-read-after-drop](diagnostics.md#warn-read-after-drop).
+Optional sanitizers do not change the language contract.
 Undefined behavior need not produce a runtime error or crash.
+
+Saving the whole field by moving it out leaves an empty slot for
+cleanup. In `self.buffer = grow(old self.buffer);` that cleanup is
+undefined behavior ([warn-old-move](diagnostics.md#warn-old-move)).
+For a writable Advanced field in stable storage, use
+`init_at(&self.buffer, grow(old self.buffer));`. A whole tracked local
+in `buffer = grow(old buffer);` is already Inactive at assignment and
+has no such cleanup.
 
 Even different object addresses can be unsafe. The right side must not need
 a resource that is destroyed with the old destination:
@@ -2298,7 +2311,8 @@ The conditional operator produces a value. For live, writable Advanced locals,
 `(condition ? first : second).size()` transfers the selected value to a
 temporary, calls its method, and destroys the temporary at the semicolon. Both
 original locals are then MaybeActive, so later named use is rejected. Compilers
-are encouraged to warn about this form (HUC0 specification section 8.4).
+are encouraged to issue
+[warn-conditional-move](diagnostics.md#warn-conditional-move).
 
 For a borrowed `size` receiver, observe one without transferring it using either
 form:
@@ -2722,6 +2736,9 @@ The compiler must reject:
   that holds an `old` operand beside another argument;
 - an `old` inside the operand of another `old`, and `old` before an operand
   of the type `void`;
+- an `old` marker anywhere inside the right operand of `&&` or `||` or
+  either value arm of `?:` within one full expression, even with a
+  constant condition ([err-guarded-old](diagnostics.md#err-guarded-old)).
 - `mut` before a parameter of a fieldwise init (section 4);
 - `[result]` on a field, a global, or a parameter; in a function whose
   result type is `void` or `never`; on a local whose type is not the
@@ -2767,27 +2784,19 @@ The compiler must reject:
 - `[abstract]` or `[override]` on `drop`, or `[virtual]` on a `drop` in a
   plain structure, in a leaf, or below a `drop` that is already virtual.
 
-Useful warnings include:
+The [ten default warnings](diagnostics.md#default-warnings) cover
+lifetime hazards that can pass these checks. Section 8.4 of the
+[specification](huc0-specification.md#84-warnings-and-checking-builds)
+defines the defaults. A warning can be disabled.
 
-- a `copy` method that returns or embeds a raw resource address from the
-  source;
-- a `drop` that manually destroys an automatically destroyed field;
-- extraction that leaves an inactive field or element reachable by cleanup;
-- obvious self-assignment or overlap through a place that is not a tracked
-  local, and a right side that names such a destination outside an `old`
-  operand;
-- retaining a raw observer across value relocation or destruction;
-- placing a known self-addressing inline type that is not `[norelocate]` in a
-  relocating container;
-- `?:` selecting a named Advanced value into a temporary that is only observed
-  or discarded;
-- `drop_at` through a pointer to a virtual `[base]` structure that has no
-  virtual `drop`;
-- `init_at` given the address of the base part of a virtual structure;
-- an Advanced `take` whose source is its destination, or is written as a
-  path through it.
-
-Warnings do not turn HUC into a memory-safe language and may be disabled.
+Further warnings include [warn-shallow-copy](diagnostics.md#warn-shallow-copy)
+when a copy shares a raw resource,
+[warn-field-drop](diagnostics.md#warn-field-drop) when `drop` destroys
+a field that still has automatic cleanup, and
+[warn-self-relocation](diagnostics.md#warn-self-relocation) for storing
+an address-dependent object in a relocating container. See
+[other warnings](diagnostics.md#other-warnings) for the conditions and
+exceptions.
 
 ## 16. Backend requirements
 

@@ -639,6 +639,15 @@ printing time. The printer then makes each target explicit:
   printer keeps the type of every argument of a structure with several
   inits: a compiler value prints with its suffix, and a function value or a
   typed null prints inside `as<T>(...)` (HUC1 specification section 5.12.6).
+- **Early operands.** Keep each `old` in its prepared position, in
+  source order within the same full expression. If an inner compiler
+  expression becomes a literal, print it inside the same marker.
+  Canonical names for the same global must preserve path matching.
+  Even when [warn-old-move](../huc0/diagnostics.md#warn-old-move)
+  suggests `init_at`, print the written assignment. On a path where
+  the field still holds a value, changing the operation could lose a
+  destructor. Check the guard restriction at the insertion site
+  (HUC1 specification section 5.8).
 - **Result locals.** A local marked `[result]`, its mark, and each
   `return` are printed as they stand, in their block. The scope rule
   depends on the block, so the printer does not move the declaration, and
@@ -1334,15 +1343,17 @@ there.
 
 ### 5.4 Reporting a cycle
 
-A query about an incomplete type is an error even when the types depend on
-each other in a cycle. No answer is assumed. The error shows the query and
-the chain that reached it, innermost first:
+A query about an incomplete type is an error even when the types depend
+on each other in a cycle.
+[err-completion-cycle](diagnostics.md#err-completion-cycle) shows the
+query and the chain that reached it, innermost first.
 
 ```text
-error: cannot evaluate is_copyable<Node>() while Node is incomplete
-  note: this condition decides whether Vector<Node> declares copy
-  while preparing Vector<Node>
-  requested by the children field of Node
+error [err-completion-cycle]
+  completing 'Node' depends on its own unfinished copyability
+note [note-dependency] 'Vector<Node>::copy' requires 'is_copyable<Node>()' here
+note [note-specialization] while preparing 'Vector<Node>'
+note [note-dependency] 'Node.children' requires 'Vector<Node>' here
 ```
 
 ## 6. At most 512 active compile-time calls
@@ -1386,7 +1397,8 @@ compile-time data counts the same way: destroying a compile-time linked list
 whose `drop` destroys the next node uses one frame per node, and copying the
 section 5.3 tree uses two per level.
 
-The error names the limit and the attempted call. It then lists the active
+[err-eval-call-depth](diagnostics.md#err-eval-call-depth) names the
+limit and the attempted call. It then lists the active
 frames from the innermost out, each with its function or specialization and
 call site, and ends with the evaluation or insertion that started the chain.
 The default diagnostic shows the 5 innermost and 5 outermost frames and

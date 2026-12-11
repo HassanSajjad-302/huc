@@ -444,10 +444,11 @@ A tracked root is Inactive while its right side is evaluated. So a use of the
 root there is a required error, outside an `old` operand: `x = x`,
 `x = copy x`, and `x = wrap(x)`. For a destination that is not a tracked
 root, same-storage or overlapping Advanced assignment is undefined behavior,
-even when directly written. No diagnostic or runtime alias check is required
-there. Optional warnings may help, but must not turn these otherwise
-well-typed forms into required errors. Basic assignment remains unchanged,
-including self-assignment. The right side and cleanup must not use resources
+even when directly written. No runtime alias check is required. Use
+the [default warnings](huc0/diagnostics.md#default-warnings) for
+visible cases. They leave otherwise well-typed programs valid.
+Basic assignment remains unchanged, including self-assignment.
+The right side and cleanup must not use resources
 invalidated by destination destruction.
 
 Relocation from a tracked root into an indirect destination makes that source
@@ -490,8 +491,9 @@ HUC0 accepts direct moves from `pointer->field`, `value.field`, and
 `items[index]` with exactly the permissions and cleanup behavior of
 `*(&place)`. It does not track partially inactive aggregates or disable
 enclosing-object cleanup. Fixed fields and read-only access remain invalid
-Advanced sources. Lifetime hazards after extraction are unchecked even when
-visible in source; optional warnings must not become required errors.
+Advanced sources. The warning for a visible move before assignment
+cleanup is [warn-old-move](huc0/diagnostics.md#warn-old-move).
+The extraction remains unchecked.
 
 Implement unary `take` in both parsers. Basic `take` is an ordinary read:
 the source stays unchanged, including fixed values and raw pointers, and no
@@ -569,8 +571,10 @@ Require complete runtime elements and representable target layout. Size is
 
 Array literals initialize exactly `N` elements. Use an expected array type
 when available, otherwise infer a default from the elements. There is no
-pointer decay, `T[N]()` spelling, or repeat literal. Indexing produces an
-element place with unchecked bounds. Default initialization and explicit
+pointer decay, `T[N]()` spelling, or repeat literal. An element requires
+`0 <= i < N`. Direct `&a[i]` also accepts `i == N`, including a
+computed index. Form the pointer with no element load or runtime test.
+Default initialization and explicit
 cloning proceed in increasing index order; destruction uses decreasing order.
 Advanced literal assignment destroys the old elements, and then finishes each
 new element in turn. Basic array assignment evaluates the whole value
@@ -1650,8 +1654,10 @@ Implement:
 - source buffers and stable source IDs;
 - UTF-8 byte-position tracking with ASCII identifiers initially;
 - line/column lookup;
-- structured diagnostics with stable codes, named arguments, and primary and
-  secondary spans;
+- structured diagnostics with stable codes, named arguments, and primary
+  and secondary spans. Generate the shared C++20 message table from
+  [Diagnostics.td](../include/huc/common/Diagnostics.td) using the
+  [documented commands](README.md#diagnostic-messages).
 - strong typed IDs across pass boundaries;
 - a separate internal-error reporter with pass/item/origin context;
 - host nesting guards for recursive compiler operations;
@@ -1969,6 +1975,10 @@ Implement:
   fixed local, and the two statements that set the active flag;
 - destroy-first Advanced assignment: the `old` operands, the cleanup, and
   then the initialization, with no other plan of the right side;
+- the guard check before folding and the warning evidence described in
+  [section 12.1.1](compiler-architecture.md#1211-evidence-for-default-warnings).
+  Preserve resolved source paths, slot origins and target layout facts
+  for these checks.
 - direct construction within one function and
   relocatability-aware call handovers;
 - fixed bitwise relocation of Advanced values with no user transfer hook;
@@ -2029,11 +2039,14 @@ Acceptance:
   factories that need the old destination. `old` is accepted only right
   after the opening parenthesis of a parenthesized expression or of an
   argument list, and it marks the whole expression in those parentheses;
+- a marker inside the right operand of `&&` or `||` or either value arm of
+  `?:` is a required error within that full expression, including under
+  a constant guard. A conditional inside the marker still short-circuits.
 - Basic self-assignment works without an identity branch;
 - a tracked root in the right side of its own Advanced assignment is a
   required error, outside an `old` operand. Through a destination that is
   not a tracked root, self-assignment and dependent arguments have no
-  required errors; optional warnings are allowed. Do not execute these
+  required errors. Check the recommended warnings. Do not execute these
   invalid cases expecting a particular crash or output;
 - relocation into an indirect destination leaves its named source Inactive,
   not MaybeActive;
@@ -2295,6 +2308,13 @@ Acceptance:
 - mutable globals, runtime memory, `let1 mut` names, and arbitrary foreign calls
   cannot be evaluated through an ordinary function, though it may change a
   `let1` object through a pointer it receives;
+- for `&a[i]` evaluate both operands once. Allow `i == N` and diagnose
+  an executed read or write through the end. Check actual byte offsets,
+  target alignment, and lifetime even when static warnings are off.
+- distinguish the warning on a prepared field move from
+  [err-eval-empty-drop](huc1/diagnostics.md#err-eval-empty-drop) on
+  the executed path. A later `old` operand that rebuilt the field leaves
+  one owner to destroy. An ordinary restored field is live again.
 - null, dangling, out-of-bounds, uninitialized, and inactive-slot accesses,
   pointer-to-integer conversion, and ordering of unrelated pointers are
   diagnostics with the evaluation call stack;
@@ -2573,6 +2593,13 @@ internal error. C code-generation, unsupported-feature, changed-input, and
 toolchain failures retain their ordinary diagnostics; do not classify them
 only by whether they occurred after staging.
 
+Use the [runtime messages](huc0/diagnostics.md) and
+[staging messages](huc1/diagnostics.md) for user reports. The combined
+driver presents the same shared warning once at its mapped source
+location. It retains distinct insertion or specialization origins and
+every executed evaluator failure. Standalone lowering checks the text
+with its own settings.
+
 Original and generated text use separate immutable buffers. Insertion changes
 logical parse order, not earlier source offsets. A node can have multiple
 spans, such as a generated loop header with an original body. Imports also
@@ -2636,6 +2663,10 @@ in ordering that affect program behavior.
 Include:
 
 - import cycles;
+- [err-guarded-old](huc0/diagnostics.md#err-guarded-old) on a marker
+  anywhere inside a short-circuited right operand or either value arm,
+  including `q && ((old f()) || r)`, a nested argument, a literal guard,
+  and a marker introduced by a builder. Check both reported locations.
 - an unknown, misplaced, conflicting, or out-of-range attribute, including
   one produced by a `#` entry; `&` on a bit-field or an under-aligned packed
   field; `pack` below an explicit alignment, directly or through a wrapper;
@@ -2678,8 +2709,8 @@ Include:
 - invalid initializers and ineligible Advanced sources in `init_at`;
 - overloads or first-class uses of either lifetime intrinsic;
 - attempts to use former address-taking or `std::` intrinsic spellings;
-- `ptr_as` with incorrect arity or a source/target pair outside the three
-  supported pointer/pointer and pointer/`usize` cases;
+- `ptr_as` with incorrect arity or a pair outside the raw-pointer, plain
+  function and `usize` conversions of HUC0 specification section 5.5;
 - zero or invalid array counts, layout overflow, recursive inline layout,
   literal count/type mismatches, and unsupported element copying;
 - the errors of the result local (section 13.10);
@@ -2757,6 +2788,54 @@ Include:
 - invalid C-linkage structures, arrays, and phase types,
   opaque handles, variadics, or `never` parameters.
 
+#### Diagnostic cases
+
+Use compile-only fixtures for unchecked runtime violations. Check one
+primary code, the arguments and the relevant notes. Run each positive
+case with default settings and with the warning disabled. The required
+errors and the meaning of each valid program must stay the same.
+
+| Code | Trigger | Control |
+|---|---|---|
+| [warn-read-after-drop](huc0/diagnostics.md#warn-read-after-drop) | `self.name = Text(self.name.size());` | Save the size, or read a finished new field |
+| [warn-init-at-read](huc0/diagnostics.md#warn-init-at-read) | `init_at(&item, Item(item.id));` | Mark the scalar read with `old` |
+| [warn-take-after-drop](huc0/diagnostics.md#warn-take-after-drop) | `*p = take p->node->next;` | Finish a valid `take` before releasing the node |
+| [warn-self-address](huc0/diagnostics.md#warn-self-address) | An init publishes a field address in a global | Declare the enclosing type `[norelocate]` |
+| [warn-result-alias](huc0/diagnostics.md#warn-result-alias) | `table = rebuild(old &table);` | `table = rebuild(&(old table));` for a tracked local |
+| [warn-old-move](huc0/diagnostics.md#warn-old-move) | `self.buffer = grow(old self.buffer);` | A whole tracked local, a Basic copy, `old copy`, `old take`, or a proven refill |
+| [warn-global-order](huc0/diagnostics.md#warn-global-order) | Two direct calls reach a later global, including a recursive call graph | An earlier global or only an unresolved indirect call |
+| [warn-empty-cleanup](huc0/diagnostics.md#warn-empty-cleanup) | `drop_at(&file);` before active cleanup at exit, explicit drop or assignment | A rebuild, a cancelled cleanup, or a path that ends in `never` |
+| [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) | On an aligned `u8[16]`, an eight-byte word requiring alignment eight at offsets 4, 12 and 16 | Offset 8 fits. Casting or forming the end alone uses no bytes |
+| [warn-return-local-address](huc0/diagnostics.md#warn-return-local-address) | Return `&n` for a by-value parameter, a pointer to an owned receiver's field, or a local array address on one arm | Return a pointer parameter or the address of a borrowed receiver's field |
+
+- Check moves on both sides of a call boundary. With `grow(old x.f)`
+  and `(old grow(x.f))` the cleanup has a different position relative
+  to the call. Include an owned receiver inside the marker and one
+  taking a saved receiver. Repeat for a global named through an alias
+  and its canonical name, a repeated index and an indirect slot.
+  `extend((old x.f), 1)` and `extend((old x.f), (old 1))` both warn
+  when assigned back to the field. A folded literal makes no difference.
+- Follow two slots through one function. Rebuild one through a fixed
+  pointer, leave the other empty and identify the second at cleanup.
+  Cover an opaque helper that can use a previously saved pointer,
+  a destructor that may refill the slot, cancellation on only the empty
+  branch, and a flag set back to true without a rebuild.
+- Repeat the byte cases for `init_at`, `drop_at` and scalar loads and
+  stores. Test pointer arithmetic before and after a cast, exact fit,
+  and weak base alignment alone. In an aligned `u8[12]` at offset 8,
+  specialize for `u32` and `u64`. Only the latter exceeds capacity.
+  Run a dynamic case in the evaluator and check its stack.
+- Prepare the `renew` example from HUC1 specification section 5.8
+  for Basic, relocatable Advanced and non-relocatable types. Check
+  discarded phase branches, separate generation sites, preservation
+  of all markers, a single report in a combined build and an independent
+  warning on the printed text. Only an executed invalid cleanup gets
+  the evaluator error, with or without the warning.
+- For [warn-array-bounds](huc0/diagnostics.md#warn-array-bounds),
+  compare `&a[N]` with `&a[-1]`, `&a[N + 1]`, a value read at `a[N]`
+  and `&a[N].field`. Check inactive arrays and under-aligned fields
+  still get the required address or state error.
+
 ### 13.4 Execute tests
 
 Verify LLVM IR, compile to objects, link, and test the implemented subset:
@@ -2793,13 +2872,23 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - slot-address round trips and byte access without extra ownership operations;
 - conditional relocations;
 - Basic-value binding and assignment;
-- explicit copy and destroy-first assignment: the old value goes before every
-  part of the right side, and an `old` operand runs before that;
-- the hidden local of `(old e)`: it ends with the full expression, also in
-  an update of a `for` loop and in a branch that does not run; where the
-  form is itself a by-value argument, it binds early and the parameter
-  receives it at call entry. `&(old x)` is valid until the statement ends.
-  A marked arm of a `?:` is copied or relocated when selected;
+- explicit copy and destroy-first assignment. After the `old` operands
+  run, destroy the old value before evaluating the rest of the right side.
+- the hidden local of `(old e)` ends with its full expression, including
+  a `for` update. A by-value argument binds early and the parameter
+  receives it at call entry. `&(old x)` lasts until the statement ends.
+- the left operand of `&&`, a conditional's test and a whole guarded
+  expression inside `old`. For `(old p != null && p->ready())` with
+  null `p`, skip the call. A skipped `if` body moves no value.
+  Test a saved size with a flag changed by the old destructor.
+- for [array addresses](huc0/examples/arrays.huc0), compare `&a[i]`
+  at a computed length with `&a[0] + N`. Count each operand once.
+  Cover fixed and writable arrays, nested rows, and structure elements.
+- test the later marked refill in architecture section 12.1.1. Count
+  one destruction of the replacement before the outer call. Test
+  `init_at` with a saved index and `old take` with its default cleanup.
+  Inspect checking-build fills after transfer to separate storage,
+  and verify that coalesced live storage receives no fill.
 - cleanup order with `old`: in `(old Guard(make_text().view())).inspect();`
   the text is alive while `inspect` runs, and the guard is destroyed before
   the text, as in the same line with no `old`; in

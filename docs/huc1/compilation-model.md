@@ -828,7 +828,8 @@ module app.common;
 let mut hits: i32 = 0; // Error: a second definition in the same owned namespace.
 ```
 
-The diagnostic should show both definition locations. The declaration
+[err-duplicate-name](../huc0/diagnostics.md#err-duplicate-name) should
+show both definition locations. The declaration
 registry is shared even though source lookup environments are separate.
 An ordinary declaration added by a different module would already fail the
 foreign-namespace rule in section 6.4, even without a name collision.
@@ -1367,8 +1368,9 @@ Every package that uses `hash<Point>` depends on the package that declares
 #### Two files cannot clash unseen
 
 Two specializations clash when both match one request and neither is more
-specific. HUC1 specification section 1.3 makes such a request an error. Without
-the left-to-right condition, two files that do not know about each other
+specific. HUC1 specification section 1.3 rejects the ambiguous request
+([err-ambiguous-specialization](diagnostics.md#err-ambiguous-specialization)).
+Without the left-to-right condition, two files that do not know each other
 could clash. Suppose `library.pick` declares
 `pub fn pick<T: auto, U: auto>() -> i32`, and two other files reopen its
 namespace:

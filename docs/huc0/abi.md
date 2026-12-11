@@ -1,37 +1,27 @@
 # HUC0 ABI
 
-An ABI is what compiled code agrees on below the source text: how a value
-is laid out in memory, and how a call hands over its arguments and gets
-its result. This document describes the ABI of HUC0. Most of it is about
-calls, because that is where the value model of HUC0 decides the cost.
-Its second half compares HUC0 with C, C++, and Rust.
+An application binary interface (ABI) describes how compiled code lays
+out values, passes arguments, and returns results. HUC0 specifies the
+observable lifetime of each value. The compiler chooses a private
+calling convention for calls between HUC functions. Calls to C and
+`callconv(c)` functions use the target's C convention. GPU entry points
+use the target's kernel convention.
 
-Three things hold for the whole document:
-
-- **The calling convention is private.** HUC0 code calls HUC0 code by a
-  convention that belongs to the compiler. One compiler builds the whole
-  program, so nothing outside depends on that convention, and it may
-  change from one release to the next. The specification lists
-  "a stable HUC-to-HUC binary ABI" as future work
-  (HUC0 specification section 11). Three kinds of call have a fixed
-  convention. A call to C, and a function marked `callconv(c)`, use the
-  C convention of the target. A GPU entry point, marked
-  `callconv(gpu_kernel)`, uses the kernel convention of its GPU.
-- **It has two sources.** Some parts follow from rules of the language,
-  and every compiler must keep them. Other parts are choices of the
-  compiler plan. Section 3 says which is which.
-- **No HUC0 compiler exists yet.** The numbers in sections 5 to 8 come
-  from small C programs that stand for the code that a HUC0 compiler
-  would emit. Section 9 gives the method.
+The HUC0 measurements below use **C models of the planned lowering**.
+The other columns come from compiling C, C++, and Rust probes.
+[Section 6.4](#64-assignment-order-in-t1-and-t4) isolates assignment
+order with a standalone example. [Section 9](#9-how-the-numbers-were-measured)
+gives the measurement method.
 
 ## 1. Summary
 
-HUC0 separates ownership from transport. The callee owns its by-value
-parameters, and `drop` does not force a small relocatable owner into memory.
-A non-relocatable object, on the other hand, keeps its construction address
-even if it would otherwise fit in one register. The [language rules](huc0-specification.md)
-specify when pointers may be used; neither source code nor the C ABI depends
-on the private choice of registers or memory.
+The callee owns its by-value parameters. A four-byte file handle with
+a `drop` can travel in a register. A non-relocatable object of the same
+size keeps its construction address and travels by address. Returning a
+relocatable value can invalidate pointers into it even when no bytes
+move. These distinctions matter both for the code a compiler can emit
+and for the pointers a program can use after a call.
+[HUC0 value transfer](huc0-specification.md#62-destructive-relocation-initialization)
 
 ## 2. What belongs to the ABI
 
@@ -40,14 +30,12 @@ on the private choice of registers or memory.
 | Sizes, alignment, and field offsets | Fields in declaration order, with the alignment and padding of the target. `align`, `pack`, and `bits` change them | HUC0 specification sections 4.6, 4.9.5, and 4.9.6 |
 | A base part | Laid out as a first field, at offset 0 | HUC0 specification section 4.10.3 |
 | A virtual structure | One hidden pointer at offset 0, and one read-only table for each structure | HUC0 specification section 4.10.3, and section 13.8 of the [compiler architecture](../compiler-architecture.md) |
-| A function value | A plain one is a code address. A `fn [virtual]` one is a table offset of 32 bits | HUC0 specification section 4.11, and section 13.9 of the compiler architecture |
+| A function value | A plain one is a code address. A `fn [virtual]` value occupies 32 bits. The native plan encodes the byte offset plus one, reserving zero for null | HUC0 specification section 4.11.10 and [compiler architecture section 13.9](../compiler-architecture.md#139-function-values) |
 | A call between HUC0 functions | Section 3 of this document | Partly by the language, partly by the compiler plan |
 | A call to C, and a `callconv(c)` function | The C convention of the target, as Clang classifies it | [C integration](c-integration.md), sections 5.1 and 6.2 |
 | A GPU entry point | A function marked `callconv(gpu_kernel)` has the kernel convention of its GPU target. HUC0 code cannot call it directly | HUC0 specification section 4.9.7 |
 | Symbol names | Not fixed. Only `main` and a function that is exported to C need a name outside the program | Section 13.5 of the compiler architecture |
 | Exceptions | None. No HUC0 function is left by unwinding | HUC0 specification section 11 |
-
-The rest of this document is about the fifth row.
 
 ## 3. How a value crosses a call
 
@@ -59,17 +47,30 @@ The rest of this document is about the fifth row.
   their parameters at call entry, after all arguments have been bound.
   Relocatable results are handed over at each return, before other cleanup.
   Earlier pointers into the handed-over value must not access it afterward.
-- A marked relocatable local ends at handover without destruction. A marked
-  non-relocatable local occupies the caller's place. Other locals' cleanups
+- A relocatable local marked `[result]` ends at handover without destruction.
+  A marked non-relocatable local occupies the caller's place. Other cleanups
   may change the result, and the caller must receive a live object.
   Returning an unmarked local follows the ordinary copy or relocation rules.
 - A call returning a relocatable non-scalar reserves its result storage.
-  Before return, the result and pointers derived from it may access it;
-  during remaining cleanup nobody may. Basic assignment's RHS uses a separate
-  result, not the live LHS. A scalar result reserves no storage.
+  Before return, the callee may access live parts through the result or
+  pointers derived from it. During the remaining cleanup nobody may
+  access the result. Basic assignment evaluates its right side in a
+  separate result while the left side stays live. A scalar result
+  reserves no caller storage.
 
-See HUC0 specification sections 6.2 and 7.8 and
-the [handover examples in the programming guidelines](guidelines.md#handover-a-factory-return-can-invalidate-a-pointer-one-call-earlier).
+For a relocatable Advanced `Table`, the position of `old` decides what
+the factory may read. Suppose `rebuild` reads the table it receives by
+pointer and returns an independent replacement.
+
+| Assignment to a mutable local | What the factory receives | Where the call returns its result |
+|---|---|---|
+| `table = rebuild(old &table);` | A pointer to the destination. Reading through it during the call is undefined | The reserved destination `table` |
+| `table = rebuild(&(old table));` | A pointer to the live owner moved into a hidden local | The vacated destination `table` |
+| `table = (old rebuild(&table));` | A pointer to the original live table | A separate replacement, later relocated into `table` |
+
+See HUC0 specification sections 6.2 and 7.8, and the
+[handover examples](guidelines.md#32-a-call-hands-a-fresh-value-over) in
+the programming guidelines.
 
 ### 3.2 The private native convention
 
@@ -122,8 +123,8 @@ int peek(const char *path) {
 }
 ```
 
-With `[norelocate]` on `File`, the value travels through an address
-instead. `peek` passes the address of `f`, and the `File` is built there:
+With `[norelocate]` on `File`, `peek` passes the address of `f` and
+`open` builds the file there.
 
 ```c
 void open(File *result, const char *path) {
@@ -131,10 +132,10 @@ void open(File *result, const char *path) {
 }
 ```
 
-Passing an existing mutable local `file` to `finish(file)` relocates its
-value into the by-value parameter. The parameter now owns the handle. The
-caller's local is Inactive and can be initialized again, for example by
-`file = open(path);`. A pointer saved to the caller's storage can still
+For the original **relocatable** `File`, passing an existing mutable
+local to `finish(file)` relocates its value into the by-value parameter.
+The parameter now owns the handle. The caller can initialize the Inactive
+local again with `file = open(path);`. A pointer saved to its storage can
 be used to construct a new object there. The compiler may reuse that storage
 for the parameter only if the program cannot observe the difference
 (HUC0 specification sections 6.2 and 6.4).
@@ -145,9 +146,13 @@ For a marked relocatable local the compiler may build directly into a
 register result, into the result address, or in its own storage first.
 For a scalar whose address is taken, for example, it may need an addressable
 local and then load the result. Source-level lifetime at return is the same.
-For an indirect relocatable aggregate result the backend may mark the result
-address `noalias`; publication of a result-derived pointer is still allowed.
-Do not infer `nocapture`, or either guarantee for a non-relocatable result.
+For an indirect relocatable aggregate result, the backend may mark the
+hidden pointer **parameter** `noalias`. A helper may receive a pointer
+derived from the result, even via a global, so an additional guarantee
+against capture requires its own proof. A non-relocatable result permits
+independent aliases to reach the live object. The compiler needs a
+separate reason to promise exclusive access there.
+[LLVM parameter attributes](https://llvm.org/docs/LangRef.html#parameter-attributes)
 
 ## 4. The rules beside C, C++, and Rust
 
@@ -158,20 +163,21 @@ layouts and targets have their own classifications.
 | Question | HUC0 | C | C++ | Rust |
 |---|---|---|---|---|
 | Who fixes the convention | The compiler. It is private | The platform | The platform, with the Itanium C++ ABI on these targets | The compiler. It is private, and it may change with each release |
-| A structure of up to two words, with no cleanup | Registers if relocatable and register-eligible; otherwise by address | In registers | In registers | In registers |
-| A structure of up to two words, with cleanup | Registers by the same rule if relocatable; otherwise by address | — | Through an address. The `trivial_abi` mark of Clang turns that off for one type | In registers |
+| One or two naturally aligned integer words, plain record | Registers for the tested relocatable layouts | In registers | In registers | In registers |
+| The same layouts with cleanup | Same classification if relocatable. Non-relocatable values travel by address | — | The ordinary owners use an address. Clang's `trivial_abi` owners use registers | In registers |
 | A three-word integer structure as an argument | The address of a parameter place that the caller filled | The caller copies it to the stack, or to a place whose address it passes | As C. With cleanup: the address of a temporary | The address of a place |
 | Who ends a by-value argument | The called function | — | The caller, after the call. With `trivial_abi`: the called function | The called function |
-| A move | A copy of the bytes. The source gets no cleanup | A copy of the bytes | A move constructor runs. The source stays alive, and its destructor runs later | A copy of the bytes. The source gets no cleanup |
-| The place of a result | Reserved for a relocatable aggregate; independent aliases allowed for a non-relocatable result | The function's alone | The function's alone | The function's alone |
-| A fresh value is built in its final place, across calls | Promised for non-relocatable values only | — | Promised since C++17, except for a value in registers | Not promised |
+| Transfer of an existing owner into a parameter | Destructive relocation. The source slot becomes inactive | A struct copy leaves the source intact | These owners have move constructors. The source remains an object and its destructor runs later | A move deinitializes the source place |
+| Indirect aggregate result in the probes | Relocatable results reserve the destination. A non-relocatable result permits independent access once live | Clang emits a `noalias` result pointer | Clang emits a `noalias` result pointer | rustc emits a `noalias` result pointer |
+| Address of a fresh result across calls | Guaranteed for non-relocatable values | — | Same-type prvalues initialize the result directly. Eligible trivial types permit extra transport temporaries | No address guarantee |
 | A returned local is built in the caller's place | Promised for a non-relocatable local marked `[result]` | Up to the compiler | Allowed, never required | Not promised |
-| `x = make();` for an owning type | The old value is ended. Then the new one is built in `x` | — | `make` builds a temporary. Then the assignment operator of the type runs | `make` runs. Then the old value is ended, and the bytes are moved in |
+| `x = make();` for the owning types in the probes | Destroy the old value, then receive the factory result in `x` | — | The factory builds a temporary. The move assignment operator chooses when to release the old resource | Evaluate the replacement, drop the old value, then move in the replacement |
 | Unwinding | None | None | Exceptions | A panic unwinds, or it ends the program |
 
-- **`trivial_abi` is a mark of Clang,** and no part of the C++ standard.
-  It says that a type may be moved by a copy of its bytes when it is
-  passed, and that the called function ends it.
+- **Clang's `trivial_abi`** permits eligible classes to use the underlying
+  C calling convention. For these owners the callee destroys the
+  by-value parameter. The attribute can also permit omission of a copy
+  constructor call. [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html#trivial-abi)
 - A HUC0 owner need not opt in to register transport. Its relocatability and
   layout, not whether it has a destructor, decide the native classification.
 
@@ -179,18 +185,25 @@ layouts and targets have their own classifications.
 
 ### 5.1 How a structure travels
 
-The probes are functions that take or return one structure. The table
-shows the signature that each compiler gave each function, as its LLVM
-code has it.
+Each probe takes or returns a single record. The tables classify its
+LLVM signature. Register eligibility describes these isolated probes.
+A longer signature can exhaust the available argument registers.
 
 - **R:** in registers.
 - **S:** the caller copies the bytes to the stack.
 - **A:** the caller passes an address.
-- **A\*:** a result address that the compiler marks as the function's
-  alone.
+- **A\*:** a hidden result pointer marked `noalias` in the probe, or
+  eligible for that attribute in the HUC plan.
 
-Each cell is x86-64 / AArch64 / RISC-V 64. The HUC0 column describes
-relocatable examples under section 3; it is a plan, not compiler output.
+For example, Clang lowers the plain three-`i64` parameter on x86-64 to a
+`byval` pointer to a stack copy (**S**). On AArch64 and RISC-V 64 it
+passes an ordinary address (**A**). The result on all three uses a
+`noalias` pointer with `sret` (**A\***). The two attributes express
+different facts. `sret` identifies result storage and `noalias` describes
+access through the pointer. [LLVM parameter attributes](https://llvm.org/docs/LangRef.html#parameter-attributes)
+
+Each cell is x86-64 / AArch64 / RISC-V 64. The HUC0 column applies the
+planned convention in section 3 to relocatable examples.
 
 As a by-value parameter:
 
@@ -238,8 +251,9 @@ section 5.1 and through an address on Windows x64.
 
 ### 5.3 Who ends a by-value argument
 
-The table counts the places where the cleanup function is called: in
-the caller, and in the called function.
+The table counts **static call sites** for `int_free` in H4 and
+`buffer_free` in T2. A conditional call site counts once whether or
+not a given execution reaches it.
 
 | A by-value argument | Calls of its cleanup | HUC0 | C++ | C++ with `trivial_abi` | Rust |
 |---|---|---|---|---|---|
@@ -248,17 +262,21 @@ the caller, and in the called function.
 | An existing `Text` (row T2) | In the caller | 0 | 2 | — | 0 |
 | An existing `Text` (row T2) | In the called function | 1 | 0 | — | 1 |
 
-- **In C++ the caller ends the argument.** With `trivial_abi`, in Rust,
-  and in HUC0 the called function does.
-- **C++ ends two objects for one moved value.** In row T2 the caller
-  moves a local into the argument. It then ends the argument, and later
-  the local that it moved from. HUC0 and Rust end one object.
+- In H4, ordinary C++ puts the cleanup in the caller. The other
+  three probes put it in the callee.
+- In T2, the C++ caller destroys the by-value parameter and the local
+  it moved from. The move constructor clears the local's data pointer.
+  If it stays null, the second destructor skips `buffer_free`. Two
+  sites in the assembly can therefore release just one buffer. HUC0
+  and Rust move out of the local and leave one cleanup in the callee.
 
 ## 6. What a call costs
 
-Each cell counts the instructions of the caller and of each called
-function of the row, on x86-64 / AArch64 / RISC-V 64. The appendix has
-the HUC0 code of each row, and it names those functions.
+Read each triple as **x86-64 / AArch64 / RISC-V 64**. A cell counts
+static assembly instructions in the functions named for the row in the
+appendix. It includes both sides of branches and excludes external
+callees. R3 counts one loop body. The [measurement method](#94-what-is-counted)
+defines the counting boundary.
 
 ### 6.1 Small values
 
@@ -284,7 +302,8 @@ the C model's return type to a one-field record makes Clang emit eight
 instructions, including two shifts to clear the upper 32 bits. The
 `trivial_abi` factory also takes eight instructions and the Rust factory
 takes six. All three return the handle in a register. H4, whose field is
-a pointer, has identical counts in all three columns on every target.
+a pointer, has identical counts for HUC0, `trivial_abi`, and Rust on
+every target.
 
 H2 also measures assignment order. On x86-64 the `trivial_abi` version
 opens the new file first and can tail-call `sys_close` on the old handle.
@@ -294,8 +313,9 @@ for `trivial_abi` and 17 each for HUC0 and Rust.
 
 ### 6.2 A value of three words
 
-`Text` owns a buffer: a pointer, a length, and a capacity. It is larger
-than two words, so C++, Rust, and HUC0 all pass it through an address.
+`Text` owns a buffer. Its pointer, length, and capacity occupy 24 bytes
+on these targets. Ordinary C++, Rust, and the HUC0 model pass this
+owner by address.
 
 | Row | Operation | HUC0 | C++ | Rust |
 |---|---|---|---|---|
@@ -320,33 +340,32 @@ than two words, so C++, Rust, and HUC0 all pass it through an address.
 | T6 | C++ | 8 | 11 | 11 |
 | T6 | Rust | 18 | 17 | 18 |
 
-- **T1: HUC0 builds in place.** C++ builds a temporary, runs the move
-  assignment, and ends the temporary. Rust returns into a temporary,
-  ends the old value, and copies.
-- **T2, T3, and T4: HUC0 and Rust have the same counts.** Both pass the
-  address of a place, both move by a copy of the bytes, and in both the
-  called function ends the value.
-- **T2: C++ is behind.** Its caller ends the argument and the local that
-  it moved from (section 5.3).
-- **T3: C++ is ahead.** The called function only reads, and its caller
-  ends the value. In HUC0 and Rust the called function ends it, so that
-  function needs a frame.
-- **T4: C++ is ahead.** Its move assignment stores the new text first
-  and frees the old buffer last, so that free is a jump. HUC0 and Rust
-  end the old value first, and they keep their pointers across that
-  cleanup.
-- **T5: HUC0 is level with a C++ aggregate.** A fieldwise init builds
-  the text in its field. A C++ constructor that takes the text by value
-  moves it once more.
-- **T6: with `[result]`, nothing is copied.** The HUC0 count is one or
-  two instructions below the C++ one. The causes differ by target, and
-  none of them is a rule of HUC0 or of C++ (section 9.6). With no mark
-  the local is relocated at the `return`. Rust copies too.
+- **T1.** The HUC0 model drops the old text and passes the destination
+  directly to the factory. The C++ and Rust probes first receive a
+  temporary. Section 6.4 isolates the effect of that order.
+- **T2 and T3.** The callee consumes its argument in HUC0 and Rust.
+  With an existing local, C++ also accounts for the moved-from local
+  (section 5.3). With a fresh argument the C++ callee can simply load
+  the length and return. The caller runs the destructor.
+- **T4.** The argument already exists when `keep` begins. HUC0 and
+  Rust release the old buffer before installing the new text. Ownership
+  of the new buffer passes to the field. This C++ move assignment
+  installs the new text first, so the release can be a tail call.
+- **T5.** A fieldwise init constructs the text in its field. The C++
+  aggregate matches that count. The constructor taking text by value
+  adds a move.
+- **T6.** The marked model builds directly in result storage. The
+  unmarked model and the measured Rust code transfer the three words
+  from local storage. The heap characters stay in their allocation.
 
 ### 6.3 The place of a result
 
 In R1–R5 the unmarked model builds the local separately. The marked model
 uses reserved result storage for each relocatable aggregate, Basic or Advanced.
+The last column uses the same plain records and explicit helper calls
+compiled as C and as C++. R2 calls `table_drop` followed by `table_init`
+on failure. A C++ class with its own move assignment can give different
+results.
 
 | Row | Operation | HUC0, no mark | HUC0, with `[result]` | C and C++ |
 |---|---|---|---|---|
@@ -355,6 +374,11 @@ uses reserved result storage for each relocatable aggregate, Basic or Advanced.
 | R3 | One round of a loop that changes fields and calls a function | 7 / 8 / 8 | 7 / 8 / 8 | 7 / 7 / 7 |
 | R4 | 16 numbers are computed from an input, 64 bytes | 14 / 9 / 49 | 14 / 9 / 49 | 15 / 9 / 49 |
 | R5 | 4096 bytes are filled by a function in another file | 15 / 15 / 18 | 1 / 1 / 1 | 6 / 3 / 6 |
+
+R2 also changes the source on the failure path. The unmarked function
+returns a fresh `Table(0)` and then cleans up its local. The marked
+function first destroys the failed table and builds `Table(0)` in
+its place. This row measures both placement and cleanup order.
 
 In R5 the marked model avoids a 4096-byte copy. In R3 and R4, ruling out
 independent accesses lets the compiler keep fields in registers or vectorize.
@@ -367,6 +391,82 @@ A guard holds the local's address. Handover at `return` ends the local
 before the guard runs its cleanup, so the compiler may delay the load.
 The whole function takes 15 / 13 / 14 instructions when it loads the
 result before cleanup and 12 / 12 / 11 when it loads afterward.
+
+### 6.4 Assignment order in T1 and T4
+
+**T1 prepares a fresh value.** The following assignments use the same
+HUC calling convention. Assume `x` is a fixed pointer to a live,
+writable `Text`. The factory makes an independent owner and leaves the
+destination storage valid.
+
+| HUC0 statement | Where the factory writes | Instructions on x86-64 / AArch64 / RISC-V 64 |
+|---|---|---|
+| `*x = make();` | The vacated destination, after cleanup | 10 / 12 / 13 |
+| `*x = (old make());` | A separate result, before cleanup | 16 / 18 / 19 |
+
+The first wrapper can end in a tail call. The second needs the new
+descriptor to survive cleanup, then copies its 24 bytes into the slot.
+Both buffers can be live at once. If the old and new buffers each own
+8 MiB independently, their peak live payload is 8 MiB in the first
+order and 16 MiB in the second. This counts requested payload bytes,
+excluding allocator overhead. The extra transfer copies the descriptor
+only. With a 4096-byte inline owner, the corresponding out-of-line
+factory probe instead emits a 4096-byte copy on all three targets.
+
+To reproduce T1, compile this C translation unit to assembly with the
+target and flags in section 9.2. Count `direct` and `prepared`
+separately. Both external functions stay opaque.
+
+```c
+typedef struct { char *data; unsigned long len, cap; } Text;
+void make_text(Text *result);
+void buffer_free(char *data);
+
+static inline void drop_text(Text *t) {
+    if (t->data) buffer_free(t->data);
+}
+
+void direct(Text *dst) {
+    drop_text(dst);
+    make_text(dst);
+}
+
+void prepared(Text *dst) {
+    Text next;
+    make_text(&next);
+    drop_text(dst);
+    *dst = next;
+}
+```
+
+When the new value needs just one number from the old one, saving
+that number before assignment can avoid keeping two owners alive.
+When a copy might read the destination itself, the entire copy needs
+to finish first. [Examples for potentially equal indices](guidelines.md#22-two-indices-may-select-the-same-element)
+
+**T4 receives an existing parameter.** The new text is already in
+`keep` when it executes `h->text = t;`. On AArch64, the HUC model
+emits 16 instructions for `store` and 15 for `keep`. Ordinary C++
+takes 19 and 10 respectively. Its move assignment releases the old
+buffer last, so the callee can finish with a tail call.
+
+HUC can also install the new text before releasing the old buffer.
+
+```huc
+fn keep_late(h: mut Holder*, mut t: Text) -> void {
+    let previous: Text = h->text;
+    init_at(&h->text, t);
+}                               // previous releases its buffer here
+```
+
+With the same caller and parameter convention, the combined count
+changes from **33 / 31 / 35** to **24 / 25 / 26**. The extraction
+empties the field, so ordinary assignment on the next line would try
+to destroy an empty slot. `init_at` fills it directly. This version
+requires a valid move of the old text and a new text independent of the
+old buffer. The old text's destructor runs on `previous` after the field
+holds the replacement. A destructor that observes its own address or
+inspects the holder can distinguish the two programs.
 
 ## 7. What a program can observe
 
@@ -401,9 +501,13 @@ For a marked relocatable local, even the plain store through the saved
 pointer is undefined after handover (HUC0 specification sections 4.9.8,
 6.2, and 6.12).
 
-C++ leaves it to the compiler. This table is from a C++ program that was
-built and run on x86-64. A cell also says where the local was the
-caller's object:
+The C++ version returns a named local. Named return value optimization
+(NRVO) permits construction of that local directly in the result
+object. On x86-64 the probe records the returned number. For class
+types it also checks whether the local's address matched the caller's
+address. The label “the caller's object” denotes a match. The
+“no elision” runs use `-O2 -fno-elide-constructors`.
+[C++ copy elision](https://eel.is/c++draft/class.copy.elision)
 
 | Type of the local | Clang `-O0` | Clang `-O2` | Clang, no elision | GCC `-O0` | GCC `-O2` | GCC, no elision |
 |---|---|---|---|---|---|---|
@@ -415,11 +519,12 @@ caller's object:
 
 - **`Small` has 4 bytes and `Pair` has 16:** both return in registers.
   `Large` has 64 bytes, and `Owner` has a destructor.
-- **Clang and GCC differ for a value in registers,** and both are
-  right. C++ allows a compiler to build the local in the caller's
-  place, and it never requires that
-  ([copy elision](https://eel.is/c++draft/class.copy.elision)).
-- **The optimization level changes nothing here.**
+- For `Small` and `Pair`, Clang returns 2 without an address match.
+  Returning 2 therefore does not establish that the caller and callee
+  observed the same address. C++ permits transport temporaries for
+  eligible trivial types. [C++ temporary objects](https://eel.is/c++draft/class.temporary)
+- For this program, changing `-O0` to `-O2` gives identical results
+  within each compiler. Disabling optional elision changes several rows.
 
 ## 8. Where HUC0 stands
 
@@ -429,7 +534,10 @@ caller's object:
 - **Behind:** the reverse.
 - **Mixed:** ahead on one target, and behind on another.
 
-Row T6 is taken with the `[result]` mark.
+Row T5 uses the constructor-based C++ comparison. T6 uses the marked
+HUC0 model. A dash means that this comparison did not include that
+variant. The ratings apply to the instruction counts of the specified
+functions. A change in model, source idiom, or target can change a rating.
 
 | Row | Against C++ | Against C++ with `trivial_abi` | Against Rust |
 |---|---|---|---|
@@ -463,7 +571,7 @@ shows where a rule of the language decides the cost.
 
 | Tool | Version | Used for |
 |---|---|---|
-| Clang | 24.0.0git, a build of the LLVM main branch | C, C++, and the HUC0 models, on x86-64 |
+| Clang | 24.0.0git, local build at `fcc02241c15c` | C, C++, and the HUC0 models, on x86-64 |
 | Clang | 20.1.8 | The same, on AArch64 and RISC-V 64 |
 | rustc | 1.97.0, with LLVM 22.1.6 | Rust |
 | GCC | 15.2.0 | The second C++ compiler of section 7 |
@@ -481,42 +589,42 @@ targets use Clang 20.1.8.
 
 - **C and the HUC0 models:**
   `-O2 -fno-asynchronous-unwind-tables -fno-stack-protector`.
-- **C++:** the same, with `-std=c++20 -fno-exceptions -fno-rtti`. Each
-  C++ function is `noexcept`, so no code for exceptions is counted.
+- **C++ cost probes** add `-std=c++20 -fno-exceptions -fno-rtti`.
+  Section 7 uses a separate C++20 program at the settings in its table.
 - **Rust:** edition 2021, with `-C opt-level=2 -C panic=abort`,
   `-C codegen-units=1`, and `-C force-unwind-tables=no`. A panic ends
   the program, so no code for unwinding is counted.
-- **No flag touches the frame pointer.** Each compiler keeps the default
-  of the target. Clang and rustc agree on each of the three: no frame
-  pointer on x86-64 and RISC-V 64, and one in each function that calls
-  another on AArch64.
+- **Frame pointers** use each compiler's target defaults.
 
 ### 9.3 The models
 
-- **A HUC0 function is modelled in C.** Register-eligible fields travel as
-  scalars; an indirect result is passed as the first argument and the
-  function returns nothing. The marked indirect-result model gives the
-  address the attributes that its lifetime and access rules support.
+- **HUC0 functions are modeled in C.** Small handles travel as scalar
+  values. For an indirect result the model takes an ordinary first
+  pointer argument and returns `void`. In the marked R1–R5 runs the
+  driver adds `noalias`, `nonnull`, `writable`, `dead_on_unwind`,
+  `dereferenceable(size)`, and `align` to that argument in LLVM IR
+  before optimization. Size and alignment come from the modeled record.
+  Section 6.3 also compares subsets of these attributes in R3.
 - **A scalar is passed as a C scalar.**
 - **A relocation is a copy of the structure.** The source gets no
   cleanup.
-- **The cleanup is the same code in each language:** one test, and one
-  call of an outside function. It is inline at each place where a value
-  ends.
-- **A caller and the function that it calls are in two files.** For
-  Rust they are in two crates. So the compiler cannot look from one
-  into the other.
-- **A function of the system stands outside.** `sys_open`, `sys_close`,
-  `buffer_free`, the constructor of `Text`, and similar functions are
-  declared and never defined. They are not counted.
-- **C++ uses the usual form of an owning type:** a move constructor that
-  empties its source, a move assignment, and a destructor, all inline.
-- **Rust uses a `Drop`,** inline, and functions that are never inlined.
+- **Resource cleanup** in the handle and text probes uses an inline
+  test followed by an external call when the resource is present.
+  The table probes R1 and R2 use external helpers.
+- **The measured callers and callees** are compiled in separate files
+  or Rust crates. Operations such as `sys_open`, `sys_close`,
+  `buffer_free`, and construction of `Text` are external declarations.
+  Only the instructions calling them count.
+- **The C++ owners** use inline move constructors and destructors. The
+  move assignment operators in H2 and T4 install the replacement before
+  releasing the old resource. The Rust probes inline `Drop` and keep
+  the measured function calls out of line.
 
 ### 9.4 What is counted
 
-- **An instruction** is a line of the assembly text that is not empty,
-  not a label, not a directive, and not a comment.
+- **An instruction** is a line of the assembly listing after excluding
+  blanks, labels, directives, and comments. A pseudo-instruction counts
+  as printed, even if it expands to multiple machine instructions.
 - **A cell counts the caller and each called function** that the
   appendix shows for the row.
 - **Row R3 counts one round of the loop:** the instructions from the
@@ -524,48 +632,49 @@ targets use Clang 20.1.8.
 
 ### 9.5 Measurement procedure
 
-The numbers were measured on 2026-12-11, on x86-64 Linux:
+The measurements were made on x86-64 Linux on 2026-12-11.
 
 1. **Compile each model for each target,** to assembly text.
 2. **Count the instructions of each function.**
 3. **Add the caller and the called functions** of the row.
-4. **For section 5.1, read the signature** that the compiler gave each
-   probe in its LLVM code.
+4. **For section 5.1, read the signatures** in the LLVM output. The HUC
+   model follows the C register classification, replacing by-value stack
+   copies with indirect parameter addresses. For the plain records,
+   cross-check the C probes as C++20 with C linkage. Do the same for
+   the C control functions in R1–R5.
 5. **For section 7, build and run** the C++ program with both
    compilers.
 
-The original working copy keeps the script and models under
-`tmp/abi-comparison/`, outside version control. In that checkout,
-`python3 tmp/abi-comparison/measure.py --check` rebuilds the probes and
-checks this document's tables against the measurements. Instruction counts
-depend on the compiler build and flags in addition to the target ABI.
-The appendix describes the HUC0 cases.
+In the original working copy, `python3 tmp/abi-comparison/measure.py --check`
+checks the main measurement tables against a fresh build. The driver
+uses the C controls for the shared plain-record columns. To repeat the
+C++20 cross-check, compile `probe.c` and `result_place.c` as C++ with
+C linkage. The driver and models live outside version control.
+Section 6.4 includes the complete C source for the T1 comparison.
+The T4 variant uses the same `store` caller with `keep_late`. Its model
+functions are `huc_store_late` and `huc_keep_late`.
 
 ### 9.6 Limits
 
-- **An instruction count is not a time.** It is a fair measure for a
-  difference of a few instructions around a call. It says nothing about
-  a cache, and a copy of 4096 bytes counts as one call.
-- **The HUC0 columns are models.** A real compiler may emit other code.
-  Each model is written the plain way, with no trick.
-- **For an indirect result** the model passes its address first and returns
-  nothing. C and C++ pass that
-  address by the rule of the target, and three things follow. On x86-64
-  the function must hand the address back, so its last call is no jump.
-  On AArch64 the address has a register of its own, which saves an
-  instruction in some rows and costs one in others. On RISC-V 64 the
-  compiler makes no jump of the last call of such a function: that is a
-  limit of LLVM, and no rule of the target. The models have none of
-  these effects.
-- **The numbers are for a call that stays a call.** A HUC0 program is
-  one translation unit (HUC0 specification section 2), so its compiler
-  often sees the called function. It may then inline a small function,
-  or learn that the function keeps no pointer, and the convention then
-  costs less or nothing. The models keep the caller and the called
-  function apart, as a large function, a function value, and a virtual
-  call do. For C, C++, and Rust, two files are the usual case.
-- **One compiler stands for each language on each target.** The three
-  compilers hold three versions of LLVM.
+- **Static counts** give the size of the listed instruction sequences.
+  They give no weight to branch frequency or cache behavior. A call to
+  `memcpy` counts once even when it copies 4096 bytes.
+- **Indirect results** can change tail-call opportunities. On System V
+  x86-64 the C function must return the result address in `rax`. The
+  T6 C++ wrapper therefore has work after its final `void` helper.
+  AArch64 passes the result address in `x8`. RISC-V requires no return
+  of that address, though the measured RISC-V C++ wrapper still calls
+  the helper and returns. The HUC model's ordinary pointer argument
+  permits a tail call in T6 on all three targets.
+  [x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex),
+  [AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst),
+  [RISC-V calling convention](https://github.com/riscv-non-isa/riscv-elf-psabi-doc/blob/master/riscv-cc.adoc)
+- **Inlining changes the comparison.** A HUC0 program is one
+  translation unit (HUC0 specification section 2). Seeing the callee
+  can let the optimizer inline a function or prove that an address
+  never escapes. Either can eliminate work counted in these probes.
+- **Toolchains matter.** Each target uses one Clang build and one
+  rustc build for the cost tables. The versions of LLVM differ.
 - **Three Linux targets are measured.** Section 5.2 shows that another
   target has other rules.
 - **Exceptions are off.** With exceptions, C++ also emits cleanup code
@@ -574,9 +683,9 @@ The appendix describes the HUC0 cases.
 
 ## Appendix: the HUC0 code of each row
 
-Each block is a program of its own. Where a function is shown with no
-body, its definition is left out here: it follows in the same file, or
-the function comes from an imported module.
+Each block is an independent excerpt. Assume the required C declarations
+and supporting types are visible. The bodies of external helpers and
+the definitions completing HUC forward declarations are omitted.
 
 Small values:
 
@@ -615,6 +724,8 @@ struct Pair {
 struct Holder {
     let id: i64;
     let mut file: File;
+
+    fn [fieldwise] init(&mut self, id: i64, file: File);
 }
 
 // H1: `peek` and `open`
@@ -702,6 +813,8 @@ struct Text {
 struct Holder {
     let id: i64;
     let mut text: Text;
+
+    fn [fieldwise] init(&mut self, id: i64, text: Text);
 }
 
 struct Packet {
@@ -859,7 +972,8 @@ pointer, and the compiler may load the result after that cleanup.
 | C++ parameters and results | [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html), the parts on a type that is not trivial for the purposes of calls |
 | `trivial_abi` | [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html#trivial-abi) |
 | C++ copy elision | [C++ working draft, copy elision](https://eel.is/c++draft/class.copy.elision) and [temporary objects](https://eel.is/c++draft/class.temporary) |
-| Rust moves and assignment | [The Rust Reference, destructors](https://doc.rust-lang.org/reference/destructors.html) |
+| Rust moves and assignment | [The Rust Reference, moves](https://doc.rust-lang.org/reference/expressions.html#moved-and-copied-types) and [assignment order](https://doc.rust-lang.org/reference/expressions/operator-expr.html#basic-assignments) |
+| LLVM parameter attributes | [LLVM Language Reference](https://llvm.org/docs/LangRef.html#parameter-attributes) |
 | The Rust convention | [The Rust Reference, external blocks](https://doc.rust-lang.org/reference/items/external-blocks.html) |
 | x86-64 | [System V x86-64 psABI](https://gitlab.com/x86-psABIs/x86-64-ABI) |
 | AArch64 | [Procedure Call Standard for the Arm 64-bit Architecture](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) |

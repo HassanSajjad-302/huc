@@ -25,6 +25,10 @@ Start with the [HUC0 README](huc0/README.md).
 | [ABI](huc0/abi.md) | Call rules, native calling convention, and measurements alongside C, C++, and Rust |
 | [Grammar](huc0/huc0.ebnf) | Standalone runtime syntax |
 
+The [runtime diagnostic reference](huc0/diagnostics.md) gives the
+messages and examples for the shared checks, including the
+[ten default warnings](huc0/diagnostics.md#default-warnings).
+
 ## HUC1
 
 | Document | Scope |
@@ -36,6 +40,10 @@ Start with the [HUC0 README](huc0/README.md).
 | [Generic value semantics](huc1/value-semantics-staging.md) | Library examples using type queries and guarded operations |
 | [Use cases](huc1/use-cases-and-examples.md) | Small and large worked examples |
 | [Grammar](huc1/huc1.ebnf) | Staging syntax; imports shared lexical/runtime productions from HUC0 |
+
+Start with [HUC1 diagnostics](huc1/diagnostics.md) for a staged program.
+The reference includes shared warnings, staging errors, execution
+errors, and notes about generated code.
 
 HUC1 retains `auto` in the type of a `let`, the permission forms `mut?` and
 `mut<...>`, `type_of`, the four property queries, and compiler expressions
@@ -70,3 +78,46 @@ does not require a staging document to complete one of its rules.
 From the repository root, run `node tools/check-design-docs.mjs`. It checks
 links, anchors, explicit specification references, grammar references, and
 the runtime/staging boundary. These are static checks, not compiler tests.
+
+## Diagnostic messages
+
+The two guides are the reader's reference. Edit the message itself
+once in [Diagnostics.td](../include/huc/common/Diagnostics.td).
+The [generator](../tools/diagnostics.mjs) reads LLVM TableGen records,
+checks the reference, and can emit a C++20 header for the compiler.
+Only a build tool needs LLVM. The generated header uses the standard
+library. The language translators are still at the design stage.
+
+1. Pick a stable record name, for example `warn_old_move`. The public
+   heading is [warn-old-move](huc0/diagnostics.md#warn-old-move). Use
+   the same name as the link text in other documents. Use named fields
+   like `{place}` in the message. Keep the cause and the remedy distinct.
+2. Put a `###` heading for the code in the appropriate reference.
+   Write when it applies, a small example, and what to change. Add
+   supporting notes for other relevant source locations. The runtime
+   reference owns shared checks and build messages. The staging
+   reference adds preparation, generation and execution failures.
+3. Run `node tools/diagnostics.mjs --sync` to refresh the message quotes
+   and note links. This leaves explanations and examples in Markdown.
+   If a default changes, update the specification, staging index,
+   and [diagnostic cases](implementation-plan.md#diagnostic-cases).
+   Run the following checks from the repository root.
+
+```sh
+node tools/check-design-docs.mjs
+node tools/diagnostics.mjs --check
+mkdir -p build
+node tools/diagnostics.mjs --emit-cpp > build/DiagnosticMessages.hpp
+c++ -std=c++20 -Ibuild -fsyntax-only tests/unit/diagnostics.cpp
+```
+
+Set `LLVM_TBLGEN` to select the host `llvm-tblgen` executable. A build
+that already runs TableGen can instead pass its JSON output on stdin.
+
+```sh
+llvm-tblgen --dump-json include/huc/common/Diagnostics.td |
+    node tools/diagnostics.mjs --check --stdin
+```
+
+Section 4.3 of the [compiler architecture](compiler-architecture.md)
+defines how codes, arguments, notes and source ranges form a report.

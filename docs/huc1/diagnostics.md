@@ -1,0 +1,1405 @@
+# HUC1 diagnostic reference
+
+For a staged program, start at the original source location. A warning
+about a runtime operation can appear while preparing a specialization.
+A failure during compiler execution also tells you which calls ran.
+
+| When the problem appears | Where to look |
+|---|---|
+| Parsing or checking a selected body | [Shared diagnostics](#shared-diagnostics) |
+| Resolving a family, binding, or generated declaration | [Staging errors](#staging-errors) |
+| Running a compiler call | [Execution errors](#execution-errors) |
+| Following a generated location or call chain | [Origins and evaluation notes](#origins-and-evaluation-notes) |
+| Lowering, an external tool, or linking | [Build messages](../huc0/diagnostics.md#build-messages) |
+
+Each heading is a stable code. The quote is the primary text, with
+named arguments in braces. A note belongs to the preceding warning or
+error. Examples are fragments with the necessary declarations in scope.
+The [compiler messages](../../include/huc/common/Diagnostics.td)
+supply the templates used in both references.
+
+## Reading a staged report
+
+Suppose `Holder<T>` has a mutable field `item: T`, and `wrap` accepts
+and returns a `T` by value.
+
+```huc
+fn renew<T: auto>(holder: mut Holder<T>*, flag: bool) -> void {
+    if (flag) {
+        holder->item = wrap(old holder->item);
+    }
+}
+```
+
+- A Basic `T` copies the field. There is no warning about cleanup.
+- For a relocatable Advanced `Buffer`, the move empties the field.
+  The assignment tries to destroy it before `wrap` runs.
+- A non-relocatable `T` cannot transfer an existing field by value.
+  That is [err-nonrelocatable](../huc0/diagnostics.md#err-nonrelocatable).
+
+```text
+warning [warn-old-move]
+  moving 'holder->item' may leave it empty at assignment cleanup
+note [note-cleanup] 'holder->item' is scheduled for cleanup here
+note [note-specialization] while preparing 'renew<Buffer>'
+```
+
+That warning can appear even if the runtime flag will be false.
+During compiler execution, only a true flag takes this path and gives
+[err-eval-empty-drop](#err-eval-empty-drop). Disabling the warning
+does not disable that check. The
+[example](huc1-specification.md#58-runtime-checks-and-compiler-execution)
+shows a repair with `if1`.
+
+## Shared diagnostics
+
+The standalone translator and staging use the same runtime checker.
+The links below open the entry with the message, example and remedy.
+In a combined build, present the same warning once at the original
+site. Keep separate specializations and insertion sites distinct.
+
+### Default warnings
+
+| Diagnostic | What to check |
+|---|---|
+| [warn-read-after-drop](../huc0/diagnostics.md#warn-read-after-drop) | Does the right side need the old field? |
+| [warn-init-at-read](../huc0/diagnostics.md#warn-init-at-read) | Does the initializer still read the ended value? |
+| [warn-take-after-drop](../huc0/diagnostics.md#warn-take-after-drop) | Can destination cleanup invalidate the source? |
+| [warn-self-address](../huc0/diagnostics.md#warn-self-address) | Can the object move after publishing its address? |
+| [warn-result-alias](../huc0/diagnostics.md#warn-result-alias) | Does the call receive another path to its reserved result? |
+| [warn-old-move](../huc0/diagnostics.md#warn-old-move) | Did a marked operand empty the field that assignment will destroy? |
+| [warn-global-order](../huc0/diagnostics.md#warn-global-order) | Can a direct call use a later global too early? |
+| [warn-empty-cleanup](../huc0/diagnostics.md#warn-empty-cleanup) | Did an earlier destruction or extraction leave cleanup due? |
+| [warn-byte-slot](../huc0/diagnostics.md#warn-byte-slot) | Does this specialization's size and alignment fit? |
+| [warn-return-local-address](../huc0/diagnostics.md#warn-return-local-address) | Does the returned pointer point into this call's storage? |
+
+The [other recommendations](../huc0/diagnostics.md#other-warnings)
+and [optional warnings](../huc0/diagnostics.md#optional-warnings)
+also apply to prepared operations. No warning arises inside a discarded
+`if1` body. An ordinary `if` still prepares both branches.
+There is no unused-import warning or warning for an ordinary
+merge where a later import supplies the winning value.
+
+### Shared errors
+
+- [Source and syntax](../huc0/diagnostics.md#source-and-syntax)
+- [Modules and declarations](../huc0/diagnostics.md#modules-and-declarations)
+- [Order and lifetime](../huc0/diagnostics.md#order-and-lifetime)
+- [Types and expressions](../huc0/diagnostics.md#types-and-expressions)
+- [Control flow and calls](../huc0/diagnostics.md#control-flow-and-calls)
+- [Lifecycle methods](../huc0/diagnostics.md#lifecycle-methods)
+- [Layout and attributes](../huc0/diagnostics.md#layout-and-attributes)
+- [Inheritance and dispatch](../huc0/diagnostics.md#inheritance-and-dispatch)
+- [C integration](../huc0/diagnostics.md#c-integration)
+- [Build messages](../huc0/diagnostics.md#build-messages)
+
+## Staging errors
+
+- [Phase and module boundaries](#phase-and-module-boundaries)
+- [Families and specialization](#families-and-specialization)
+- [Generated code and bindings](#generated-code-and-bindings)
+- [Inference and implicit declarations](#inference-and-implicit-declarations)
+- [Overloads and permissions](#overloads-and-permissions)
+- [C names and output](#c-names-and-output)
+
+## Phase and module boundaries
+
+Apply the
+[phase rules](huc1-specification.md#11-source-levels-and-phase-classes),
+[import rules](huc1-specification.md#51-source-keywords-and-imports) and
+module state rules in section
+[1.8.1](huc1-specification.md#181-isolated-compiler-state-and-ordered-imports)
+at the declaration or selected use.
+
+### err-phase-keyword
+
+> unsupported phase spelling '{token}'
+
+Spell a deferred helper with `fn helper<>()`. There is no `fn1` or `struct1`.
+A keyword after a member separator follows the member grammar.
+
+### err-phase-import
+
+> '{module}' is unavailable for {use} through this import
+
+A retained runtime reference needs an ordinary import. `import1` grants
+compiler-only access and cannot be re-exported with `pub`. The compiler module
+itself uses `import1 compiler;`.
+
+**Notes** [note-import](../huc0/diagnostics.md#note-import)
+
+### err-namespace-owner
+
+> '{module}' belongs to a different source file
+
+An authored file, even the root, tries to open someone else's namespace or add
+an ordinary declaration there. Use an eligible `specialize module.name`
+declaration for an external specialization.
+
+**Notes** [note-import](../huc0/diagnostics.md#note-import)
+
+### err-deferred-delimiter
+
+> cannot find the closing delimiter of this deferred {construct}
+
+The scanner cannot locate the end of an opaque body or deferred attribute
+list. An otherwise malformed skipped body gets no token, type or phase error.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source)
+
+### err-phase-condition
+
+> '{construct}' requires a compiler-known boolean
+
+A phase condition such as `if1 (runtime_flag)` depends on runtime data or has
+the wrong type. Select at runtime with `if` when the data arrives only then.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-phase-context
+
+> '{item}' cannot appear in the selected {context}
+
+After phase selection an item must be valid in that precise scope. A function
+statement cannot be inserted at module scope. Phase selection introduces no
+extra runtime block.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-preparation-value
+
+> '{name}' has no value while this body is being prepared
+
+An `if1`, `@` or insertion tries to inspect an ordinary parameter or working
+local before execution. Supply a binder, use a `let1` value, or perform the
+test inside the executing body.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-phase-escape
+
+> compiler-only '{item}' cannot survive in runtime code
+
+A retained function signature, field, value or operation requires compiler
+facilities. This includes keeping `compiler::allocate` in runtime code. Select
+a separate program-mode implementation.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-materialize
+
+> cannot write compiler value of type '{type}' as runtime source
+
+An evaluated expression has no allowed representation in printable source. For
+example, a pointer to compiler storage cannot be embedded in runtime code. An
+explicit text builder may produce suitable source instead.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source)
+
+### err-phase-item
+
+> standalone '@' item must produce void or never, found '{type}'
+
+An `@` statement must complete a check or another compiler action. For a
+builder returning `compiler::Code`, use `#builder();` to insert its output.
+Use other values in initializers.
+
+### err-phase-assignment
+
+> '{target}' is not writable compiler storage
+
+At module or type scope an assignment item targets runtime storage, a fixed
+binding or another ineligible place. Use `let1 mut` for writable compiler
+state. The item cannot be public.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-compiler-capture
+
+> '{name}' does not survive into this deferred body
+
+A method captures an enclosing type or impl block's `let1`, or a module
+phase-loop counter. Pass it explicitly or make it a supported module binding.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-compiler-mutable
+
+> ordinary function cannot name mutable compiler binding '{name}'
+
+An ordinary function refers directly to `let1 mut` storage. Pass an eligible
+pointer when evaluating a function, or use a deferred helper where compiler
+storage is permitted.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-state-unavailable
+
+> no completed compiler state can supply '{name}'
+
+An absent object has no readable version in its declaring module's completed
+state. Pass the needed input explicitly. An existing inactive or deallocated
+entry must use ordinary lifetime diagnostics.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-state-read-only
+
+> cannot {operation} '{name}' through a read-only module fallback
+
+The active state lacks the entry and reads the declaring module's saved value.
+Mutating through an alias, extracting, destroying, or releasing that storage
+is forbidden. An independent copy can be valid.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-late-private-name
+
+> '{name}' exists only in an earlier private preparation
+
+A later request names a declaration generated after the defining module
+finished. Define a shared helper in the original module scope instead.
+
+**Notes** [note-insertion](#note-insertion),
+[note-specialization](#note-specialization)
+
+### err-compiler-binding
+
+> '{operation}' cannot apply to {binding}
+
+Compiler lifetime operations need real storage and the appropriate binding.
+For example, `drop` and `.[active]` cannot target module-level `let1` or
+expression bindings. `let1` itself takes no attribute list.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+## Families and specialization
+
+See [angle headers](huc1-specification.md#12-uniform-generic-families),
+[selection](huc1-specification.md#13-selection-and-residual-declarations) and
+[generic variables](huc1-specification.md#14-generic-variable-families).
+Selection uses the headers. An error in the chosen body is reported for that
+request.
+
+### err-family-header
+
+> expected a binder declaration or a specialization pattern for '{name}'
+
+For `fn first<T>(...)`, suggest `<T: auto>` to introduce a binder or `<><T>`
+to specialize on an existing type. A request has only one angle list.
+
+### err-family-scope
+
+> a {kind} family cannot be declared in {scope}
+
+A structure family must be at module scope. A function family belongs at
+module scope or as a type member. Generic `let` is allowed at module or local
+scope but cannot be a field.
+
+### err-family-name
+
+> '{name}' cannot name both a generic family and an ordinary overload set
+
+A name already belongs to a primary or overload set. Use a full specialization
+such as `fn convert<><i32>(...)` for a concrete family case.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-binder
+
+> invalid binder '{binder}' because {reason}
+
+Each binder needs a name and type. Reject binding `mut`, a non-trailing
+default, a new default on a specialization, or an unsupported phase pack. For
+a typed value binder use `Count: usize`.
+
+### err-binder-kind
+
+> '{binder}' requires {expected}, found {actual}
+
+A supplied value, type or family has the wrong kind. A binder in `C<T>` must
+supply a family of the appropriate arity. An `auto` binder used as a type must
+hold a type.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-binder-deduction
+
+> cannot deduce '{binder}' for '{family}'
+
+The argument types do not determine a unique binding or a required phase
+argument is missing. Supply it explicitly. A structure or variable needs its
+angle list even with zero binders.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-candidate](../huc0/diagnostics.md#note-candidate)
+
+### err-phase-arguments
+
+> invalid phase arguments for '{family}' because {reason}
+
+The request has the wrong count, supplies a value unavailable to the compiler,
+or does not satisfy the declared type. A typed count such as `N: usize`
+requires a matching compiler value.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-specialization-header
+
+> invalid specialization of '{family}' because {reason}
+
+The primary must already exist, and the pattern and binders must be well
+formed. A specialization has no independent `pub`. Place `if1` inside the
+body, never on the selection header.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-specialization-owner
+
+> this file cannot specialize '{family}' for '{pattern}'
+
+Check the primary namespace, visibility and owning-file rule. A file defining
+`Point` can specialize a public family on `Pair<Point, T>`, but the binder in
+`Pair<T, Point>` comes too early. An alias gives no ownership.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-specialization-overlap
+
+> specializations of '{family}' overlap at '{pattern}'
+
+At file completion, two declarations across the relevant import closure can
+match a common request and neither wins. Add an exact overlap specialization
+when the rules permit it.
+
+**Notes** [note-candidate](../huc0/diagnostics.md#note-candidate),
+[note-import](../huc0/diagnostics.md#note-import)
+
+### err-ambiguous-specialization
+
+> no unique most-specific specialization of '{request}'
+
+Two equal or incomparable patterns match the same request. Point to their
+patterns. Reordering source declarations cannot break the tie.
+
+**Notes** [note-candidate](../huc0/diagnostics.md#note-candidate),
+[note-specialization](#note-specialization)
+
+### err-late-specialization
+
+> new specialization would change the earlier selection for '{request}'
+
+A later declaration would win or make a previous selection ambiguous. Show the
+earlier request and chosen declaration. A later losing candidate is allowed.
+
+**Notes** [note-specialization](#note-specialization),
+[note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-generic-impl
+
+> 'impl' for '{family}' does not match a declared family header
+
+The binder list or pattern differs from the corresponding primary or
+specialization. An impl cannot introduce a specialization.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-late-impl
+
+> 'impl' appears after an affected request for '{type}'
+
+An applicable generic impl was declared after its point of call. Move the
+block before the earliest affected request.
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-generic-let-header
+
+> generic variable '{name}' needs a plain header and a selection block
+
+Reject outer attributes, binding `mut`, type or initializer on a generic `let`
+at header parsing, even before a request. Put them on the inner declaration. A
+selection block requires an angle header.
+
+### err-generic-let-result
+
+> selection of '{family}' must leave one runtime 'let' named '{family}'
+
+The selected body leaves zero, multiple, wrongly named, or additional retained
+items. For example, `let flag<> { let flag: bool = true; }` produces one
+correctly named value.
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-generic-let-insertion
+
+> cannot insert code in a generic variable selection body
+
+Reject `#` in the selected body, including an inner attribute list. Select an
+ordinary declaration with `if1` instead.
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-completion-context
+
+> '{operation}' requires '{type}' to be complete at this request
+
+A type query or member operation needs facts absent from its applicable
+completion context. Check each request even if a previous specialization
+succeeded. A pointer can be complete while the pointee is incomplete.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-completion-cycle
+
+> completing '{type}' depends on its own unfinished {property}
+
+A selected phase condition needs the very property being determined. For
+example, a query for `is_copyable<Node>()` inside the unfinished `Node` cannot
+decide whether to declare its copy. Show the dependency chain.
+
+**Notes** [note-dependency](#note-dependency),
+[note-specialization](#note-specialization)
+
+## Generated code and bindings
+
+Check
+[bindings](huc1-specification.md#171-value-bindings-and-expression-bindings)
+before execution and
+[generated text](huc1-specification.md#32-code-values-and--insertion) at its
+insertion site. Attach the source of the fragment and the request that built
+it.
+
+### err-expr-type
+
+> expression of type '{actual}' cannot bind exactly to '{expected}'
+
+Captured runtime-dependent expressions need an exact representable type. A
+permission drop allowed for ordinary values cannot silently wrap captured
+text. Pass an expression whose type already matches.
+
+**Notes** [note-required-type](../huc0/diagnostics.md#note-required-type)
+
+### err-expr-value
+
+> '{name}' describes an expression and cannot be used as a value
+
+Execution tries to read, mutate, address, return or store a captured
+parameter, or inspect it through a method. Pass it on unchanged or extract its
+text. `mut` on the parameter creates no value slot.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-expr-query
+
+> 'compiler::is_expr_param' requires a parameter of the current function
+
+The argument is a local, literal, member access or another expression.
+Parentheses around the parameter are allowed. During preparation the query
+exposes only the binding kind.
+
+### err-expr-text
+
+> 'compiler::expr' requires an expression-bound parameter
+
+A value parameter or arbitrary expression is passed to `compiler::expr`. Use
+`if1 (compiler::is_expr_param(x))` to select the appropriate branch. The text
+is available during execution.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-text-argument
+
+> '{operation}' expects {count} compile-time text arguments
+
+A code constructor, module action or `compiler::error` receives the wrong
+argument count or kind. Use a string literal or `compiler::Text`.
+
+### err-insertion-type
+
+> '#' expects compiler::Code, found '{type}'
+
+A builder returns plain text or a runtime value. Use `compiler::local(text)`
+to construct local code, then insert it in a statement.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-insertion-context
+
+> generated {item} cannot appear in {context}
+
+A fragment is invalid in the receiving scope. A generated `return` at module
+scope cannot be made valid by the builder's own function context. Use ordinary
+parse or type errors for errors inside otherwise eligible items.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-code-hole
+
+> invalid generated block hole because {reason}
+
+A code value contains more than one hole, a required block is missing, or the
+hole occurs inside an expression. An `around` hole must accept a braced
+statement block.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-generated-module-name
+
+> generated module path '{path}' must be canonical and visible at the
+> insertion site
+
+The builder wrote an import alias instead of a canonical path. Use
+`library::output::record` if that module and declaration are visible. Authored
+code inside an inserted hole retains its aliases.
+
+**Notes** [note-insertion](#note-insertion),
+[note-import](../huc0/diagnostics.md#note-import)
+
+### err-module-action
+
+> '{action}' requires direct program-mode preparation
+
+Execution reached a module action in evaluation mode, including inside a
+builder. Return text to the preparation site and perform the action there
+under an appropriate mode guard.
+
+**Notes** [note-evaluation](#note-evaluation),
+[note-insertion](#note-insertion)
+
+### err-module-before-recursion
+
+> processing 'module_before' output cannot generate more module output
+
+A before-fragment generates a second module action, including through a nested
+request. Move that request outside the before-fragment.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-module-action-owner
+
+> cannot emit ordinary declarations in another module's namespace
+
+A specialization in someone else's namespace tries a module action, or
+inserted text tries to introduce an import or foreign module section. Declare
+helpers in the owning file's namespace.
+
+**Notes** [note-insertion](#note-insertion),
+[note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-pending-output
+
+> '{name}' is not visible until the requesting declaration is complete
+
+A function calls a helper it queued with `compiler::module`. Supply a forward
+declaration first or publish an eligible declaration with `module_before`.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-generated-duplicate
+
+> generated declaration '{name}' conflicts with an earlier declaration
+
+The declarations fail the sharing test or are never shareable. Two identical
+generated module `let1` declarations still conflict. Report both origins.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-insertion](#note-insertion)
+
+### err-generated-position
+
+> shared declaration '{name}' reads different values of '{intrinsic}' at its
+> origins
+
+A shared declaration reads a source position that differs between sites. For
+example, two calls on different lines generate one helper that reads
+`source_line()`. Show both origins and use distinct declarations or supply the
+position explicitly.
+
+**Notes** [note-insertion](#note-insertion),
+[note-source](../huc0/diagnostics.md#note-source)
+
+### err-generated-attributes
+
+> expected a comma-separated attribute list without a block hole
+
+An inserted attribute fragment contains a hole or non-attribute text. Empty
+output contributes no entry. Check the combined list for conflicting or
+repeated attributes after insertion.
+
+**Notes** [note-insertion](#note-insertion)
+
+## Inference and implicit declarations
+
+See
+[inference](huc1-specification.md#52-inference-arrays-and-concrete-output),
+[type queries](huc1-specification.md#53-the-six-type-queries),
+[type_of](huc1-specification.md#514-type_of) and the conditions for
+adding an init or copy in section
+[5.15](huc1-specification.md#515-declarations-that-huc1-adds-to-a-structure).
+
+When a structure receives no automatic `copy`, the declaration can
+still be valid. At an attempted copy, report
+[err-copy-unavailable](../huc0/diagnostics.md#err-copy-unavailable)
+and identify the missing condition in
+[note-member-unavailable](../huc0/diagnostics.md#note-member-unavailable).
+
+```text
+error [err-copy-unavailable] 'Log' does not support 'copy'
+note [note-member-unavailable]
+  'Log' has no usable 'copy' because it declares 'drop' and no explicit copy
+```
+
+If the type owns a resource, implement an independent copy or keep it
+move-only. A fieldwise copy is appropriate only if both objects can
+release their resources independently.
+
+### err-auto-context
+
+> 'auto' is unavailable here, use a binding with an initializer or write the
+> type
+
+A deduced binding lacks an initializer, or a function parameter or result
+attempts to use `auto` instead of a written type. In a function header
+introduce a binder such as `T: auto` and use `T`.
+
+### err-auto-match
+
+> cannot deduce '{pattern}' from '{actual}'
+
+The initializer does not match the written parts of the pattern, as in
+`let items: Vector<auto> = 5;`. An untyped `null` or unresolved overload also
+needs more type information.
+
+**Notes** [note-required-type](../huc0/diagnostics.md#note-required-type)
+
+### err-auto-field
+
+> inferring field '{field}' requires the unfinished layout of '{type}'
+
+A field's type must be available while the containing structure is incomplete.
+A default such as `size_of<Parser>()` already has type `usize` even when the
+value must wait.
+
+**Notes** [note-dependency](#note-dependency)
+
+### err-array-length
+
+> expected a positive compiler-known usize length, found {value}
+
+An array length expression is unavailable at preparation, zero, or of the
+wrong type. For zero capacity use `if1` to choose a representation without
+that array.
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-phase-attribute
+
+> attribute '{attribute}' requires {expected} during preparation
+
+An integer argument is unavailable or a computed value is used where an option
+name is needed. Generate the whole attribute when choosing an option. Check
+the resulting range in the selected specialization.
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-type-query
+
+> '{query}' requires a complete runtime type at this point
+
+A property query has a non-runtime operand or is executed before the required
+type completes. A pointer property needs the pointer's own completion. A
+runtime layout use may wait where the shared rules allow it.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-type-of-context
+
+> 'type_of' is unavailable in {position}
+
+The expression-type form occurs in a header, field or global. Use it in a body
+where types are permitted, as in `let next: type_of(x) = x;`.
+
+### err-type-of-operand
+
+> '{expression}' has no independent type for 'type_of'
+
+An untyped null, family name or overload set lacks its own type. Supply a
+typed expression first. A valid operand is inspected without moving its value.
+
+### err-family-forward
+
+> invalid forward declaration for '{family}' because {reason}
+
+Only eligible primary families may be forwarded. Do not forward a generic
+variable or a specialization. Keep defaults on the first declaration and
+provide the selected definition before its request.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-generic-definition
+
+> definition of '{name}' is unavailable at the request for '{specialization}'
+
+A body needs another specialization while only its forward is visible. Arrange
+for both definitions before the first request that needs them.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+## Overloads and permissions
+
+See [overload selection](huc1-specification.md#57-ordinary-overloads),
+[function values](huc1-specification.md#512-function-types-and-function-values)
+and permission inference in section
+[5.13](huc1-specification.md#513-a-permission-that-follows-the-argument).
+
+### err-overload-conflict
+
+> '{name}' cannot be overloaded by {difference} alone
+
+Receiver form or return type alone cannot distinguish overloads. Do not
+combine method and static functions under one name or add an overload for a
+permission already covered by `mut?`.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-virtual-family
+
+> virtual method '{name}' cannot be a family or overload
+
+Even an empty angle header makes a family. Declare a single non-generic
+virtual slot and call a helper family from its body.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-function-selection
+
+> '{name}' needs a complete expected function type to select a value
+
+As a value, an overload set or permission-dependent family needs an exact
+expected type. For example, `let f: auto = Buffer<i32>::data<>;` cannot choose
+a permission. Supply the function type or `as<F>`.
+
+**Notes** [note-candidate](../huc0/diagnostics.md#note-candidate)
+
+### err-function-request
+
+> function family '{name}' needs a fully specified request here
+
+A bare family name is used as a value. Supply all binders that lack defaults,
+for example `convert<i32>`. There are no ordinary call arguments from which to
+deduce them.
+
+### err-retained-null-call
+
+> substitution makes the callee of this retained call null
+
+`if (run) { F(); }` retains the call even when the runtime argument is false.
+For a known nullable binder, select with `if1 (F != null)`. Calling an actual
+null value in the evaluator gives [err-eval-null-call](#err-eval-null-call).
+
+**Notes** [note-specialization](#note-specialization)
+
+### err-permission-token
+
+> write 'mut?' with no space before '?'
+
+A permission in a type is spelled `mut ? T*`. Join the two tokens. A
+conditional expression keeps its normal meaning.
+
+### err-permission-family
+
+> '{parameter}' uses 'mut?' in a function without an angle list
+
+Change `fn find(...)` to `fn find<>(...)` if both versions should be prepared
+on demand. The declaration cannot be exported or virtual.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-permission-position
+
+> 'mut?' cannot choose a permission for {position}
+
+The choosing position must be the parameter's own pointer or a borrowed
+receiver. For a result, name the input it follows, such as `mut<self> T*`. A
+field may use a boolean binder.
+
+### err-permission-source
+
+> '{name}' cannot supply a permission here
+
+`mut<name>` and `compiler::is_writable(name)` require a suitable pointer
+parameter of the same function or a borrowed receiver. A binding's `mut` alone
+and a chain of dependent permissions are ineligible.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-permission-bool
+
+> computed permission requires a compiler-known boolean, found '{type}'
+
+A computed permission is neither a permitted named source nor a compiler
+boolean. In a specialization pattern use fixed `mut` or no permission instead
+of a computation.
+
+### err-permission-mismatch
+
+> '{argument}' cannot supply the permission selected by '{parameter}'
+
+The choosing position determines the version. A following input cannot weaken
+it. If `mut<first> T*` is writable, passing a fixed second object fails.
+Choose a read-only first argument if that is intended.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-required-type](../huc0/diagnostics.md#note-required-type)
+
+## C names and output
+
+See [C integration during staging](c-integration-staging.md). Shared C errors
+still refer to the original C unit. A printed reference must designate the
+same entity.
+
+### err-generated-c
+
+> C blocks must be written directly at module scope
+
+A generated fragment or selected phase branch contributes an `extern "C"`
+block. Put it in the original module and use C preprocessing inside the block.
+
+**Notes** [note-insertion](#note-insertion)
+
+### err-foreign-context
+
+> '{name}' would refer to a different C entity in '{module}'
+
+A function, global or other C name is absent or has a different identity at
+its printed position. In particular a static function cannot move to another
+module. Use a HUC wrapper in the original module.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-foreign-spelling
+
+> cannot print the inferred C type '{type}', provide a C typedef
+
+An anonymous nested record or an unsupported callback spelling has no usable
+name. Introduce an explicit typedef in the C block. A named type may instead
+be preserved with a printer-generated alias.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-generic-export
+
+> cannot export '{name}' as a single C symbol
+
+A generic family or overloaded name asks for `export`. Provide a non-generic,
+unambiguous exported wrapper for a chosen specialization. A permitted
+`callconv(c)` family may still supply a callback.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-package-fingerprint
+
+> packages '{first}' and '{second}' require different definitions of
+> '{dependency}'
+
+For the future package model only, an existing package was built against a
+different dependency fingerprint. Name the packages to rebuild. See
+[definition fingerprints](compilation-model.md#137-definition-fingerprints).
+
+## Execution errors
+
+These checks run on the executed path with the target layout. A failure
+stops the evaluation and carries its call stack, regardless of runtime
+warning settings. See HUC1 specification section
+[4.1](huc1-specification.md#41-ordinary-functions-in-compiler-execution).
+
+- [Operations in the evaluator](#operations-in-the-evaluator)
+- [Storage in the evaluator](#storage-in-the-evaluator)
+
+## Operations in the evaluator
+
+Apply the
+[compiler execution rules](huc1-specification.md#4-compile-time-execution-model)
+to actual calls, including generated bodies. Stop at a reached failure. An
+untaken ordinary branch can still contain a source error.
+
+### err-user
+
+> {message}
+
+Execution reaches `compiler::error(message)`. Preserve the supplied text
+exactly, even if it contains braces or looks like a diagnostic code. Point to
+the call and its request. Failure in a selected specialization never tries a
+different candidate.
+
+```huc
+if1 (Count > 64) {
+    @compiler::error("expected at most 64 entries");
+}
+```
+
+For `Count == 65` this reports `expected at most 64 entries`.
+The discarded branch for `Count == 64` reports nothing.
+
+**Notes** [note-evaluation](#note-evaluation),
+[note-specialization](#note-specialization)
+
+### err-eval-panic
+
+> compiler execution reached 'panic'
+
+A reached panic stops evaluation at that expression. A runtime panic
+terminates the program instead.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-runtime
+
+> cannot {operation} runtime storage '{place}' during compiler execution
+
+A compiler call reads or writes a runtime object, including through an alias.
+A compiler-known immutable constant needs no access to runtime storage.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-eval-body
+
+> cannot evaluate '{callee}' without an available HUC definition
+
+The executed path reaches a foreign or native call or a declaration whose
+checked body is unavailable. An earlier prototype alone suffices for a runtime
+call.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-eval-unsupported
+
+> '{operation}' is unavailable during compiler execution
+
+An executed operation would rely on an unsupported feature or external state.
+For example, an ordinary deferred wrapper cannot make a clock or network read
+available.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-volatile
+
+> cannot perform a volatile access during compiler execution
+
+An executed volatile intrinsic or foreign place requires an observable runtime
+access. Select the target runtime operation only in program mode.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-address
+
+> cannot observe the numeric address of '{place}' during compiler execution
+
+A conversion such as `ptr_as<usize>(p)` tries to expose a compiler address.
+Ordering pointers into unrelated objects also fails. Compare supported logical
+identities instead.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-representation
+
+> cannot inspect the byte representation of '{type}' during compiler execution
+
+A byte pointer reads the representation of a different object type. Reading
+real `u8` or `c8` elements and using typed objects built in byte storage
+follow their own rules.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-staged-position
+
+> '{intrinsic}' has no value until the staged file is written
+
+A compiler expression reaches `staged_line()` or `staged_file()`, for example
+in an `if1` condition or an `@` argument. Use `source_line()` or
+`source_file()` for the original position.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-overflow
+
+> {operation} overflows '{type}' during compiler execution
+
+The target signed type cannot represent the result, for example adding one to
+the maximum `i32`. Target-width unsigned arithmetic wraps.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-zero-divisor
+
+> zero divisor in integer '{operator}' during compiler execution
+
+Integer division or remainder encounters a computed zero divisor. For a
+literal-only failure see
+[err-literal-division](../huc0/diagnostics.md#err-literal-division).
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-shift
+
+> shift count {count} is invalid for a {width}-bit operand
+
+The executed count is negative or at least the width of the left operand.
+Check the computed count before shifting.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-null-call
+
+> cannot call a null {kind} function value
+
+An executed call has a null plain function value or a null virtual slot. Check
+for null before dispatch.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-call-type
+
+> call through '{actual}' is incompatible with '{original}'
+
+A cast callback changes more than the allowed pointer types, for example the
+argument count, result kind or calling convention. Point to the cast and the
+call.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-call-depth
+
+> entering '{callee}' would exceed 512 active HUC calls
+
+Reject entry to call 513. Count calls active during preparation, execution and
+cleanup. Intrinsics and automatic field cleanup frames do not add calls. Show
+the initiating site and the shortened trace.
+
+See [the recursive example](declarations-and-preparation.md) in section 6 for
+the boundary between the two calls.
+
+**Notes** [note-evaluation](#note-evaluation), [note-frames](#note-frames)
+
+### err-eval-limit
+
+> compiler {resource} limit of {limit} exceeded
+
+A configured instruction, memory, generation or specialization budget is
+exhausted. Identify the limit and innermost request. Repeated calls count even
+with identical arguments.
+
+**Notes** [note-evaluation](#note-evaluation),
+[note-specialization](#note-specialization)
+
+## Storage in the evaluator
+
+Use the live object, actual offset, target size and permissions at the
+operation. [note-evaluation](#note-evaluation) shows which calls ran.
+Look for the earlier lifetime event that made this use invalid.
+
+### err-eval-null
+
+> cannot {operation} through a null pointer
+
+An executed read, write, construction or destruction requires a real address.
+A pointer comparison alone is valid.
+
+**Notes** [note-evaluation](#note-evaluation)
+
+### err-eval-dangling
+
+> cannot {operation} through a pointer to expired storage
+
+A saved pointer outlived its frame, temporary, compiler allocation, or another
+storage owner. For example, dereferencing a returned `&n` after the call ends
+triggers this error even if the static warning was off.
+
+**Notes** [note-ended](../huc0/diagnostics.md#note-ended),
+[note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-bounds
+
+> {operation} at index {index} exceeds the bounds of {object}
+
+An actual index violates the operation's range or pointer arithmetic leaves
+the allocation, including its permitted end. For `T[4]`, `&a[4]` is valid and
+reading through it fails. `&a[5]` fails at address formation. A matrix row has
+its own bounds.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-slot-size
+
+> '{type}' does not fit at offset {offset} in '{slot}'
+
+The executed typed operation needs more bytes than remain. For `u8[12]`, a
+`u64` store at offset 8 needs eight bytes with only four available.
+
+**Notes** [note-capacity](../huc0/diagnostics.md#note-capacity),
+[note-storage](../huc0/diagnostics.md#note-storage),
+[note-evaluation](#note-evaluation)
+
+### err-eval-alignment
+
+> address at offset {offset} is misaligned for '{type}'
+
+The evaluated address lacks the target alignment. For example, offset 4 into
+eight-byte-aligned storage fails for a type requiring eight, even if it fits.
+
+**Notes** [note-alignment](../huc0/diagnostics.md#note-alignment),
+[note-storage](../huc0/diagnostics.md#note-storage),
+[note-evaluation](#note-evaluation)
+
+### err-eval-access
+
+> cannot {operation} '{place}' through '{type}'
+
+An executed access writes actually fixed storage, violates a pointer's access
+type, or uses the wrong object type after a cast. A cast cannot make the
+storage writable.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-unwritten
+
+> read of unwritten '{place}'
+
+An executed scalar read reaches unwritten bytes, for example after a flag was
+set on `[noinit]` storage. An eligible representation transfer can carry
+unwritten data without reading the scalar.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-eval-inactive
+
+> cannot {operation} '{place}' because it has no live value
+
+An operation needs a value in an inactive slot, including a field moved out
+through a pointer. A valid scalar store may start a lifetime. Raising an
+active flag creates no value.
+
+**Notes** [note-moved](../huc0/diagnostics.md#note-moved),
+[note-ended](../huc0/diagnostics.md#note-ended),
+[note-evaluation](#note-evaluation)
+
+### err-eval-empty-drop
+
+> cannot destroy '{place}' because its slot is empty
+
+An explicit or implicit cleanup reaches an object that was moved, ended or
+never built. Use the actual slot on the executed path, including a manually
+emptied local whose flag is still true.
+
+For `self.buffer = grow(old self.buffer);` the error occurs before
+`grow` runs. When an earlier call rebuilds the field before cleanup,
+destroy that value normally. For a repair see
+[warn-old-move](../huc0/diagnostics.md#warn-old-move).
+
+```text
+error [err-eval-empty-drop]
+  cannot destroy 'self.buffer' because its slot is empty
+note [note-moved] 'self.buffer' was moved here
+note [note-evaluation] while evaluating 'renew()'
+```
+
+**Notes** [note-moved](../huc0/diagnostics.md#note-moved),
+[note-ended](../huc0/diagnostics.md#note-ended),
+[note-cleanup](../huc0/diagnostics.md#note-cleanup),
+[note-active-flag](../huc0/diagnostics.md#note-active-flag),
+[note-evaluation](#note-evaluation)
+
+### err-eval-incomplete
+
+> cannot {operation} '{object}' while '{part}' is unbuilt
+
+A whole-object read, transfer, copy, handover or cleanup requires an inline
+object that was never built or has been extracted. Unwritten scalar bytes
+alone do not make a whole transfer invalid.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-moved](../huc0/diagnostics.md#note-moved),
+[note-evaluation](#note-evaluation)
+
+### err-eval-derived-object
+
+> '{object}' no longer holds a whole '{type}' after rebuilding its base
+
+A method, whole-value operation or cleanup uses the former virtual derived
+object after `init_at` built only an exact base. Rebuilding an ordinary
+extracted field does restore that field. See
+[virtual bases](huc1-specification.md#compile-time-execution).
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-payload
+
+> cannot relocate '{owner}' with a live non-relocatable '{type}' payload
+
+An executed transfer would move a live address-dependent payload hidden in an
+inline byte array. Keep the owner stable or remove the payload first.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-evaluation](#note-evaluation)
+
+### err-eval-overlap
+
+> '{operation}' uses overlapping source and destination slots
+
+The actual slots in an Advanced assignment or `take` overlap. Two different
+pointer expressions can reach the same object. An invalidated source instead
+fails the corresponding lifetime check.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-handover
+
+> pointer predates the handover of '{object}'
+
+An executed access attempts to reach the handed-over object through its old
+pointer, even when the address was reused. Obtain a pointer from the receiving
+value.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-ended](../huc0/diagnostics.md#note-ended),
+[note-evaluation](#note-evaluation)
+
+### err-eval-result-access
+
+> cannot {operation} the reserved result of '{callee}' through this path
+
+An independent pointer accesses a relocatable non-scalar result during its
+call, or any path accesses it between return and the end of cleanup. Comparing
+addresses alone is valid.
+
+**Notes** [note-result](../huc0/diagnostics.md#note-result),
+[note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+### err-eval-result-empty
+
+> '{callee}' has no live result at {boundary}
+
+A marked local lacks a live value at return, or cleanup leaves an empty
+non-relocatable result at call completion. Distinguish the two points in the
+message.
+
+**Notes** [note-ended](../huc0/diagnostics.md#note-ended),
+[note-evaluation](#note-evaluation)
+
+### err-eval-deallocate
+
+> deallocation does not match the original allocation of '{type}'
+
+The pointer, allocation identity, count or element type differs, or the block
+was already released. Use the original pointer and count, including for a
+zero-length allocation.
+
+**Notes** [note-allocation](#note-allocation),
+[note-ended](../huc0/diagnostics.md#note-ended),
+[note-evaluation](#note-evaluation)
+
+### err-eval-live-slot
+
+> cannot deallocate storage while element {index} is live
+
+A compiler allocation still contains a live value. A copied Basic element
+remains live too. End each such slot before `compiler::deallocate`.
+
+**Notes** [note-allocation](#note-allocation),
+[note-evaluation](#note-evaluation)
+
+### err-eval-leak
+
+> allocation of {count} elements of '{type}' is still live at {boundary}
+
+At a top-level evaluation boundary a live block is unreachable from `let1`
+storage, or a block survives final module cleanup. A reachable allocation may
+outlive an individual compiler call.
+
+**Notes** [note-allocation](#note-allocation),
+[note-evaluation](#note-evaluation)
+
+### err-eval-base-stride
+
+> cannot step a '{base}*' through an array of '{derived}'
+
+Indexing a base pointer assumes an array of exactly the base type. Index the
+original derived array, then convert the address of that element.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-evaluation](#note-evaluation)
+
+## Origins and evaluation notes
+
+These notes accompany the relevant primary message. Repeated requests for the
+same declaration can contribute different origins.
+
+### note-specialization
+
+> while preparing '{specialization}'
+
+Identify the family and actual bindings at the request that selected this
+body.
+
+### note-insertion
+
+> code inserted here by '{builder}'
+
+Show the `#` or module action and the call that produced the fragment.
+Preserve the generated buffer for the failing range.
+
+### note-generated
+
+> corresponding output is at {location}
+
+Add the printed location when output exists. Private evaluation bodies have no
+printed range.
+
+### note-evaluation
+
+> while evaluating '{call}'
+
+Show the evaluation stack for an executed failure, starting with the failing
+operation and working out to the request.
+
+### note-frames
+
+> {count} intervening frames omitted
+
+In a shortened trace, put the skipped count between the five innermost and
+five outermost frames. Preserve the initiating site.
+
+### note-dependency
+
+> '{request}' requires '{dependency}' here
+
+Follow the requests that made completion depend on itself. Point to the field
+or declaration that introduced each dependency.
+
+### note-allocation
+
+> storage allocated here for {count} elements of '{type}'
+
+Show the allocation site for an invalid release, leaked allocation, or access
+through an expired pointer.

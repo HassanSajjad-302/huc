@@ -29,6 +29,10 @@ fn choose(values: u8[3]) -> i32 {
     return 2;
 }
 
+fn at_end(values: u16[2]*, index: usize) -> bool {
+    return &(*values)[index] == &(*values)[0] + 2;
+}
+
 fn verify() -> i32 {
     let point: Point = Point(3, 4);
     let mut options: Options;
@@ -48,6 +52,9 @@ fn verify() -> i32 {
     }
     let small: u16 = 2;
     let inferred: auto = [small, 1]; // u16[2]
+    if (!at_end(&inferred, 2)) {
+        return 7;
+    }
     let half: f32 = 0.5;
     let result: f32 = half * 0.5;
     if (inferred[1] != 1 || result != 0.25) {

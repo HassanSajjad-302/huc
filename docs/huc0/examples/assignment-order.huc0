@@ -46,6 +46,21 @@ fn [noinline] identity(mut value: Probe) -> Probe {
     return value; // An explicit parameter is relocated, not direct construction.
 }
 
+struct Holder {
+    let mut item: Probe;
+    fn [fieldwise] init(&mut self, item: Probe);
+}
+
+fn refill(slot: mut Probe*) -> i32 {
+    init_at(slot, Probe(20));
+    return 1;
+}
+
+fn combine(mut original: Probe, amount: i32) -> Probe {
+    record(3);
+    return Probe(original.value + amount);
+}
+
 struct [norelocate] FixedProbe {
     let value: i32;
 
@@ -195,6 +210,25 @@ fn main() -> i32 {
     number = number; // Basic self-assignment remains defined.
     if (number != 12) {
         return 11;
+    }
+
+    // The guard belongs to the early operand. A null pointer skips the read.
+    let absent: Probe* = null;
+    if ((old absent != null && absent->value == 1)) {
+        return 19;
+    }
+
+    let mut holder: Holder = Holder(Probe(10));
+    events = 0;
+    init_at(&holder.item, identity(old holder.item));
+    if (events != 0 || holder.item.value != 10) {
+        return 20;
+    }
+    // Refill constructs 20. Assignment drops it before combine runs.
+    // The original moves into the parameter and is dropped at call exit.
+    holder.item = combine((old holder.item), (old refill(&holder.item)));
+    if (events != 42342 || holder.item.value != 11) {
+        return 21;
     }
     return 0;
 }
