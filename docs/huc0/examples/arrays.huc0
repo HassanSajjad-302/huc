@@ -35,9 +35,11 @@ struct [nocopy] InlineProbes {
     // Precondition: length > 0.
     fn pop(&mut self) -> Probe {
         let last: usize = self.length - 1;
-        let mut result: Probe = *(ptr_as<mut Probe*>(&self.storage[0]) + last);
+        // Extract the element, then hand over the marked local at return.
+        let [result] mut probe: Probe =
+            *(ptr_as<mut Probe*>(&self.storage[0]) + last);
         self.length = last; // exclude the inactive source slot
-        return result;
+        return probe;
     }
 
     fn drop(&mut self) -> void {

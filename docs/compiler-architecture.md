@@ -979,9 +979,9 @@ targets, never reconstructing an HUC1 overload set.
 **Receivers.**
 
 - Encode receiver kind separately from ordinary parameter types.
-- Borrowed self is an untracked place; owned self is a tracked first
-  parameter. Bind it before other arguments and preserve final-slot
-  construction.
+- Borrowed self is an untracked place. Owned self is a tracked first
+  parameter. Bind it before other arguments and apply the by-value
+  handover rule at call entry (section 13.3).
 - Mutability controls onward relocation, `drop`, and an assignment to
   `self.[active]`.
 - Pointer-owned calls use ordinary unchecked extraction.
@@ -1112,6 +1112,22 @@ Reject it on a fixed field or global, beside a declaration initializer, and
 on a parameter. Suppress the default writes and the `init` call, not an
 initializer entry (HUC0 specification section 4.9.8).
 
+**`[result]`.** Accept `[result]` on a local `let`, also in the header of a
+`for` loop, in a function or a method whose result type is neither `void`
+nor `never` (HUC0 specification section 7.8). Reject it on a field, on a
+global, and on a parameter, beside `[align(N)]`, and on a local whose type
+is not exactly the result type. Check the scope rule on the block tree
+alone:
+
+- no result local is declared in the scope of another one;
+- each `return` in the scope of a result local has that local as its
+  operand, with or without parentheses. An inner local that hides the name
+  does not count, and neither does `(old name)`.
+
+Apply every check to a Basic type too. `return name;` is a use of the
+local, so the place-state analysis rejects it where the local is Inactive
+or MaybeActive.
+
 **Declared inits and the fieldwise init.** Generate no `init`. A structure
 with none is a valid type that cannot be built: report a constructor call,
 and every place that needs its zero-argument `init`
@@ -1125,11 +1141,13 @@ and every place that needs its zero-argument `init`
   has no `mut`, and `mut` before one is a diagnostic. A parameter may have
   a non-relocatable type. Each parameter must convert to the type of its
   field.
-- Give it no parameter places. At a call, bind each argument to its field,
-  left to right: a direct result is built in the field, an existing place
-  is relocated or copied into it once, and a scalar is converted and
-  stored. An argument for an under-aligned field is built at an aligned
-  address first, and then copied in (HUC0 specification section 4.9.5).
+- Give a fieldwise init no parameter places. Bind each argument directly
+  to its field in order. A constructor builds there. A factory returns
+  its value under the ordinary call rules. An existing place is
+  relocated or copied once. Apply any scalar
+  conversion before storing. An argument for an under-aligned field is
+  built at an aligned address first, and then copied in
+  (HUC0 specification section 4.9.5).
 - Lower what is left as a function that takes only the receiver: the
   default initialization of the base part, the hidden pointer, and the
   fields without a parameter, which get their initializer or their
@@ -1550,17 +1568,17 @@ Replace(destination, initializer)
 **`ConstructInPlace`.** It is not shorthand for “construct a temporary, then
 relocate.”
 
-- When `T(arguments)` initializes a local, field, by-value parameter, or
-  return result, HIR names that final place as the constructor destination.
-  This preserves the final `&self` address for constructors and avoids an
-  observable relocation.
-- Direct calls and Advanced copies likewise use the final result place,
-  forwarding it through nested direct returns even without inlining.
-- Array literals build in the final element slots.
-- A conditional forwards the place recursively to its selected arm, including
-  its own temporary outside direct-result positions.
-- An explicit named local still has a separate place and is relocated; no
-  named-return optimization is guaranteed.
+- A direct constructor uses its immediate destination. Array literals build
+  elements in order and a conditional forwards its destination to the
+  selected arm (its temporary outside direct-result positions).
+- A fresh relocatable argument is handed to its parameter at call entry;
+  a relocatable result is handed to its caller at return. A written copy
+  method is a call. Fieldwise and array copies just apply each part's rule.
+- An unmarked local copies or relocates as usual. A marked non-relocatable
+  local is the result object. For a marked relocatable local, record
+  handover and end it at return, even if lowering reuses
+  the same physical storage
+  (HUC0 specification sections 6.2 and 7.8).
 
 **`Replace`.** It is the cleanup of the destination, and then the
 initialization of the same place. It keeps no plan of the right side across
@@ -1585,7 +1603,8 @@ call `f(t)`, and `(old e)` is the parenthesized `(t)`.
 
 - The form means a hidden local `t` with the operand as its initializer,
   and `t` in the same parentheses. Where the form is itself a by-value
-  argument of a function or an owned receiver, the parameter place is `t`.
+  argument of a function or an owned receiver, `t` is the prepared argument.
+  The parameter receives it at call entry under the ordinary handover rule.
   Everywhere else `t` is a place of its own that ends with the full
   expression. That includes a marked argument of a fieldwise init, which
   has no parameter places: copy or relocate `t` into its field when the
@@ -1644,11 +1663,9 @@ storage and initialized element ranges explicitly.
 
 **`Take`.** `Take` of a Basic type lowers to `LoadCopy`, including ordinary
 bit-field or under-aligned loads. It leaves the source unchanged. For Advanced
-`T`, retain the place address and relocate the old value straight into the
-destination that the enclosing expression supplies: a local or a field, a
-parameter, the caller's result slot for `return take src`, or the slot of
-`init_at(dst, take src)`. Then `ConstructInPlace` with `T()` in the
-old slot. Never create a temporary between the source and that destination.
+`T`, relocate straight into the enclosing expression's destination, then
+default-construct in the source. Do not introduce a temporary to handle
+aliasing. A call receiving or returning the result still observes handover.
 When the enclosing expression needs a temporary, that temporary is the
 destination itself and follows the ordinary full-expression cleanup rules.
 Examples are a discarded `take src;` and a receiver, as in
@@ -1759,8 +1776,9 @@ object, a string literal, or a `compiler::allocate` allocation.
   including payloads constructed in byte regions.
 - Every dereference, `init_at`, `drop_at`, extraction, and
   deallocation is checked against HUC1 specification section 4.1.
-- Constructing over a live value ends it without cleanup after input
-  preparation; this is not an evaluator error.
+- For `init_at`, evaluate the full expression's `old` operands and the
+  destination pointer, end any old lifetime without cleanup, then evaluate
+  the initializer in that storage.
 - Relocating an enclosing object that carries a live `[norelocate]` payload,
   and `drop` of a root that was already ended as a whole, are evaluator
   errors. Record the end of a whole root separately from the state of its
@@ -1777,6 +1795,15 @@ object, a string literal, or a `compiler::allocate` allocation.
   `Relocate`. So the ordinary Basic copy in `let b: Frame = frame;` is
   reported, and a written `copy` method does not escape the check either.
 - Whole-aggregate transfers carry unwritten bytes without typed reads.
+
+At call entry, give each fresh relocatable argument a distinct parameter
+object. At return, hand a relocatable result to a distinct destination
+before running cleanup. Check the value's live subobjects and any payloads
+in its inline bytes at each handover, then end the source. For a
+relocatable non-scalar result, reserve the destination from call entry
+through cleanup, including against independent `init_at` and `drop_at`.
+The callee can pass the address of its own live result to a helper before
+return. A non-relocatable result uses one logical object throughout.
 
 **Pointers.**
 
@@ -2749,7 +2776,10 @@ It checks:
   `DropIfActive` and no `SetActive`.
 - **Cleanup, on final MIR.** On every path, a `Drop` runs only on an active
   place, and a flag agrees with the state of its place wherever it is tested.
-  At every `Return`, each tracked root whose type requires drop is inactive.
+  At every `Return`, no tracked root owes a local cleanup on that path.
+  A returned marked root is active before return binding. Handover ends
+  a relocatable root; the non-relocatable result stays live for the caller.
+  Neither receives a local `Drop` on this exit.
   Together these mean exactly one cleanup for each value that a tracked root
   holds. A path that ends in a call with result `never`, or in `Unreachable`,
   is exempt (section 12.5).
@@ -2805,13 +2835,14 @@ check, because the root is Inactive while the right side is lowered. Through
 a pointer it is accepted, and its execution is undefined. Optional warnings
 or sanitizer instrumentation are separate from ordinary lowering.
 
-**State changes.** `ConstructInPlace` makes an inactive final destination
-active only after its constructor obligations succeed. `Call` consumes already
-bound parameter places in declaration order; its result destination is the
-caller's final return place, so a structure result is constructed there rather
-than returned through an observable temporary. `Drop` makes its place inactive.
-These state transitions are MIR semantics, not optional annotations for the
-backend.
+**State changes.** `ConstructInPlace` makes the destination active once its
+constructor obligations succeed. `Call` takes arguments already bound in
+source order. At entry it hands fresh relocatable arguments to their
+parameters together, so writes performed by a later argument remain visible.
+A non-relocatable result is built in the caller's destination. A relocatable
+result is handed over at return binding, before temporary and local cleanup,
+even when the backend uses the same storage on both sides. `Drop` makes its
+place inactive.
 
 **Assignment.** Lower an assignment in order: the `old` operands of the full
 expression, the destination place, the drop of the old destination according
@@ -2856,8 +2887,8 @@ length or tag state controls explicit cleanup.
 
 The place-state analysis takes built MIR and gives checked MIR (section 11.2).
 It tracks whether each compiler-managed root place of an
-Advanced-classified type, and each Basic root that is declared `[noinit]` or
-named by `drop` or `SetActive`, is:
+Advanced-classified type, and each Basic root declared `[noinit]`, marked
+`[result]`, or named by `drop` or `SetActive`, is:
 
 ```text
 Inactive
@@ -2873,6 +2904,14 @@ diagnostic (HUC0 specification section 7.2). `SetActive(root, true)` makes
 the root `Active`, and `SetActive(root, false)` makes it `Inactive`, from any
 state. The analysis trusts the statement: it does not ask whether a value is
 there.
+
+**Result locals.** A local marked `[result]` is tracked as every root is.
+`return name;` is a use of it, and it must be `Active` there. On that exit
+exclude the root from local cleanup. End a relocatable root at handover; a
+non-relocatable root stays in the caller's place and must still hold a live
+object after other cleanups. On other exits it has ordinary local cleanup.
+A `continue` does not leave a `for` header binding's scope. The flow checker
+does not track arbitrary aliases (HUC0 specification section 7.8).
 
 **What it guarantees.** This analysis arranges exactly-once destruction for
 tracked roots, provided unchecked pointer, field, and element operations respect
@@ -3086,7 +3125,7 @@ Elaboration handles the operations as follows:
   from the right side;
 - `destination = copy source` drops destination, then evaluates the source
   place and runs `LogicalCopy` there. `destination = make(args)` drops
-  destination, then binds args and runs the factory into that result slot;
+  destination, binds arguments, then receives the factory result;
 - a call of a fieldwise init binds each argument in its field, and then runs
   what is left of the init on the receiver;
 - `drop name;` becomes `DropLocal`. It requires a mutable, Active root; a
@@ -3272,7 +3311,7 @@ Basic byte copy does not.
 | Pointer/integer conversion | Target-supported conversion preserving HUC's specified address round trip |
 | Basic binding | Scalar or aggregate copy; source remains active |
 | Advanced relocation | Representation transfer without source clearing; update cleanup state only for tracked-root sources |
-| `take place` | Basic read, or Advanced relocation into the final result slot followed by in-slot default construction; no source cleanup-state change |
+| `take place` | Basic read, or Advanced relocation into the immediate destination followed by default construction in the source slot. Preserve the source's cleanup state |
 | Call through a plain function value | One indirect call, with the signature and convention of the function type |
 | Call through a `fn [virtual]` value | Load the hidden pointer, load the entry at `table + value - 1`, and call it (section 13.9) |
 | `copy value` | Resolved `copy` method call when required by the source type |
@@ -3281,12 +3320,13 @@ Basic byte copy does not.
 | Call to a virtual method | A direct call on an exact place; otherwise load the hidden pointer and the table entry, then call (section 13.8) |
 | `as<Base>(value)` | Copy the base part, or destroy the derived parts and then relocate the base part |
 | Destruction | Explicit user `drop` followed by reverse field cleanup for active values |
-| `T(arguments)` initializing a final place | Initializer call with the final destination address |
+| `T(arguments)` | Run the initializer on its immediate destination. Section 13.3 governs any subsequent handover |
 | Array literal / Advanced array copy | Direct element initialization or copying in increasing index order |
 | `drop name;` | Full cleanup at the statement; the root becomes Inactive and scope exit skips it |
 | `name.[active] = true;` / `name.[active] = false;` | No code, except a store to the root's active flag where one is kept at run time |
 | Array destruction | Reverse element cleanup |
 | `[noinit]` | Omit the default writes and the `init` call; no startup step for a global; preserve aggregate representation-copy rules |
+| `[result]` local | Non-relocatable: use the caller's place. Otherwise choose registers, frame or result storage; hand over at return before cleanup independently of placement |
 | Direct-result `?:` | Branch on the condition once and forward the destination to the selected arm |
 | Layout and type queries | Constants from the shared target/type model |
 | Under-aligned packed field access | Loads and stores with the field's actual alignment |
@@ -3311,9 +3351,9 @@ cleanup through aliases; this remains the programmer's responsibility.
 ### 13.3 Sequencing and calling conventions
 
 Emit each argument expression and its parameter initialization before starting
-the next argument. A final LLVM call instruction does not perform this HUC
-ordering for the frontend. Inert pointer transport to already initialized
-parameter places is a suitable initial internal convention:
+the next argument. Hand fresh relocatable arguments over together at entry;
+a later argument can still observe an earlier fresh value before that point.
+A pointer-based bootstrap may use this physical sequence:
 
 ```text
 evaluate first(); initialize parameter place 0
@@ -3337,10 +3377,20 @@ expression (section 7).
 
 By-value parameters belong to the callee and are cleaned up before it returns,
 unless transferred onward. Caller-owned helper temporaries stay alive until
-the enclosing full-expression boundary. Results with observable destination
-identity use an explicit final-result address; do not introduce a visible
-intermediate object through aggregate return lowering. Scalar returns and
-other proven-equivalent cases may use direct SSA results.
+the enclosing full-expression boundary. Use the native convention in the
+[HUC0 ABI](huc0/abi.md):
+
+| Type | By value | Result |
+|---|---|---|
+| Non-relocatable | Address of final parameter place | Final result address; independent live aliases allowed |
+| Relocatable, register-eligible on this target | Register value(s) | Register value(s) |
+| Other relocatable aggregates | Address of the bound value | Reserved result address |
+
+Use the target's register classification for plain C records of the same
+layout, not a portable byte cutoff or the presence of `drop`. Preserve
+unwritten scalar bytes without evaluating them as scalars. A marked
+relocatable local can live in private storage or in the result place.
+An all-address bootstrap must preserve exactly the same source rules.
 
 HUC's internal calling convention is private. C calls and entry points require
 separate, target-correct ABI lowering, including extension and parameter/result
@@ -3426,6 +3476,19 @@ Fixed bindings do not imply LLVM constant memory, and raw observers do not
 imply exclusive access. Do not attach `noalias`, `readonly`, `nonnull`,
 `inbounds`, or related promises just because a HUC type looks suitable.
 Establish the exact guarantee from the program and HUC's rules first.
+
+A hidden result address for a relocatable non-scalar may be `noalias`: an
+independent pointer must not access its destination while the call runs.
+An address derived from the result may still escape to a helper, even through
+a global. Do not infer `nocapture`. Do not mark a non-relocatable result
+`noalias` on this basis. Basic assignment needs a separate RHS destination
+where the live LHS can be observed. C ABI attributes follow Clang.
+
+A checking build can choose distinct places for relocatable handovers, end
+the source at handover, and reserve the destination until the call finishes.
+Check actual lifetimes and inline payloads at handover. Address comparison is
+legal and may prevent a bad access from executing: a clean checking run is
+not proof that another permitted placement is safe.
 
 ### 13.5 Names, translation units, and artifacts
 
@@ -4074,8 +4137,8 @@ Replacement goldens must show the `old` operands, the destination cleanup,
 and the initialization in that order, with no implicit alias comparison. Check
 nested copies that run after the cleanup, selected conditional arms that
 forward their result slot, array literals that drop in reverse and then finish
-each element in turn, an `old` operand that is built in a parameter, one that
-waits in its hidden local, and the active flags for `x = wrap(old x)`.
+each element in turn, an argument bound early by `old`, an `old` operand
+that waits in its hidden local, and the active flags for `x = wrap(old x)`.
 Address-taking goldens include
 `&place` for pointer slots and `ptr_as<usize>(&place)` for integer conversion.
 The latter must reuse the ordinary address calculation and its permission and
@@ -4107,8 +4170,8 @@ failure. Run it without optimization and with optimization, retaining its
 Compile and run small programs that record:
 
 - argument evaluation and by-value parameter-binding order;
-- direct-construction `&self` addresses for locals, fields, parameters, and
-  results;
+- direct-construction `&self` addresses for locals and suitably aligned
+  fields, and across calls for non-relocatable parameters and results;
 - temporary receivers staying live through an outer observing call, followed
   by reverse-order temporary destruction;
 - cleanup after discarded results, declaration initializers, condition
@@ -4155,8 +4218,10 @@ Compile and run small programs that record:
 - unchanged root cleanup state when either intrinsic operates through an alias;
 
 - Basic self-assignment and explicit library guards for equal slots;
-- destroy-first constructor, factory, and copy order, including final result
-  addresses through nested factories and copies at `-O0` and without inlining;
+- destroy-first constructor, factory, and copy order at `-O0` without
+  inlining. Through nested factories and written copy methods, check value
+  and cleanup for relocatable results and
+  address identity for non-relocatable ones;
 - `old` before an input and before a whole right side, and explicit
   temporary preparation for intentional self-copying;
 - fieldwise copies: base and field order, direct field copies, a
@@ -4177,6 +4242,11 @@ Compile and run small programs that record:
   including a local built on some paths only, a fixed local assigned once,
   `SetActive` in both directions with no code for a Basic root, and fields
   and globals with no store and no startup step;
+- the result local: the cases of implementation
+  [plan section 13.10](implementation-plan.md#1310-the-result-local),
+  including stable addresses for non-relocatable results, separate-object
+  checks for relocatable handovers, and
+  independent versus result-derived access;
 - `is_relocatable`, `is_copyable`, and `is_default_initializable` answers for
   scalars, pointers, arrays, methods and inits that are written or that
   HUC1 added, `[nocopy]`, and `[norelocate]`; `if1`-guarded members in

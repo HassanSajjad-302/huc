@@ -20,7 +20,9 @@ Start with the [HUC0 README](huc0/README.md).
 |---|---|
 | [Specification](huc0/huc0-specification.md) | Runtime language, including modules, incomplete types, forwards, `impl`, receivers, inheritance, and function types |
 | [Value semantics](huc0/value-semantics.md) | Construction, copying, relocation, assignment, and cleanup |
+| [HUC0 programming guidelines](huc0/guidelines.md) | Practices for avoiding subtle undefined behavior in assignment, calls, and cleanup |
 | [C integration](huc0/c-integration.md) | C blocks, foreign names, types, calls, C-ABI functions, and exports |
+| [ABI](huc0/abi.md) | Call rules, native calling convention, and measurements alongside C, C++, and Rust |
 | [Grammar](huc0/huc0.ebnf) | Standalone runtime syntax |
 
 ## HUC1

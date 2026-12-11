@@ -119,8 +119,8 @@ required:
 | Operation | Basic | Relocatable Advanced | Non-relocatable Advanced |
 |---|---|---|---|
 | `let a: T = b;` or `a = b;` | Copy; `b` stays live | Relocate; `b` becomes inactive | Error |
-| `let a: T = make();` | Construct in the destination | Construct in the destination | Same; no relocation |
-| `a = make();` | Evaluate the result, then store | Drop the old value, then run the factory into `a` | Same; no relocation |
+| `let a: T = make();` | Hand the result to `a` at return | Hand the result to `a` at return | Construct in `a` across the call |
+| `a = make();` | Evaluate the result, then store | Drop the old value, then receive the factory result in `a` | Drop the old value, then construct in `a` across the call |
 | `copy b` | Ordinary copy | Logical copy if supported | Same; no relocation |
 | `take b` | Copy; `b` is unchanged | Extract and construct `T()` in the source, if valid | Error |
 | Scope exit for a live value | No cleanup | Run applicable structure, base, or element cleanup | Same |
@@ -264,21 +264,15 @@ struct Point {
 let origin: Point = Point(0, 0);
 ```
 
-The expression `Point(0, 0)` constructs `origin` directly in its own storage.
-No temporary `Point` is created and no relocation occurs. The same guarantee
-applies when a constructor expression directly initializes:
+The expression `Point(0, 0)` constructs `origin` in its own storage.
+The same is true for a direct constructor in an aligned field, the slot of
+`init_at`, or the replacement phase of Advanced assignment. Its `init`
+sees that place even without optimization.
 
-- a field through a constructor initializer entry;
-- a by-value function parameter;
-- a function result in `return T(arguments)`;
-- the supplied slot in `init_at(pointer, T(arguments))`;
-- the replacement slot after Advanced assignment destroys its old value.
-
-HUC guarantees this; it is not an optional optimization. `init` sees the final
-address of `self`, and constructing a fixed Advanced value needs no writable
-temporary first. Direct calls, Advanced copies, array literals, and selected
-conditional arms also use their final result slots (section 8.2). Existing
-Advanced values still follow the normal transfer rules.
+Crossing a call is different. A fresh relocatable argument is handed to the
+parameter at call entry; a fresh relocatable result is handed to the caller
+at return. Neither handover promises to preserve the constructor's address.
+A non-relocatable value keeps its place across both boundaries (section 8.2).
 
 Constructor initializer entries use `field = expression`. The left name is a
 field; the expression uses ordinary lookup. Each entry initializes its field
@@ -636,11 +630,9 @@ The first line marks the whole right side with `old`, so the copy is made
 while the old value is alive (section 8). The two statements below it do
 the same.
 
-Direct construction in `let b: T = copy a` likewise uses `b` as the copy's
-result slot. A `copy` method that returns `T(...)`, another call, or
-`copy source` forwards that slot; no inlining is required. Returning an
-explicit local still relocates it. Section 8 gives the complete assignment
-order.
+In `let b: T = copy a;`, a written copy method returns its result like
+any other function. A fieldwise or array copy has no call of its own:
+each part follows its own copy operation. Section 8 gives the assignment order.
 
 ### 6.1 Owning text example
 
@@ -1049,8 +1041,9 @@ let second: SelfIndexed = first; // error: SelfIndexed is never relocated
 
 A `[norelocate]` type is Advanced, even when all its fields are Basic, so it is
 never copied implicitly either. Every relocation is a compile-time error:
-binding an existing value, passing it by value, returning a local, extracting
-it through a pointer, `take`, or relocating a structure that holds it inline.
+binding an existing value, passing it by value, returning an unmarked local,
+extracting it through a pointer, `take`, or relocating
+a structure that holds it inline.
 Direct results still work, because they build in their final slot:
 constructors, factories that return `T(...)` or another direct call, array
 literals, and the selected arm of `?:`, even when the conditional's temporary
@@ -1541,7 +1534,7 @@ does in a declaration:
 | Right side | What runs, after the old value has gone |
 |---|---|
 | `T(arguments)` | The arguments, left to right. Then the `init`, in the slot |
-| `make(arguments)` | The callee, the receiver, and the arguments. Then the call, into the slot |
+| `make(arguments)` | Evaluate the callee, receiver, and arguments. The slot receives the result under section 8.2 |
 | `copy source` | The source place. Then the copy, into the slot |
 | Existing eligible Advanced place | The place. Then the relocation into the slot |
 | Array literal | Each element in turn: its arguments, then the element in its slot |
@@ -1580,10 +1573,12 @@ type, so a literal gets the same type as with no `old`. `t` ends with the
 statement, and not with the block. The temporaries of the operand last to
 the end of the statement too, and they end with `t` in one reverse order of
 when each was built. That order can differ from the order with no `old`,
-because `old` changes what is built first. And where the form is itself an
-argument of a function or an owned receiver, the parameter is `t`, so
-nothing is moved. A marked argument of a fieldwise init is a place of its
-own, and its value is copied or relocated into its field.
+because `old` changes what is built first. When the form supplies a by-value
+argument or owned receiver, it binds the argument early. A fresh relocatable
+argument is handed to the parameter at call entry, and a non-relocatable
+argument is built in the parameter's place. A marked argument of a fieldwise
+init has a place of its own, and its value is copied or
+relocated into its field.
 
 | The right side | Order |
 |---|---|
@@ -1690,14 +1685,14 @@ the destination is Inactive while the right side runs. Existing
 containing-root checks still reject `packet.field = make_field(packet)`
 and `*(&x) = wrap(x)`.
 
-A direct constructor, call, Advanced `copy`, array literal, or selected `?:`
-result uses its final destination for initialization as well as assignment.
-`return T(...)`, `return make()`, `return copy source`, and conditional direct
-results forward that slot through nested calls. The final
-constructor address is guaranteed even at `-O0` and without inlining. Returning
-an existing Advanced local still requires relocation; named-return optimization
-cannot make a forbidden relocation legal. A named Advanced arm also requires
-relocation; the conditional is a value, not a place. For example,
+Direct construction within a function uses its destination. An array literal
+builds its elements there, and a conditional builds only its selected arm.
+For relocatable values, `return make()` crosses two handovers, even if no byte
+moves. Pointers derived before each handover cannot access the value afterward.
+Only a non-relocatable type keeps its construction address across calls.
+Returning an unmarked existing Advanced local requires relocation; an
+optimization cannot make a forbidden relocation legal. A named Advanced arm
+also requires relocation: the conditional is a value, not a place. For example,
 `x = c ? copy x : copy other` is an error for a local `x`, because the
 right side uses the destination.
 
@@ -1882,8 +1877,8 @@ replacement:
 - `copy value` explicitly copies into the slot when supported.
 - `T(arguments)` constructs directly in the slot; it does not first create
   and move a temporary. This also preserves the final `&self` address.
-- Direct call results forward the slot through nested direct returns, as
-  described in section 8.2, without requiring inlining.
+- A call hands over its relocatable result at return. Only a non-relocatable
+  result has the same guaranteed address through nested calls (section 8.2).
 - Array literals build in the element slots; `?:` forwards the destination
   to its selected arm.
 
@@ -1965,17 +1960,19 @@ casting it reads the bytes. `size_of<T>()` and `align_of<T>()` provide target
 layout constants in expressions. Array counts and alignment arguments require
 literals. So a buffer spells values that are suitable for its target.
 
-The byte array is Basic. Copying its bytes does not construct or transfer any
-payload objects. Relocating an enclosing Advanced value does transfer its
-live payloads at the same offsets, without scanning slots or clearing the
-source. Pointers into the old region do not follow the relocation. A container
+The byte array is Basic. A copy or handover of a Basic aggregate carries only
+the bytes. Relocating or handing over an enclosing Advanced value transfers
+its live payloads at the same offsets, without scanning slots or clearing the
+source. Pointers into the old region cannot access
+those transferred payloads. A container
 must track its initialized range, destroy those objects in `drop`, and copy
 them explicitly if it offers a `copy` method. A `drop` makes a wrapper
 Advanced, and then nothing copies its raw storage by itself. Such an
 owner is copyable only when it writes a `copy` with a body that makes a
 valid logical copy. A fieldwise copy would copy the bytes only.
-Relocating an enclosing object that carries a live `[norelocate]` payload is
-undefined behavior, so an inline owner of such payloads should itself be
+Relocating or handing over an Advanced owner with a live non-relocatable
+payload in its inline storage is undefined behavior.
+Such an owner should itself be
 `[norelocate]` (section 7.2).
 
 Whole-aggregate representation copies and relocations can carry unwritten
@@ -2225,8 +2222,8 @@ An owned call on a named Advanced root transfers it and updates its tracked
 state. Pointer calls `p->finish()` and `(*p).finish()` both use unchecked
 extraction for Advanced pointees: require mut T*, leave the slot inactive, and
 do not cancel the caller's automatic cleanup. Restore the slot or exclude its
-cleanup. Basic owned receivers copy. Direct-result receivers construct in the
-parameter's final slot, including non-relocatable types.
+cleanup. Basic owned receivers copy. A fresh relocatable receiver is handed over
+at call entry; a non-relocatable receiver is built in its parameter's place.
 
 `x = x.transform()` is an error for an Advanced local `x`: the assignment
 destroys the old value first, so the right side cannot use `x`. In
@@ -2288,12 +2285,12 @@ Reversing the arguments is a compile-time error: `document` is already
 inactive when `copy document` runs. Passing `document` by value twice is
 rejected for the same reason.
 
-The LLVM backend must implement this argument-order guarantee. It must finish
-initializing each argument's **parameter value** before starting the next
-argument. Saving pointers to source places and deferring their transfers
-until the final LLVM call is insufficient. Typed parameter slots, separately
-or in a call frame, preserve sequencing and exactly-once cleanup. Optimizers
-may reorder pure computation when the program still behaves the same.
+The LLVM backend must finish binding each argument before starting the next.
+For a fresh relocatable argument, handover happens at call entry. If its
+constructor publishes a pointer to a field, a later argument can still write
+through that pointer. The callee receives the updated field value. A pointer
+published before an inner factory returned its result is already stale at
+that factory's handover (HUC0 specification section 6.9).
 
 ### 10.1 Selecting a value or observing one
 
@@ -2329,7 +2326,7 @@ fn origin() -> Point {
 }
 ```
 
-Returning a named Advanced local requires destructive relocation:
+Returning an unmarked Advanced local requires destructive relocation:
 
 ```huc
 fn open_file(path: text::View) -> File {
@@ -2338,17 +2335,42 @@ fn open_file(path: text::View) -> File {
 }
 ```
 
-For a named local, the implementation may construct directly in caller-provided
+For an unmarked local, the implementation may construct
+directly in caller-provided
 result storage only when it preserves observable behavior, including constructor
 addresses and required `copy` method calls. This named-return optimization is
 not guaranteed. A `copy` method runs exactly when required by an evaluated
-`copy` expression. A `[norelocate]` local cannot be returned by value at all;
-return a direct result instead (section 7.2).
+`copy` expression. A `[norelocate]` local with no mark cannot be returned by
+value at all; return a direct result instead (section 7.2), or mark the
+local as below.
 
-In contrast, `return T(...)`, `return make()`, and `return copy x` for Advanced
-`T` forward the caller's final result slot through direct calls and copies.
-Array literals and direct-result conditional arms do too, even without
-inlining or optimization, as specified in section 8.2.
+**A local that is the result.** The address guarantee depends on whether
+the type can relocate, not on whether it has a destructor
+(specification section 7.8):
+
+```huc
+fn open_file(path: text::View) -> File {
+    let [result] mut file: File = File(probable_os_open(path));
+    return file; // hand over the File; its handle is not closed here
+}
+```
+
+- **Relocatable, Basic or Advanced:** `return file;` ends the marked local.
+  Later cleanups must not use a saved pointer to it, even if the bytes stayed
+  at the same address. No second cleanup runs for the handed-over value.
+- **Non-relocatable:** the marked local is the caller's object throughout.
+  It must be live at return and still live when the function finishes.
+- **In the scope of a result local, every `return` returns that local.**
+  To return another value there, assign it to the local first.
+- **The mark is in the body.** No signature and no call changes.
+- A call returning a relocatable HUC structure, array, C structure, or C
+  union reserves its destination for the duration of the call. Until return
+  the function can use its result
+  or a pointer derived from it. An independent alias does not grant access.
+  Nobody may access that result during the remaining cleanup.
+- A later cleanup may still change a live **non-relocatable** result. An
+  unmarked Basic local also stays live for its ordinary scope, but its return
+  copies its value *before* that cleanup. Adding the mark is not just a hint.
 
 The result is bound before return-expression temporary cleanup, which runs
 before cleanup of remaining locals and parameters. A returned owner survives
@@ -2386,11 +2408,14 @@ transfer itself. For example, with the `File` type above:
 // The container, not automatic element cleanup, manages these slots.
 fn pop_file(storage: mut File*, length: mut usize*) -> File {
     let last: usize = *length - 1;
-    let mut result: File = *(storage + last);
+    let [result] mut file: File = *(storage + last);
     *length = last; // exclude the inactive slot from later element cleanup
-    return result; // direct local transfer; result's cleanup is suppressed
+    return file; // ownership passes to the caller; no second close
 }
 ```
+
+The element is extracted into the marked local. Its handover need not move
+any bytes, but the caller cannot rely on the address of either source.
 
 The returned `File` is responsible for closing the handle. The old slot has
 no live `File` and receives no destructor call; neither its bytes nor the
@@ -2475,13 +2500,13 @@ struct Image {
     }
 
     fn copy(&self) -> Image {
-        let mut result: Image = Image(self.width, self.height);
+        let [result] mut image: Image = Image(self.width, self.height);
         memory::copy_bytes(
-            result.pixels,
+            image.pixels,
             self.pixels,
             self.byte_count(),
         );
-        return result;
+        return image; // the caller owns the copied pixels
     }
 
     fn drop(&mut self) -> void {
@@ -2617,7 +2642,7 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `copy a` for Advanced `T` | Copy construction | HUC makes a potentially expensive copy explicit |
 | `destination = copy source` | Copy assignment | HUC destroys the old value, then copies into its slot. A self-copy is an error for a local, and undefined through a pointer |
 | `destination = source` for relocatable Advanced `T` | Move assignment | HUC drops the active destination, then performs non-overridable relocation |
-| Advanced `destination = make(args)` | Assignment from a function result | HUC destroys the destination, then binds the arguments and runs the factory into that slot. An argument marked `old` is bound first |
+| Advanced `destination = make(args)` | Assignment from a function result | HUC destroys the old value, binds the arguments, and receives the factory result. An argument marked `old` is bound first |
 | `(old e)` | No direct equivalent | `x = T(old a());` has the order of `std::optional<T>::emplace(a())`. `x = (old T(a()));` has the order of a C++ assignment: the new value is complete before the old one goes |
 | `T*` | `const T*` by default | HUC pointer is always raw and unchecked |
 | `mut T*` | `T*` | Writable pointee |
@@ -2634,6 +2659,7 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `fn [fieldwise] copy(&self) -> S;` | `S(const S&) = default;` | Both declare the member and leave its body to the compiler |
 | `fn [fieldwise] init(&mut self, x: i32);` | Aggregate initialization, or a constructor whose initializer list is `: x(x)` and whose body is empty | HUC writes it in one line, and a call builds each argument in its field, as aggregate initialization does since C++17. A C++ constructor moves its by-value parameter into the member |
 | `struct [norelocate] S` | `S(S&&) = delete;` | Direct results still build in place; a `copy` declaration stays allowed |
+| `let [result] mut x: T = ...;` with `return x;` | Named return value optimization | HUC guarantees the final address for a non-relocatable type; a relocatable marked local ends at return regardless of placement |
 | `drop x;` | No direct equivalent; ending the scope early | Runs cleanup now; a later use of `x` is a compile-time error |
 | `x.[active] = false;` | No direct equivalent; `release()` on an owning handle | Cancels the cleanup of the whole local; the object itself stays live |
 | `let [noinit] mut x: T;` | A scalar with no initializer; for a class type, `std::optional<T>` or raw storage with placement `new` | No first value is built; uses of the local are checked at compile time, with no added flag |
@@ -2697,6 +2723,11 @@ The compiler must reject:
 - an `old` inside the operand of another `old`, and `old` before an operand
   of the type `void`;
 - `mut` before a parameter of a fieldwise init (section 4);
+- `[result]` on a field, a global, or a parameter; in a function whose
+  result type is `void` or `never`; on a local whose type is not the
+  result type of the function; and beside `[align(N)]` (section 11);
+- a result local in the scope of another one, and, in the scope of a
+  result local, a `return` whose operand is not the name of that local;
 - a call whose argument evaluation relocates the root of its receiver, or
   relocates a local or parameter while another argument of that call is
   `&` applied to it or to one of its fields, also where `old` puts that
@@ -2800,14 +2831,17 @@ assuming LLVM provides HUC value lifetimes:
     a live value with its full cleanup, without deallocating its storage.
     Neither operation changes an aliased root's tracked cleanup state.
 14. Byte arrays provide aligned object storage without constructing payloads
-    or adding runtime flags. Only relocation of an enclosing Advanced value
-    transfers payload lifetimes; Basic byte copies do not. The owning library
+    or adding runtime flags. Relocation or handover of an enclosing Advanced
+    value transfers live relocatable payloads at their original offsets. A
+    Basic aggregate carries only the bytes. The owning library
     controls payload cleanup through its length or tag. Layout queries are
     compile-time constants.
-15. Direct constructors, calls, Advanced copies, array literals, and selected
-    conditional arms use final destination slots through nested direct returns,
-    even without inlining. Returning an existing Advanced local requires
-    relocation.
+15. Preserve a direct constructor's address in its own destination. At call
+    boundaries hand over fresh relocatable arguments and results without
+    running user code. End a relocatable marked local at return, before other
+    cleanup, even if it shared storage with the result. Reserve the result
+    storage of a call returning a relocatable non-scalar; do not infer that
+    reservation for a non-relocatable result or for a Basic assignment's LHS.
 16. Mark the root of an Advanced assignment Inactive before its right side,
     and Active when the assignment ends. A use of the root in the right
     side, outside an `old` operand, is therefore rejected.

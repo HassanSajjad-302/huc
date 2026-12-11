@@ -65,12 +65,15 @@ transfer itself. For example, with the runtime guide's `File` type:
 // The container, not automatic element cleanup, manages these slots.
 fn pop_file(storage: mut File*, length: mut usize*) -> File {
     let last: usize = *length - 1;
-    let mut result: File = *(storage + last);
+    let [result] mut file: File = *(storage + last);
     *length = last; // exclude the inactive slot from later element cleanup
-    return result; // direct local transfer; result's cleanup is suppressed
+    return file; // hand over ownership; the old element is not cleaned up
 }
 ```
 
+The mark ends this relocatable local at return. It does not promise that
+the element was extracted directly into the caller's storage
+(HUC0 specification section 7.8).
 The returned `File` is responsible for closing the handle. The old slot has
 no live `File` and receives no destructor call; neither its bytes nor the
 source pointer need clearing. The backing allocation stays allocated.
@@ -131,12 +134,12 @@ struct Vector<T: auto> {
 
     if1 (is_copyable<T>()) {
         fn copy(&self) -> Vector<T> {
-            let mut result: Vector<T> = Vector<T>();
-            result.reserve(self.length);
-            while (result.length < self.length) {
-                result.push(copy *(self.data + result.length));
+            let [result] mut vector: Vector<T> = Vector<T>();
+            vector.reserve(self.length);
+            while (vector.length < self.length) {
+                vector.push(copy *(self.data + vector.length));
             }
-            return result;
+            return vector; // hands the copy's allocation to the caller
         }
     }
 

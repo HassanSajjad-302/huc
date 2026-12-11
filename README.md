@@ -239,6 +239,13 @@ source and destination are distinct slots:
 | `T* = T` | Rejected: an inline value does not implicitly become a pointer. Use `&value` to observe addressable inline storage. | Taking its address leaves the value unchanged. |
 | `T* = T*` | Copy the pointer address; no cleanup obligation is created or transferred. | Unchanged observer. |
 
+A local marked `[result]` has its own return rule. For a non-relocatable
+type, the local is the caller's result object throughout its lifetime.
+For a relocatable type, `return name;` hands the value to the caller and
+ends the local before the function runs its remaining cleanup. The local
+may be fixed in either case. See
+[result locals](docs/huc0/huc0-specification.md#78-a-local-that-is-the-functions-result-result).
+
 ### Explicit access and copying
 
 `&value` returns a raw pointer and does not extend the value's lifetime.
@@ -269,7 +276,8 @@ leaving it active. The pointee must be live and accessible in either case.
 - Replacing an existing value requires a writable destination. An active
   Advanced destination uses destroy-first assignment: destroy the old
   value, then construct, call, copy, or relocate into its slot, as a
-  declaration would. No part of the right side runs before the destruction.
+  declaration would. On the right side, only operands marked `old` run
+  before the destruction.
 - `(old e)` gives the value that `e` has before the rest of its statement
   runs. `old` stands right after an opening parenthesis, and it marks
   everything up to the matching closing one. A part of a right side that
@@ -282,9 +290,10 @@ leaving it active. The pointee must be live and accessible in either case.
   alias check or fallback. Optional warnings are allowed; ordinary type and
   moved-value checks remain. Basic self-assignment is valid.
 - Replacing a raw pointer never destroys its old pointee. Initialization has
-  no old value to clean up. Direct constructor, call, Advanced `copy`, array
-  literal, and selected `?:` results use the final destination through nested
-  direct returns, without requiring inlining.
+  no old value to clean up. A constructor initializing a local sees the
+  local's address. A fresh relocatable argument is handed over at call
+  entry, and a relocatable result at return. Only non-relocatable values
+  keep a guaranteed address across those boundaries.
 - Raw observers do not keep objects alive. They become dangling when the
   object is destroyed and may be invalidated when inline storage relocates.
 
@@ -293,7 +302,8 @@ See [value semantics](docs/huc0/value-semantics.md) for the full lifetime rules 
 transfers.
 
 The [assignment-order example](docs/huc0/examples/assignment-order.huc0) checks
-destroy-first sequencing and final result addresses without a library dependency.
+destroy-first sequencing, same-function construction addresses,
+and factory results.
 The [field extraction and take example](docs/huc0/examples/take-and-extraction.huc0)
 checks slot reconstruction, source cleanup, Basic copies, and assignment order.
 

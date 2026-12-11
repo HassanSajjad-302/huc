@@ -503,6 +503,12 @@ at module scope, or a module declaration selected inside a block, is a
 diagnostic when the selected body is parsed. Phase control does not implicitly
 move output one scope outward.
 
+A phase construct makes no runtime block. So a declaration that an `if1`
+selects has the scope of the runtime block around the construct. This
+matters for a result local: the scope rule of
+HUC0 specification section 7.8 is checked on the prepared body, after the
+insertion (section 5.8).
+
 A selected module/type body may interleave residual declarations or members
 with compiler-only `let1`, expression, and control statements. Such statements
 must use only compiler-available values; they execute during preparation and
@@ -2103,7 +2109,7 @@ The evaluator supports the runtime language, including:
 - `bool`, every integer type, `c8`, `f32`, and `f64`, with `void` results;
 - structures, Basic and Advanced: construction with `init`, fields, methods,
   `copy`, destructive relocation, `drop`, the `drop` statement, `[noinit]`,
-  assignments to `.[active]`, and the checked-use rules of
+  `[result]`, assignments to `.[active]`, and the checked-use rules of
   HUC0 specification section 6.12. A `[norelocate]` value keeps a
   stable logical identity, not a host address;
 - raw pointers to compile-time objects: `&`, `*`, `->`, `null`, equality, and
@@ -2129,10 +2135,10 @@ The evaluator checks every executed operation. Each of these is a compile-time
 diagnostic with the evaluation call stack, never host undefined behavior:
 
 - signed overflow, division by zero, and invalid shifts;
-- access through a null, dangling, or past-the-end pointer, or to a slot that
-  holds no live value of the accessed type, including one whose value was
-  relocated, extracted, or destroyed, and a `[noinit]` place whose value was
-  not built yet;
+- access through a null, dangling, or past-the-end pointer, or an operation
+  requiring a live value in a slot whose value was relocated, extracted,
+  destroyed, or never built. A plain scalar store through a valid pointer
+  can initialize writable storage (HUC0 specification section 4.9.8);
 - pointer arithmetic beyond one past the end of its object or allocation;
 - reading an unwritten scalar, including data that `[noinit]` left
   unwritten; whole-aggregate representation copies can carry unwritten
@@ -2150,6 +2156,12 @@ diagnostic with the evaluation call stack, never host undefined behavior:
   `.[active]` itself is always valid, also for a local whose parts are gone
   or rebuilt, or that was destroyed as a whole
   (HUC0 specification section 7.7);
+- handing over an incomplete value, using a pre-handover pointer to access a
+  handed-over value, or accessing a relocatable non-scalar result's reserved
+  storage independently (including building there with `init_at`);
+- a marked local with no live value at return, or a non-relocatable result
+  left without a live value when the call finishes
+  (HUC0 specification section 7.8);
 - deallocation errors and leaks (section 4.3);
 - calling a null function value, and calling a function through a type that
   differs from its own type in more than pointers
@@ -2181,6 +2193,37 @@ its argument is bound. A right side that reads the old value of its
 destination with no `old` meets a slot that holds no live value. The
 evaluator reports that read, also for a field, an element, and a pointee,
 where a runtime build has no check.
+
+**Call boundaries and marked locals.** The evaluator uses distinct logical
+objects for a fresh relocatable argument and its parameter, and for a
+relocatable result and its destination. The argument handover occurs at
+call entry, after all arguments have been bound. The result handover occurs
+at return. Expression bindings have no value to hand over (section 1.7.1).
+Returning a marked relocatable local ends it before the remaining cleanups.
+At handover the evaluator preserves unwritten scalar data, but
+reports a missing HUC
+subobject, or a live non-relocatable object in an Advanced owner's inline
+bytes. It reports access through a pointer derived from the value before
+handover. A pointer to a separate allocation can still be used while that
+allocation lives.
+
+For a call returning a relocatable non-scalar, the destination is reserved
+until the call finishes. Before return, access through the result or a pointer
+derived from it follows the ordinary lifetime rules. The evaluator reports
+access through an independent path. During the remaining cleanup nobody may
+access the result. A Basic assignment uses a separate RHS result, and a
+scalar result reserves no storage.
+
+A marked local of any type must be Active at `return name;` and must actually
+hold a live value. A marked non-relocatable local shares the caller's
+destination. Cleanup may change it, and the evaluator checks that a live
+result is still present when cleanup finishes.
+
+Taking or comparing addresses does not access storage. The evaluator's
+separate-object comparison for relocatable values is fixed across hosts and
+targets. Native code may give another permitted answer. Only the path actually
+executed is checked; the evaluator does not try the other placement. Target
+layout queries still use the selected target.
 
 An ordinary function cannot name `let1 mut` storage, which has no run-time
 equivalent. It may still change compile-time objects through pointers it
@@ -2806,7 +2849,8 @@ in its body. Their expressions and builders run again on every call, with any
 changes to compiler state they make. Two identical calls run a builder twice.
 In evaluation mode, function and statement attributes are evaluated and
 checked, but they do not change what the call computes. Struct layout always
-comes from the canonical type.
+comes from the canonical type. `[noinit]` and `[result]` are attributes of
+a local declaration, and they keep their meaning in a compiler call.
 
 **`[fieldwise]` belongs to the type.** The declaration of an `init` or of
 a `copy` in the prepared structure fixes the mark for that specialization,
@@ -2880,6 +2924,67 @@ each concrete generic specialization. Resolved `if1`, `for1`, and `while1`
 are not runtime branches. A body that transfers one argument twice can be valid
 for a Basic argument and invalid for an Advanced one. Diagnostics identify the
 specialization and its generation chain.
+
+**The result local.** The rules of HUC0 specification section 7.8 are
+checked on each prepared body too. In this example, `T` is copyable and
+declares `fn append(&mut self, source: T*) -> void`.
+
+```huc
+fn doubled<T: auto>(source: T*) -> T {
+    let [result] mut value: T = copy *source;
+    value.append(source);
+    return value;
+}
+```
+
+| `T` in `doubled` | `return value;` with no mark | `return value;` with the mark |
+|---|---|---|
+| Basic | Valid; copies | Valid; handover ends the local at return |
+| Advanced and relocatable | Valid for a writable source; relocates | Valid; handover ends the local at return |
+| Non-relocatable | Error: the local cannot relocate | Valid; built in the caller's place |
+
+- **The type of the local is checked when it is known.** With `auto` in
+  the declaration, the deduced type must be the result type of the
+  function (section 5.2.1).
+- **The scope rule is checked after phase constructs are resolved**
+  (section 1.6). A result local that an `if1` selects has the scope of the
+  block around the `if1`. A later `return` in that scope must name the
+  selected local. An `else` branch selected in its place may return
+  another value. The same check covers a `for1`. Two rounds that put their
+  result locals into one runtime block are an error, and rounds that each
+  write a block of their own are valid.
+- **A mark can be generated.** `let [#mark_for<T>()] mut value: T = ...;`
+  is checked on the full list, after the insertion (section 5.5).
+  `return value;` is valid with the mark and without it, for a relocatable
+  type.
+- **HUC1 neither adds nor removes the mark.** Which pointers can be used by
+  cleanup can depend on it. Use `is_relocatable<T>()` if a generic needs
+  to know whether the final address is guaranteed; there is no query for
+  registers or physical placement. The printer preserves the mark, the local,
+  and each written return
+  ([Declarations and Preparation](declarations-and-preparation.md),
+  section 3.5).
+- **A `let1` cannot take the mark.** It takes no attribute list
+  (section 5.2).
+
+A body that keeps the address of its result local is correct only for a
+non-relocatable `T`. `is_relocatable<T>()` selects that code. Here `T`
+declares an `init` that takes an `i32`, and `remember` stands for code
+that keeps the pointer:
+
+```huc
+fn make_node<T: auto>(value: i32) -> T {
+    let [result] mut node: T = T(value);
+    if1 (!is_relocatable<T>()) {
+        remember(&node);        // the address is promised for this `T`
+    }
+    return node;
+}
+```
+
+For a relocatable `T`, the printed function has no call of `remember`.
+For a non-relocatable `T`, the kept address is that of the caller's object
+(HUC0 specification section 7.8).
 
 Runtime unchecked operations do not permit the evaluator to corrupt its host.
 Its general invalid-access checks still apply to assignment, extraction,

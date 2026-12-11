@@ -639,6 +639,12 @@ printing time. The printer then makes each target explicit:
   printer keeps the type of every argument of a structure with several
   inits: a compiler value prints with its suffix, and a function value or a
   typed null prints inside `as<T>(...)` (HUC1 specification section 5.12.6).
+- **Result locals.** A local marked `[result]`, its mark, and each
+  `return` are printed as they stand, in their block. The scope rule
+  depends on the block, so the printer does not move the declaration, and
+  it does not split or join blocks around it. It never adds the mark and
+  never removes it, also for a Basic specialization
+  (HUC1 specification section 5.8).
 - **Comments.** The printer adds a one-line comment before each printed
   declaration of a specialization or a renamed overload. This includes
   forward declarations and the `impl` blocks of structure specializations.
@@ -1175,9 +1181,9 @@ fn main() -> i32 {
   permits mutation.
   The receiver is bound before ordinary arguments. Thus moving a named
   Advanced `x` into `x.consume(x.field)` makes the later argument a checked
-  use of an inactive root. A direct-result receiver constructs in the owned
-  parameter's final slot, including for `[norelocate]`; an existing
-  non-relocatable object cannot transfer into it.
+  use of an inactive root. A fresh relocatable owned receiver is handed to
+  its parameter at call entry. A non-relocatable receiver is built there;
+  an existing non-relocatable object cannot transfer into it.
   `x = x.transform()` with an owned receiver is an error for an Advanced
   `x`, because the assignment destroys the old value first. In
   `x = (old x).transform()` the receiver takes `x` before that, so no old

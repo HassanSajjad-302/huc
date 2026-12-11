@@ -3379,7 +3379,7 @@ Possible tools include:
 | HUC facility | Typical alternative elsewhere | HUC’s direct contract |
 |---|---|---|
 | `init` / `copy` / `drop` methods | C++ special members, RAII wrappers | Custom construction, explicit logical copy, and cleanup |
-| `[nocopy]` / `[norelocate]` | Deleted C++ copy or move constructors | Move-only or never-moved types; direct results still build in place |
+| `[nocopy]` / `[norelocate]` | Deleted C++ copy or move constructors | Forbid copying or relocation, respectively. Non-relocatable results are built in their final place across calls |
 | `drop` statement | Rust's `drop`, C++ scope blocks | End a local early, with its cleanup, under checked use |
 | `x.[active] = false;` / `x.[active] = true;` | Rust's `mem::forget` and `MaybeUninit::assume_init` | Set the compiler's flag for a local; nothing is built or destroyed |
 | `[noinit]` | An uninitialized C local, Rust's deferred `let`, `MaybeUninit<T>` | No first value; a local is checked until it is built, with no wrapper type |

@@ -57,10 +57,11 @@ struct NativeBuffer {
     }
 
     // Only an explicit copy expression calls this method.
+    // At return, the caller takes ownership of the new buffer.
     fn copy(&self) -> NativeBuffer {
-        let mut result: NativeBuffer = NativeBuffer(self.size);
-        memory::copy_bytes(result.data, self.data, self.size);
-        return result;
+        let [result] mut buffer: NativeBuffer = NativeBuffer(self.size);
+        memory::copy_bytes(buffer.data, self.data, self.size);
+        return buffer;
     }
 
     // The compiler calls this, then cleans up fields in reverse order.
@@ -112,10 +113,11 @@ fn receive(buffer: NativeBuffer) -> u8 {
 // main demonstrates manual lifetimes in existing stack storage instead.
 fn pop_last_buffer(data: mut NativeBuffer*, length: mut usize*) -> NativeBuffer {
     let last: usize = *length - 1;
-    let mut result: NativeBuffer = *(data + last);
+    // Extract the element from the old slot.
+    let [result] mut buffer: NativeBuffer = *(data + last);
     // The old slot is inactive. Extraction neither clears it nor changes data.
     *length = last;
-    return result; // direct local transfer suppresses result's cleanup here
+    return buffer; // hand over ownership, not a promise about the address
 }
 
 // Preconditions: the live prefix has *length elements, a spare inactive slot
@@ -151,12 +153,12 @@ fn demonstrate_inline_relocation() -> void {
     // its field cleanup runs.
     let mut relocated: NativeBuffer = original;
 
-    // relocated = relocated; // undefined behavior; deliberately not executed
+    // relocated = relocated; // a compile-time error: a local in its own
+    //                        // right side
     original = NativeBuffer(32); // reinitializes inactive storage
 
     let mut target: NativeBuffer = NativeBuffer(8);
-    // Drop old target, then call copy with target as its result slot.
-    // NativeBuffer's copy returns an explicit local, which still relocates.
+    // Drop old target first. The copy method hands over its marked result.
     target = copy duplicate;
 
     io::println(duplicate.first(), relocated.first(), target.first());

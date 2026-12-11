@@ -15,8 +15,12 @@ the compiler already implements every feature.
 2. [Value semantics](value-semantics.md): construction, copying, relocation,
    assignment, and cleanup, with worked examples.
 3. [C integration](c-integration.md): C headers, types, functions, and ABI rules.
-4. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
+4. [ABI](abi.md): how a value crosses a call, and a comparison with C,
+   C++, and Rust.
+5. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
    by the specification.
+6. [Programming guidelines](guidelines.md): when to use a local, how to handle
+   possibly overlapping elements, and how to avoid subtle lifetime errors.
 
 Module loading and visibility are in specification section 2. Incomplete types,
 methods, receivers, and `impl` are in section 4.6. Inheritance and virtual
@@ -58,7 +62,7 @@ configured target toolchain and the relevant C libraries.
 - Basic values copy on ordinary binding.
 - Advanced values never copy implicitly. Binding an eligible existing source
   relocates it and leaves it inactive; if the type is non-relocatable, the
-  binding is an error. Direct results still build in place.
+  binding is an error. Fresh non-relocatable values build in place across calls.
 - `copy value` requests a logical copy if supported. An Advanced structure
   supports it only when it declares a `copy`: with a body, or in one line
   as `fn [fieldwise] copy(&self) -> T;`. `take place` copies a Basic source
@@ -69,7 +73,8 @@ configured target toolchain and the relevant C libraries.
   A structure has exactly the ones that it declares; the compiler adds
   none. `fn [fieldwise] init(&mut self, x: i32);` is the short form of an
   `init` that only stores each parameter into the field of the same name.
-  A call builds each argument in its field, with no relocation in between.
+  Each field receives its argument directly. An aligned field's constructor
+  sees the field's address. A factory hands over a relocatable result.
   Relocation itself is fixed and cannot be overloaded.
 - Advanced assignment destroys the old value if still live, and then builds
   its right side in place. `(old e)` marks a part that must run first, as
@@ -79,6 +84,9 @@ configured target toolchain and the relevant C libraries.
 - `[noinit]` skips the initialization of a local, a field, or a global. A
   local then has no value yet: the first assignment builds it in place, and
   a use before that is a compile-time error. A fixed local is assigned once.
+- A marked `[result]` local of a non-relocatable type is built in the caller's
+  place. For every relocatable type, including Basic, its address is not
+  promised and returning it ends the local before the other cleanups.
 - `x.[active] = false;` cancels the cleanup of a mutable local, and
   `x.[active] = true;` tells the compiler that a value is there. Neither
   builds or destroys anything.
