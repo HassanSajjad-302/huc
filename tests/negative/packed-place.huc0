@@ -1,0 +1,19 @@
+module negative.packed;
+
+struct Point {
+    let mut number: i32;
+    fn [fieldwise] init(&mut self);
+    fn read(&self) -> i32 { return self.number; }
+}
+struct [pack(1)] Header {
+    let tag: u8;
+    let mut point: Point;
+    fn init(&mut self) : tag = 0 {} //~ err-packed-field
+    fn init(&mut self, tag: u8) : tag = tag, point = Point() {} //~ err-packed-field
+    fn number(&self) -> i32* { return &self.point.number; } //~ err-packed-field
+    fn read(&self) -> i32 { return self.point.read(); } //~ err-packed-field
+}
+struct [pack(1)] Nested {
+    let mut points: Point[2];
+    fn [fieldwise] init(&mut self); //~ err-packed-field
+}

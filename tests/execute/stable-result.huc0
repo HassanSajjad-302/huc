@@ -1,0 +1,60 @@
+module native.stable_result;
+
+struct [norelocate] Stable {
+    let mut home: Stable*;
+    let mut value: i32;
+    fn init(&mut self, n: i32) : value = n {
+        self.home = &self;
+    }
+    fn [noinline] fits(&self) -> bool { return self.home == &self; }
+    fn [noinline] consume(self) -> bool { return self.fits(); }
+    fn copy(&self) -> Stable { return Stable(self.value); }
+}
+
+struct Box {
+    let s: Stable;
+    fn [fieldwise] init(&mut self, s: Stable);
+    fn [fieldwise] copy(&self) -> Box;
+}
+
+fn [noinline] make(n: i32) -> Stable {
+    let [result] mut s: Stable = Stable(n);
+    s.value += 1;
+    return s;
+}
+
+type Factory = fn(i32) -> Stable;
+fn [noinline] create(f: Factory) -> Stable { return f(40); }
+fn [noinline] check(s: Stable) -> bool { return s.fits(); }
+let global: Stable = create(make);
+struct [virtual] Source {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] build(&self) -> Stable { return Stable(7); }
+}
+struct Real : Source {
+    fn [fieldwise] init(&mut self);
+    fn [override] build(&self) -> Stable { return make(41); }
+}
+fn [noinline] build(p: Source*) -> Stable { return p->build(); }
+
+fn main() -> i32 {
+    if (!global.fits() || global.value != 41) { return 1; }
+    let real: Real = Real();
+    let mut direct: Stable = build(&real);
+    if (!direct.fits() || direct.value != 42) { return 2; }
+    direct = make(8);
+    if (!direct.fits() || direct.value != 9) { return 3; }
+    let box: Box = Box(create(make));
+    let duplicate: Box = copy box;
+    if (!box.s.fits() || !duplicate.s.fits()) { return 4; }
+    let array: Stable[2] = [make(1), true ? build(&real) : make(2)];
+    if (!array[0].fits() || !array[1].fits() || array[1].value != 42) { return 5; }
+    if (!check(make(3)) || !make(4).consume()) { return 6; }
+    if (!check(old make(5))) { return 7; }
+    let [align(8)] mut bytes: u8[32];
+    let p: mut Stable* = ptr_as<mut Stable*>(&bytes[0]);
+    init_at(p, create(make));
+    if (!p->fits() || p->value != 41) { return 8; }
+    drop_at(p);
+    return 0;
+}

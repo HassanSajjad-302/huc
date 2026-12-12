@@ -1,0 +1,27 @@
+module native.global_lifetime;
+
+extern "C" {
+    int putchar(int);
+}
+
+struct [norelocate] Guard {
+    let id: i32;
+
+    fn init(&mut self, id: i32) : id = id {
+        c::putchar(id);
+    }
+
+    fn drop(&mut self) -> void {
+        c::putchar(self.id + 32);
+    }
+}
+
+let early: Guard = Guard(65);
+let [noinit] mut later: Guard;
+let last: Guard = Guard(67);
+
+fn main() -> i32 {
+    init_at(&later, Guard(66));
+    let local: Guard = Guard(68);
+    return early.id + later.id + last.id + local.id - 266;
+}

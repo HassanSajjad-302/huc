@@ -1,0 +1,44 @@
+module native.vectorization;
+
+// No alias promise. The vector path must also handle a scalar remainder,
+// and overlapping ranges must preserve the order of the original loop.
+fn [noinline] scale_many(dst: mut f32*, src: f32*, n: usize, k: f32) -> void {
+    for (let mut i: usize = 0; i < n; i += 1) {
+        dst[i] = src[i] * k;
+    }
+}
+
+fn main() -> i32 {
+    let mut src: f32[69];
+    let mut dst: f32[69];
+    for (let mut i: usize = 0; i < 69; i += 1) {
+        src[i] = as<f32>(i + 1);
+    }
+    let lengths: usize[8] = [0, 1, 3, 4, 7, 8, 9, 67];
+    for (let mut j: usize = 0; j < 8; j += 1) {
+        let n: usize = lengths[j];
+        for (let mut i: usize = 0; i < 69; i += 1) {
+            dst[i] = 0.0;
+        }
+        scale_many(&dst[1], &src[0], n, -1.5);
+        if (dst[0] != 0.0 || dst[n + 1] != 0.0) { return 1; }
+        for (let mut i: usize = 0; i < n; i += 1) {
+            if (dst[i + 1] != as<f32>(i + 1) * -1.5) { return 2; }
+        }
+    }
+    scale_many(&dst[1], &dst[1], 67, 2.0);
+    for (let mut i: usize = 1; i <= 67; i += 1) {
+        if (dst[i] != as<f32>(i) * -3.0) { return 3; }
+    }
+
+    // Each iteration reads the preceding store. Loading a whole vector
+    // before storing would multiply the original elements instead.
+    scale_many(&src[1], &src[0], 67, 2.0);
+    let mut expected: f32 = 1.0;
+    for (let mut i: usize = 0; i <= 67; i += 1) {
+        if (src[i] != expected) { return 4; }
+        expected *= 2.0;
+    }
+    if (src[68] != 69.0) { return 5; }
+    return 0;
+}

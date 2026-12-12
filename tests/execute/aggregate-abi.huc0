@@ -1,0 +1,47 @@
+module native.aggregate;
+struct Word {
+    let value: i32;
+    fn [fieldwise] init(&mut self, value: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Handle {
+    let n: i64;
+    fn [fieldwise] init(&mut self, n: i64);
+    fn drop(&mut self) -> void {}
+}
+struct Pair {
+    let x: i64;
+    let y: i64;
+    fn [fieldwise] init(&mut self, x: i64, y: i64);
+    fn drop(&mut self) -> void {}
+}
+struct Big {
+    let [noinit] mut buffer: u8[4096];
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct [norelocate] Stationary {
+    let n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+
+fn [noinline] word(mut w: Word) -> Word { return w; }
+fn [noinline] handle(mut h: Handle) -> Handle { return h; }
+fn [noinline] pair(mut p: Pair) -> Pair { return p; }
+fn [noinline] big(mut b: Big) -> Big { return b; }
+fn [noinline] stable(s: Stationary) -> Stationary { return Stationary(s.n); }
+fn [noinline] array(mut a: Handle[2]) -> Handle[2] { return a; }
+fn [noinline] wrap(n: i32) -> Big { return Big(n); }
+fn [noinline] chain(n: i32) -> Big { return wrap(n); }
+
+fn main() -> i32 {
+    if (word(Word(42)).value != 42) { return 1; }
+    if (handle(Handle(70)).n != 70) { return 2; }
+    if (pair(Pair(7, 9)).y != 9) { return 3; }
+    if (stable(Stationary(8)).n != 8) { return 4; }
+    if (big(Big(200)).n != 200) { return 5; }
+    if (array([Handle(3), Handle(11)])[1].n != 11) { return 6; }
+    if (chain(33).n != 33) { return 7; }
+    return 0;
+}

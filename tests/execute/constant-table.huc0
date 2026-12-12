@@ -1,0 +1,40 @@
+module native.constants;
+
+struct [virtual] Base {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] get(&self) -> i32 { return 3; }
+}
+
+struct Derived : Base {
+    fn [fieldwise] init(&mut self);
+    fn [override] get(&self) -> i32 { return 7; }
+}
+
+type Reader = fn(Base*) -> i32;
+type Slot = fn [virtual] (Base*) -> i32;
+struct Table {
+    let callback: Reader;
+    let op: Slot;
+    let mut enabled: bool = true;
+    let [bits(3)] mut id: i32 = -3;
+    let [noinit] mut later: i32;
+
+    fn [fieldwise] init(&mut self, callback: Reader, op: Slot);
+}
+
+let data: Derived = Derived();
+let typed: Reader = as<Reader>(null);
+let op: Slot = as<Slot>(Base::get);
+let address: Reader = ptr_as<Reader>(Derived::get);
+let table: Table[2] = [
+    Table(Base::get, Base::get),
+    Table(as<Reader>(Base::get), as<Slot>(Base::get)),
+];
+let mut other: i32[4];
+
+fn main() -> i32 {
+    if (table[0].callback(&data) != 3 || table[1].op(&data) != 7) { return 1; }
+    if (!table[0].enabled || table[1].id != -3) { return 2; }
+    if (address(&data) != 7 || typed || op(&data) != 7) { return 3; }
+    return other[3];
+}

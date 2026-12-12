@@ -1,0 +1,10 @@
+module native.exports;
+extern "C" {
+    int plus_one(int x);
+    static int compute(void) { return plus_one(41); }
+}
+fn [callconv(c), export] plus_one(x: i32) -> i32 { return x + 1; }
+fn main() -> i32 {
+    if (c::plus_one(1) != 2) { return 1; }
+    return c::compute() - 42;
+}

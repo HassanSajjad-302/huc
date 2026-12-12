@@ -1,0 +1,37 @@
+module warnings.virtual_parts;
+struct [virtual] Account {
+    fn [fieldwise] init(&mut self);
+}
+struct Item {
+    fn [fieldwise] init(&mut self);
+    fn drop(&mut self) -> void {}
+}
+struct Extended : Account {
+    let mut pending: Item;
+    fn [fieldwise] init(&mut self);
+}
+fn rebuild(mut x: Extended) -> void {
+    let p: mut Account* = &x;
+    init_at(p, Account());                //~ warn-init-base
+    drop_at(&x.pending);
+    drop_at(p);                           //~ warn-drop-base
+    x.[active] = false;
+}
+fn own(mut x: Account) -> void {
+    init_at(&x, Account());
+}
+struct [base] Plain {
+    fn [fieldwise] init(&mut self);
+}
+fn plain(p: mut Plain*) -> void {
+    drop_at(p);
+}
+struct Repaired {
+    let mut part: Item;
+    fn drop(&mut self) -> void {
+        init_at(&self.part, Item());
+    }
+}
+fn extract(mut owner: Repaired) -> void {
+    let extracted: Item = owner.part;
+}

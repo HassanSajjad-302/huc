@@ -1,0 +1,27 @@
+module native.numeric;
+
+fn main() -> i32 {
+    let byte: u8 = 255;
+    let word: u16 = 65535;
+    let minus: i8 = -128;
+    let min: i64 = -9223372036854775808;
+    let max: u64 = 18446744073709551615;
+    if (word + byte != 254 || byte + minus != 127) { return 1; }
+    if (max < min || max == -1i64 || max <= 9223372036854775807) { return 2; }
+    let cmp: bool = minus < 1000 && -129 < minus && max > min;
+    if (!cmp) { return 3; }
+    let exact: u8 = 1000000000000000000000 / 10 - 99999999999999999999;
+    let trunc: i32 = -11 / 3 * 10 + (-11 % 3);
+    if (exact != 1 || trunc != -32) { return 4; }
+    let shifted: u8 = ~0 ^ 1 << 7;
+    if (shifted != 127 || (minus >> 5u64) != -4) { return 5; }
+    let half: f32 = 0x1.0p-1;
+    let same: f64 = half + 0.25;
+    let real: f64 = half + 0.5f64;
+    if (same != 0.75 || real != 1.0) { return 6; }
+    let sum: i64 = 2147483647i32 + 4294967295u32;
+    if (sum != 6442450942) { return 7; }
+    let decimal: i32 = 0b11_11 + 0100 + 0o10 + 0xF_F;
+    if (decimal != 342) { return 8; }
+    return 0;
+}

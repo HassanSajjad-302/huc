@@ -1,0 +1,11 @@
+module checks.method_values;
+struct [base] Base {
+    fn get(&self) -> i32 { return 2; }
+    fn eat(self) -> i32 { return 4; }
+}
+struct Derived : Base {}
+let bad: fn(Base*) -> i32 = Derived::get; //~ err-function-signature
+let owned: fn(Base) -> i32 = Derived::eat; //~ err-function-value
+fn read(b: Base*) -> i32 {
+    return Derived::get(b); //~ err-pointer-conversion
+}

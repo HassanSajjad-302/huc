@@ -1,0 +1,314 @@
+module dive;
+
+import chart;
+
+pub let swim: i32 = 0;
+pub let guardian: i32 = 1;
+pub let draft: i32 = 2;
+pub let rescued: i32 = 3;
+pub let lost: i32 = 4;
+
+pub let catch_light: i32 = 1;
+pub let missed: i32 = 2;
+pub let hurt: i32 = 3;
+pub let healed: i32 = 4;
+pub let blocked: i32 = 5;
+pub let ready: i32 = 6;
+pub let found_pearl: i32 = 7;
+
+pub let magnet: i32 = 0;
+pub let capacitor: i32 = 1;
+pub let shell: i32 = 2;
+pub let prism: i32 = 3;
+pub let echo: i32 = 4;
+pub let crown: i32 = 5;
+
+pub let upgrades: c8*[6] = [
+    "Tide magnet", "Quick bloom", "Shell armor", "Long prism", "Echo heart", "Sun crown",
+];
+pub let perks: c8*[6] = [
+    "Catch from one lane away", "Charge in six catches", "Two extra hit points",
+    "Bloom lasts five beats", "Heal every two pearls", "Build a x7 chain",
+];
+pub let regions: c8*[3] = ["Kelp Gardens", "Glass Caves", "Midnight Rift"];
+pub let guardians: c8*[3] = ["The Chime", "Veilwing", "Old Lantern"];
+pub let modes: c8*[3] = ["Drift", "Arcade", "Tempest"];
+
+pub struct Run {
+    let mut route: chart::Route;
+    let mut seed: i32;
+    let mut pace: i32;
+    let mut zone: i32;
+    let mut phase: i32;
+    let mut index: i32;
+    let mut until: i32;
+    let mut tick: i32;
+
+    let mut lane: i32;
+    let mut light: i32;
+    let mut hp: i32;
+    let mut grace: i32;
+    let mut charge: i32;
+    let mut bloom: i32;
+    let mut pearls: i32;
+    let mut song: i32;
+    let mut tools: i32;
+    let mut offers: i32[3];
+
+    let mut score: i32;
+    let mut chain: i32;
+    let mut longest: i32;
+    let mut collected: i32;
+    let mut played: i32;
+    let mut hits: i32;
+    let mut pulses: i32;
+
+    // Short-lived visual cues. The renderer never modifies the simulation.
+    let mut trail: i32[12];
+    let mut ripple: i32;
+    let mut feedback: i32;
+    let mut age: i32;
+    let mut gain: i32;
+    let mut contact_lane: i32;
+    let mut contact_light: i32;
+
+    fn [fieldwise] init(&mut self);
+
+    fn has(&self, tool: i32) -> bool {
+        return (self.tools & (1 << tool)) != 0;
+    }
+
+    fn capacity(&self) -> i32 {
+        return 7 - self.pace * 2 + (self.has(shell) ? 2 : 0);
+    }
+
+    fn needed(&self) -> i32 {
+        return self.has(capacitor) ? 6 : 9;
+    }
+
+    fn repair(&self) -> i32 {
+        return self.has(echo) ? 2 : 3;
+    }
+
+    fn goal(&self) -> i32 {
+        return 10 + self.zone * 3;
+    }
+
+    fn multiplier(&self) -> i32 {
+        let limit: i32 = self.has(crown) ? 7 : 5;
+        let level: i32 = 1 + self.chain / 5;
+        return level > limit ? limit : level;
+    }
+
+    fn flying(&self) -> bool {
+        return self.phase == swim || self.phase == guardian;
+    }
+
+    fn enter(&mut self, phase: i32) -> void {
+        self.phase = phase;
+        self.route.arrange(self.zone, self.pace, phase == guardian);
+        self.index = 0;
+        self.until = 7 * self.route.period;
+        self.feedback = 0;
+        self.gain = 0;
+        self.grace = 0;
+        self.ripple = 0;
+    }
+
+    fn start(&mut self, seed: i32, pace: i32) -> void {
+        self = Run();
+        self.seed = seed;
+        self.route.state = seed;
+        self.pace = pace;
+        self.lane = 2;
+        self.hp = self.capacity();
+        for (let mut i: i32 = 0; i < 12; i += 1) {
+            self.trail[i] = self.lane;
+        }
+        self.enter(swim);
+    }
+
+    fn move(&mut self, step: i32) -> void {
+        let lane: i32 = self.lane + step;
+        if (lane >= 0 && lane < chart::lanes) {
+            self.lane = lane;
+        }
+    }
+
+    fn pulse(&mut self) -> void {
+        if (self.charge == self.needed() && self.bloom == 0) {
+            self.charge = 0;
+            self.bloom = self.has(prism) ? 5 : 3;
+            self.ripple = 24;
+            self.pulses += 1;
+        }
+    }
+
+    fn offer(&mut self) -> void {
+        self.phase = draft;
+        let mut taken: i32 = self.tools;
+        for (let mut n: i32 = 0; n < 3; n += 1) {
+            let mut pick: i32 = self.route.roll(6);
+            while ((taken & (1 << pick)) != 0) {
+                pick = (pick + 1) % 6;
+            }
+            self.offers[n] = pick;
+            taken |= 1 << pick;
+        }
+    }
+
+    fn redeem(&mut self) -> void {
+        if (self.pearls < self.repair()) {
+            return;
+        }
+        self.pearls = 0;
+        if (self.hp < self.capacity()) {
+            self.hp += 1;
+            self.feedback = healed;
+        } else {
+            self.score += 250;
+            self.gain += 250;
+        }
+    }
+
+    fn choose(&mut self, n: i32) -> void {
+        if (self.phase != draft || n < 0 || n > 2) {
+            return;
+        }
+        let tool: i32 = self.offers[n];
+        self.tools |= 1 << tool;
+        if (tool == shell) {
+            self.hp += 2;
+        }
+        if (self.hp < self.capacity()) {
+            self.hp += 1;
+        }
+        // Echo heart can lower the threshold below the current count.
+        self.redeem();
+        if (self.charge > self.needed()) {
+            self.charge = self.needed();
+        }
+        self.zone += 1;
+        self.song = 0;
+        self.enter(swim);
+    }
+
+    fn collect(&mut self, b: chart::Beat, free: bool) -> void {
+        self.chain += 1;
+        self.collected += 1;
+        if (self.chain > self.longest) {
+            self.longest = self.chain;
+        }
+        if (self.phase == guardian) {
+            self.song += 1;
+        }
+        self.feedback = catch_light;
+        self.gain = (b.kind == chart::pearl ? 100 : 25) * self.multiplier();
+        self.score += self.gain;
+        if (!free && self.charge < self.needed()) {
+            self.charge += 1;
+            if (self.charge == self.needed()) {
+                self.feedback = ready;
+            }
+        }
+        if (b.kind == chart::pearl) {
+            self.feedback = found_pearl;
+            self.pearls += 1;
+            self.redeem();
+        }
+    }
+
+    fn contact(&mut self, b: chart::Beat) -> void {
+        self.age = 0;
+        self.contact_lane = self.lane;
+        self.contact_light = self.light;
+        self.played += 1;
+        self.gain = 0;
+        if (self.bloom > 0) {
+            self.bloom -= 1;
+            self.collect(b, true);
+            return;
+        }
+        let matches: bool = self.light == b.light || b.kind == chart::pearl;
+        if (b.dangerous(self.lane) || (b.kind == chart::veil && !matches)) {
+            self.chain = 0;
+            self.feedback = blocked;
+            if (self.grace == 0) {
+                self.hp -= 1;
+                self.hits += 1;
+                self.grace = 36;
+                self.feedback = hurt;
+                if (self.hp == 0) {
+                    self.phase = lost;
+                }
+            }
+            return;
+        }
+
+        let delta: i32 = self.lane - b.lane;
+        let near: bool = self.has(magnet) && delta >= -1 && delta <= 1;
+        if (matches && (delta == 0 || near || b.kind == chart::veil)) {
+            self.collect(b, false);
+        } else {
+            self.chain = 0;
+            self.feedback = missed;
+        }
+    }
+
+    fn step(&mut self) -> void {
+        if (!self.flying()) {
+            return;
+        }
+        self.tick += 1;
+        self.age += 1;
+        if (self.grace > 0) {
+            self.grace -= 1;
+        }
+        if (self.ripple > 0) {
+            self.ripple -= 1;
+        }
+        for (let mut i: i32 = 11; i > 0; i -= 1) {
+            self.trail[i] = self.trail[i - 1];
+        }
+        self.trail[0] = self.lane;
+        self.until -= 1;
+        if (self.until > 0) {
+            return;
+        }
+
+        self.contact(self.route.beats[self.index]);
+        self.index += 1;
+        self.until = self.route.period;
+        if (self.phase == lost) {
+            return;
+        }
+        if (self.phase == guardian && self.song >= self.goal()) {
+            self.score += 1000 * (self.zone + 1) + 100 * self.hp;
+            if (self.zone == 2) {
+                self.phase = rescued;
+            } else {
+                self.offer();
+            }
+        } else if (self.index == self.route.length) {
+            // A guardian repeats until the song is complete. Collected
+            // notes carry over, so a missed beat never deadlocks a run.
+            self.enter(guardian);
+        }
+    }
+
+    // Attract mode plays by the same rules, one input at a time.
+    fn pilot(&mut self) -> void {
+        if (!self.flying() || self.until > self.route.period * 2 / 3) {
+            return;
+        }
+        let b: chart::Beat = self.route.beats[self.index];
+        if (self.lane != b.lane) {
+            self.move(self.lane < b.lane ? 1 : -1);
+        } else if (b.kind != chart::pearl) {
+            self.light = b.light;
+        }
+        if (b.surge || b.kind == chart::veil) {
+            self.pulse();
+        }
+    }
+}

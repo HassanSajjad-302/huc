@@ -1,0 +1,9 @@
+module warnings.globals;
+fn read_a() -> i32;
+fn read_b() -> i32;
+let prior: i32 = 2;
+let first: i32 = read_a();
+let later: i32 = 7;
+fn read_a() -> i32 { return read_b(); }
+fn read_b() -> i32 { return prior + later; } //~ warn-global-order
+fn main() -> i32 { return 0; }

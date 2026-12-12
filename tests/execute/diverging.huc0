@@ -1,0 +1,12 @@
+module native.diverge;
+
+extern "C" {
+    #include <stdlib.h>
+}
+
+fn stop() -> never { c::abort(); }
+fn choose(c: bool) -> i32 { return c ? 42 : stop(); }
+fn main() -> i32 {
+    if (choose(true) != 42) { return 1; }
+    return 0;
+}

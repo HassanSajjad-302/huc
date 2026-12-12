@@ -1,0 +1,293 @@
+module field;
+
+import chart;
+import dive as d;
+import ocean as o;
+import screen as s;
+import creatures;
+
+let nose: i32 = 15;
+let track: i32 = 0x194059;
+
+fn row(lane: i32) -> i32 {
+    return 4 + ((s::h - 9) * lane + 2) / 4;
+}
+
+fn mark(light: i32) -> c8 {
+    return light == 0 ? '+' : 'o';
+}
+
+fn rail(r: d::Run*, lane: i32, limit: i32) -> void {
+    let y: i32 = row(lane) * 2 + 1;
+    let ink: i32 = o::hue(r->light);
+    let selected: bool = r->lane == lane;
+    let color: i32 = selected ? ink : o::mist;
+    for (let mut x: i32 = nose; x < limit; x += 1) {
+        let accent: bool = (x + r->tick / 3) % 6 == 0;
+        s::blend(x, y, color, (selected ? 40 : 16) + (accent ? 64 : 0));
+    }
+    if (!selected) {
+        s::put(1, y / 2, 0x54849d, '-');
+        s::dot(nose - 1, y, o::mist);
+        s::dot(nose + 1, y, o::mist);
+    }
+}
+
+fn player(r: d::Run*) -> void {
+    let x: i32 = nose;
+    let y: i32 = 2 * row(r->lane);
+    let color: i32 = o::hue(r->light);
+    let shaded: i32 = r->light == 0 ? 0x127eae : 0xda5c40;
+    for (let mut i: i32 = 0; i < 12; i += 1) {
+        let ty: i32 = 2 * row(r->trail[i]) + o::wave(i * 4 + r->tick, 2);
+        s::blend(x - 5 - i, ty, color, 234 - i * 17);
+        s::blend(x - 5 - i, ty + 1, shaded, 230 - i * 17);
+    }
+
+    // The nose is the collision point. Wings, tail and halo are decorative.
+    o::glow(x - 4, y, 6, color, 65);
+    let fin: i32 = o::wave(r->tick * 2, 1);
+    s::dot(x - 6 + fin, y - 2, o::white);
+    s::dot(x - 5, y - 1, color);
+    s::dot(x - 4, y - 1, color);
+    s::dot(x - 3, y - 1, o::white);
+    for (let mut i: i32 = 1; i < 7; i += 1) {
+        s::dot(x - i, y, color);
+        s::dot(x - i, y + 1, shaded);
+    }
+    s::dot(x - 2, y, o::night);
+    s::dot(x - 2, y + 1, o::white);
+    s::dot(x - 3, y + 2, color);
+    s::dot(x - 4 + fin, y + 3, o::white);
+    s::put(x, y / 2, o::white, mark(r->light));
+
+    if (r->grace > 0 || r->bloom > 0) {
+        let shield: i32 = r->bloom > 0 ? o::mint : o::rose;
+        for (let mut j: i32 = -3; j <= 3; j += 1) {
+            s::blend(x + 1 - j * j / 4, y + j, shield, 256);
+        }
+    }
+    if (r->ripple > 0) {
+        let radius: i32 = (24 - r->ripple) * s::w / 24;
+        for (let mut j: i32 = 4; j < 2 * s::h - 4; j += 1) {
+            let dx: i32 = (j - y) * (j - y) / (2 * radius + 3);
+            let edge: i32 = x + radius - dx;
+            if (edge > x) {
+                s::blend(edge, j, o::mint, 170);
+                s::blend(edge - 1, j, o::aqua, 80);
+            }
+        }
+    }
+}
+
+fn spine(x: i32, lane: i32, t: i32, surge: bool) -> void {
+    let y: i32 = row(lane) * 2;
+    o::glow(x, y, 4, o::rose, 84);
+    let tip: i32 = surge ? 0xffb077 : 0xf54787;
+    for (let mut i: i32 = -1; i <= 1; i += 2) {
+        s::dot(x + i, y, o::rose);
+        s::dot(x + i, y + 1, 0xb82265);
+        s::dot(x + 2 * i, y + i * 2, tip);
+        s::dot(x + 2 * i, y - i * 2, tip);
+    }
+    s::dot(x, y - 2, tip);
+    s::dot(x, y + 2, tip);
+    s::put(x, y / 2, o::white, surge ? '!' : 'X');
+    if (surge) {
+        for (let mut j: i32 = nose; j < x - 2; j += 1) {
+            if ((j + t) % 3 != 0) {
+                s::blend(j, y, o::rose, 148);
+            }
+        }
+    }
+}
+
+fn veil(x: i32, light: i32, t: i32) -> void {
+    let color: i32 = o::hue(light);
+    for (let mut y: i32 = 2 * row(0) - 2; y <= 2 * row(4) + 2; y += 1) {
+        s::blend(x - 1, y, color, 60);
+        s::blend(x + 1, y, color, 60);
+        s::blend(x, y, color, 140 + o::wave(t + y * 3, 82));
+    }
+    for (let mut lane: i32 = 0; lane < chart::lanes; lane += 1) {
+        s::put(x, row(lane), o::white, mark(light));
+        s::put(x - 1, row(lane), color, '|');
+        s::put(x + 1, row(lane), color, '|');
+    }
+}
+
+fn light(x: i32, b: chart::Beat, t: i32) -> void {
+    let y: i32 = row(b.lane) * 2;
+    if (b.kind == chart::pearl) {
+        o::glow(x, y, 5, o::iris, 140);
+        for (let mut i: i32 = -1; i <= 1; i += 2) {
+            s::dot(x + i, y, o::white);
+            s::dot(x + i * 2, y, o::iris);
+            s::dot(x, y + i * 2, o::white);
+        }
+        s::put(x, y / 2, o::white, '*');
+        return;
+    }
+    let color: i32 = o::hue(b.light);
+    o::glow(x, y, 4, color, 83 + o::wave(t, 22));
+    for (let mut i: i32 = -1; i <= 1; i += 2) {
+        if (b.light == 0) {
+            s::dot(x + i, y, color);
+            s::dot(x, y + i * 2, color);
+        } else {
+            s::dot(x + i, y, color);
+            s::dot(x + i, y + 1, color);
+            s::dot(x, y - 1, color);
+            s::dot(x, y + 2, color);
+        }
+    }
+    s::put(x, y / 2, o::white, mark(b.light));
+}
+
+// Emit short trails behind the contact line. Feedback stays in the
+// lane where the beat landed, even if the player has already moved.
+fn impact(r: d::Run*) -> void {
+    let age: i32 = r->age;
+    if (age >= 11 || (r->gain == 0 && r->feedback != d::hurt)) {
+        return;
+    }
+    let y: i32 = 2 * row(r->contact_lane);
+    let color: i32 = r->gain > 0 ? o::hue(r->contact_light) : o::rose;
+    let ink: i32 = r->feedback == d::healed ? o::mint : color;
+    o::glow(nose, y, 6, ink, (11 - age) * 8);
+    for (let mut i: i32 = 0; i < 7; i += 1) {
+        let x: i32 = nose - 1 - age * (3 + i % 3) / 4;
+        let dy: i32 = (i - 3) * (3 + age) / 6;
+        s::blend(x - i % 2, y + dy, i % 2 == 0 ? ink : o::white, 246 - age * 21);
+    }
+}
+
+fn currents(r: d::Run*, right: i32) -> void {
+    for (let mut lane: i32 = 0; lane < chart::lanes; lane += 1) {
+        rail(r, lane, right);
+    }
+    for (let mut y: i32 = 5; y < s::h * 2 - 5; y += 2) {
+        s::dot(nose, y, track);
+    }
+    let span: i32 = r->route.period * 6;
+    for (let mut i: i32 = r->index; i < r->route.length; i += 1) {
+        let dt: i32 = r->until + (i - r->index) * r->route.period;
+        if (dt > span) {
+            break;
+        }
+        let x: i32 = nose + 1 + (right - nose - 1) * dt / span;
+        let b: chart::Beat = r->route.beats[i];
+        if (b.kind == chart::veil) {
+            veil(x, b.light, r->tick);
+        } else {
+            light(x, b, r->tick);
+            for (let mut lane: i32 = 0; lane < chart::lanes; lane += 1) {
+                if (b.dangerous(lane)) {
+                    spine(x, lane, r->tick, b.surge && dt <= r->route.period * 2);
+                }
+            }
+        }
+    }
+    impact(r);
+    player(r);
+}
+
+fn header(r: d::Run*) -> void {
+    let boss: bool = r->phase == d::guardian;
+    let goal: i32 = boss ? r->goal() : r->route.length;
+    let progress: i32 = boss ? r->song : r->index;
+    let theme: i32 = boss ? o::iris : o::aqua;
+    let label: c8* = boss ? d::guardians[r->zone] : d::regions[r->zone];
+    s::fill(0, 0, s::w, 2, o::night);
+    s::number(1, 0, theme, r->zone + 1, 2);
+    s::text(5, 0, o::white, label);
+    let span: i32 = s::w - 58;
+    for (let mut x: i32 = 0; x < span; x += 1) {
+        s::dot(20 + x, 1, x * goal < progress * span ? theme : track);
+    }
+    s::number(s::w - 37, 0, theme, progress, 2);
+    s::text(s::w - 35, 0, o::mist, "/");
+    s::number(s::w - 34, 0, o::mist, goal, 2);
+    s::text(s::w - 29, 0, o::mist, "CHAIN");
+    s::number(s::w - 23, 0, o::white, r->chain, 3);
+    s::text(s::w - 19, 0, o::honey, "x");
+    s::number(s::w - 18, 0, o::honey, r->multiplier(), 1);
+    s::text(s::w - 13, 0, o::mist, "PTS");
+    s::number(s::w - 9, 0, o::white, r->score, 7);
+
+    s::text(1, 1, o::mist, "LIFE");
+    for (let mut i: i32 = 0; i < r->capacity(); i += 1) {
+        s::put(6 + i, 1, i < r->hp ? o::rose : track, i < r->hp ? '#' : '-');
+    }
+    s::text(17, 1, o::mist, "PEARL");
+    for (let mut i: i32 = 0; i < r->repair(); i += 1) {
+        s::put(23 + i, 1, o::iris, i < r->pearls ? '*' : '.');
+    }
+    let full: bool = r->charge >= r->needed();
+    s::text(29, 1, full ? o::mint : o::mist, "BLOOM");
+    for (let mut i: i32 = 0; i < r->needed(); i += 1) {
+        s::put(35 + i, 1, o::mint, i < r->charge ? '=' : '.');
+    }
+    if (full) {
+        s::text(46, 1, o::mint, "X READY");
+    } else if (r->bloom > 0) {
+        s::text(46, 1, o::mint, "ACTIVE");
+        s::number(53, 1, o::mint, r->bloom, 1);
+    }
+    if (r->feedback == d::hurt) {
+        s::text(s::w - 14, 1, o::rose, "LIFE LOST");
+    } else if (r->feedback == d::healed) {
+        s::text(s::w - 14, 1, o::mint, "LIFE +1");
+    } else if (r->feedback == d::missed) {
+        s::text(s::w - 14, 1, o::mist, "MISSED");
+    } else if (r->feedback == d::blocked) {
+        s::text(s::w - 14, 1, o::iris, "GUARDED");
+    } else if (r->gain > 0) {
+        s::text(s::w - 14, 1, o::honey, r->feedback == d::found_pearl ? "PEARL" : "SYNC");
+        s::put(s::w - 8, 1, o::white, '+');
+        s::number(s::w - 7, 1, o::honey, r->gain, 3);
+    }
+}
+
+fn footer(r: d::Run*, watching: bool) -> void {
+    let y: i32 = s::h - 2;
+    let color: i32 = o::hue(r->light);
+    s::fill(0, y, s::w, 2, o::night);
+    if (watching) {
+        s::center(y, o::mint, "WATCH MODE     ENTER  Play     P  Pause     M  Menu");
+    } else {
+        s::center(y, o::white,
+                  "W/S  Move    A  Cyan    D  Amber    Space  Switch    X  Bloom    P  Pause");
+    }
+    s::fill(1, y + 1, 11, 1, color);
+    s::text(3, y + 1, o::night, r->light == 0 ? "+ CYAN" : "o AMBER");
+    if (r->phase == d::guardian) {
+        s::text(15, y + 1, o::iris, "Complete the song. Avoid lanes marked !.");
+    } else if (r->zone == 0 && r->index < 8) {
+        s::text(15, y + 1, o::mist, "Catch matching lights at the dotted line.");
+    } else if (r->zone == 0 && r->index < 15) {
+        s::text(15, y + 1, o::mist, "Avoid pink X spines. Catch * in either color.");
+    } else if (r->zone == 0 && r->index < 24) {
+        s::text(15, y + 1, o::mist, "Match a veil's color in any lane to pass.");
+    } else if (r->charge == r->needed()) {
+        s::text(15, y + 1, o::mint, "Bloom ready. Press X to collect whole beats.");
+    } else {
+        s::text(15, y + 1, o::mist, "Every five in a row boosts your multiplier.");
+    }
+    s::text(s::w - 11, y + 1, o::mist, "H  Guide");
+}
+
+pub fn show(r: d::Run*, watch: bool) -> void {
+    let t: i32 = r->tick;
+    let boss: bool = r->phase == d::guardian;
+    o::water(r->zone, t, false);
+    if (boss) {
+        creatures::guardian(r->zone, s::w - 14, s::h - 1, t);
+    }
+    currents(r, boss ? s::w - 29 : s::w - 4);
+    if (r->grace > 24) {
+        s::fade(o::rose, (r->grace - 24) * 4);
+    }
+    header(r);
+    footer(r, watch);
+}

@@ -1,0 +1,22 @@
+module abi.layout;
+extern "C" {
+    long check_record(const void *p, long size, long alignment);
+}
+struct [pack(1)] Record {
+    let [bits(3)] mut mode: u32;
+    let [bits(1)] mut ready: bool;
+    let [bits(4)] _: u32;
+    let [bits(6)] mut count: i32;
+    let mut amount: i64;
+    fn init(&mut self) : mode = 5, ready = true, count = -18, amount = 1234 {}
+}
+fn main() -> i32 {
+    let mut r: Record = Record();
+    if (r.count != -18 || !r.ready || r.mode != 5) {return 1;}
+    if (c::check_record(ptr_as<u8*>(&r), as<i64>(size_of<Record>()),
+        as<i64>(align_of<Record>())) != 1) {return 2;}
+    r.mode = 10;
+    r.count += 1;
+    if (r.count != -17 || !r.ready || r.mode != 2 || r.amount != 1234) {return 3;}
+    return 0;
+}

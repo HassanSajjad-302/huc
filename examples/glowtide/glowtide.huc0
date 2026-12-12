@@ -1,0 +1,98 @@
+module glowtide;
+
+import controls as ui;
+import dive;
+import field;
+import menus;
+import screen;
+import terminal;
+
+fn draw(a: ui::Arcade*) -> void {
+    if (a->screen == ui::title) {
+        menus::title(a);
+    } else if (a->screen == ui::guide) {
+        menus::guide(a->clock);
+    } else if (a->run.phase == dive::draft) {
+        menus::reward(a);
+    } else if (!a->run.flying()) {
+        menus::result(a);
+    } else {
+        field::show(&a->run, a->watching);
+        if (a->screen == ui::paused) {
+            menus::pause(a);
+        }
+    }
+    screen::present();
+}
+
+fn too_small() -> void {
+    screen::fill(0, 0, screen::w, screen::h, 0x081933);
+    let msg: c8* = "Glowtide needs 80 x 24   /   Q quits";
+    let x: i32 = (screen::w - screen::length(msg)) / 2;
+    screen::text(x < 0 ? 0 : x, screen::h / 2, 0xedfff9, msg);
+    screen::present();
+}
+
+fn main() -> i32 {
+    let mut tty: terminal::Session = terminal::Session();
+    if (!tty.active) {
+        return 1;
+    }
+    let mut arcade: ui::Arcade;
+    arcade.next_seed = terminal::seed();
+    let mut keys: ui::Keys;
+    let mut bytes: c8[128];
+    let mut refresh: bool = true;
+    let mut small: bool;
+    // Deadlines are milliseconds scaled by 30, avoiding drift from rounding
+    // a tick to 33 ms. Poll for input until the next frame instead of spinning.
+    let mut deadline: i64 = terminal::now() * 30;
+    while (!arcade.quit && !terminal::finished()) {
+        if (terminal::stopping()) {
+            arcade.pause();
+            tty.suspend();
+            if (!tty.active) {
+                return 1;
+            }
+            refresh = true;
+        }
+        if (tty.resize() || refresh) {
+            refresh = false;
+            screen::size(tty.cols, tty.rows);
+            small = tty.cols < 80 || tty.rows < 24;
+            if (small) {
+                arcade.pause();
+                too_small();
+            }
+            deadline = terminal::now() * 30;
+        }
+
+        let time: i64 = terminal::now();
+        if (!small) {
+            arcade.key(keys.expire(time));
+        }
+        if (time * 30 >= deadline) {
+            if (!small) {
+                arcade.frame();
+                draw(&arcade);
+            }
+            deadline += 1000;
+            // A stalled terminal must not advance a whole encounter unseen.
+            if (time * 30 >= deadline) {
+                deadline = time * 30 + 1000;
+            }
+        }
+        let wait: i64 = deadline - terminal::now() * 30;
+        let n: i32 = terminal::poll(&bytes[0], 128, wait < 0 ? 0 : as<i32>((wait + 29) / 30));
+        if (n < 0) {
+            break;
+        }
+        for (let mut i: i32 = 0; i < n; i += 1) {
+            let k: i32 = keys.feed(bytes[i], terminal::now());
+            if (!small || k == 'q') {
+                arcade.key(k);
+            }
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,56 @@
+module abi.boundary;
+
+extern "C" {
+    struct Mixed { int n; double x; };
+    struct Big { long a; long b; long c; };
+    signed char roundtrip(signed char x, unsigned short y, bool b);
+    struct Mixed changed(struct Mixed m);
+    struct Big exchange(struct Big input);
+    int varargs(int n, ...);
+    int callback(int (*call)(signed char, unsigned short, bool));
+    int via_export(void);
+}
+
+fn [callconv(c)] compute(x: i8, y: u16, ok: bool) -> i32 {
+    return ok ? x + y : 0;
+}
+
+fn [export, callconv(c)] public_sum(x: i8, y: u16, ok: bool) -> i32 {
+    return compute(x, y, ok);
+}
+
+// The same three-word record crosses a C boundary and both direct and
+// indirect native boundaries. The calling convention belongs to the call.
+type Transform = fn(c::struct_Big) -> c::struct_Big;
+
+fn [noinline] reverse(input: c::struct_Big) -> c::struct_Big {
+    return c::exchange(input);
+}
+
+fn [noinline] apply(op: Transform, input: c::struct_Big) -> c::struct_Big {
+    return op(input);
+}
+
+fn main() -> i32 {
+    if (c::roundtrip(-100, 60000, true) != -99) { return 1; }
+    let mut pair: c::struct_Mixed;
+    pair.n = -21;
+    pair.x = 0.5;
+    let updated: c::struct_Mixed = c::changed(pair);
+    if (updated.n != 21 || updated.x != 1.25) { return 2; }
+    let mut big: c::struct_Big;
+    big.a = 11;
+    big.b = 22;
+    big.c = 33;
+    let output: c::struct_Big = c::exchange(big);
+    if (output.a != 33 || output.b != 22 || output.c != 11) { return 3; }
+    if (big.a != 11) { return 4; }
+    let restored: c::struct_Big = apply(reverse, output);
+    if (restored.a != 11 || restored.b != 22 || restored.c != 33) { return 8; }
+    let small: i8 = -112;
+    let real: f32 = 1.5;
+    if (c::varargs(3, small, real, 65530u16) != 42) { return 5; }
+    if (c::callback(compute) != 59896) { return 6; }
+    if (c::via_export() != 59896) { return 7; }
+    return 0;
+}

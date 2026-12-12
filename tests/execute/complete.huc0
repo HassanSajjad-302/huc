@@ -1,0 +1,24 @@
+module native.forward;
+
+struct Item;
+type Factory = fn(i32) -> Item;
+fn create(value: i32) -> Item {
+    return Item([value, value + 1], value > 1 ? 2 : 3);
+}
+struct Container {
+    let mut data: Item[2];
+    fn [fieldwise] init(&mut self, data: Item[2]);
+}
+struct Item {
+    let pair: i32[2];
+    let tag: u8;
+    fn [fieldwise] init(&mut self, pair: i32[2], tag: u8);
+    fn sum(&self) -> i32 { return self.pair[0] + self.pair[1] + self.tag; }
+}
+fn main() -> i32 {
+    let factory: Factory = create;
+    let c: Container = Container([factory(19), factory(1)]);
+    if (c.data[0].sum() != 41 || c.data[1].sum() != 6) { return 1; }
+    if (size_of<Container>() != 2 * size_of<Item>()) { return 2; }
+    return 0;
+}

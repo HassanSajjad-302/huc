@@ -1,0 +1,33 @@
+module native.pointers;
+
+struct [base] Base {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+
+struct Derived : Base {
+    fn init(&mut self, n: i32) : Base(n) {}
+}
+
+fn choose(test: bool, p: mut Base*, q: Derived*) -> Base* {
+    return test ? p : q;
+}
+
+fn inspect(p: mut Base*, q: Derived*) -> bool {
+    return p == q && q == p && choose(false, p, q) == p;
+}
+
+fn main() -> i32 {
+    let mut value: Derived = Derived(4);
+    if (!inspect(&value, &value)) { return 1; }
+    let mut address: mut Base* = &value;
+    let outer: (mut Base*)* = &address;
+    (*outer)->n = 9;
+    if (value.n != 9) { return 2; }
+    let slot: mut (mut Base*)* = &address;
+    *slot = null;
+    if (address != null) { return 3; }
+    let same: Base* = as<Base*>(&value);
+    if (same != &value || same->n != 9) { return 4; }
+    return 0;
+}

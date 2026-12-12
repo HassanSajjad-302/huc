@@ -1,0 +1,25 @@
+module warnings.addresses;
+struct Owner {
+    let n: i32;
+    let mut ptr: i32*;
+    fn init(&mut self, n: i32) : n = n {
+        self.ptr = &self.n;                //~ warn-self-address
+    }
+    fn drop(&mut self) -> void {}
+}
+fn renew(x: Owner*) -> Owner { return Owner(x->n); }
+fn replace(mut item: Owner) -> void {
+    item = renew(old &item);              //~ warn-result-alias
+    item = renew(&(old item));
+    item = (old renew(&item));
+}
+fn escape(x: i32) -> i32* {
+    let saved: i32* = &x;                 //~ warn-return-local-address
+    return saved;
+}
+fn forward(p: i32*) -> i32* { return p; }
+struct [norelocate] Stable {
+    let mut ptr: Stable*;
+    fn init(&mut self) { self.ptr = &self; }
+    fn view(&self) -> Stable* { return &self; }
+}

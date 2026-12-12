@@ -1,0 +1,28 @@
+module negative.scope;
+fn same() -> i32 {
+    let [result] chosen: i32 = 7;
+    let [result] second: i32 = 5;        //~ err-result-overlap
+    return second;
+}
+fn shadow() -> i32 {
+    let [result] value: i32 = 3;
+    {
+        let value: i32 = 2;
+        return value;                    //~ err-result-return
+    }
+}
+fn use_old() -> i32 {
+    let [result] value: i32 = 3;
+    return (old value);                  //~ err-result-return
+}
+fn require_name() -> i32 {
+    let [result] value: i32 = 3;
+    return value + 1;                    //~ err-result-return
+}
+fn no_value() -> void {
+    let [result] value: i32 = 0;         //~ err-result-declaration
+}
+fn alignment() -> i32 {
+    let [align(8), result] x: i32 = 7;   //~ err-attribute-conflict
+    return x;
+}

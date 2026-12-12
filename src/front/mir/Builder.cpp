@@ -1,0 +1,337 @@
+#include "front/mir/Builder.h"
+#include <algorithm>
+
+namespace huc::mir {
+using front::SymbolKind;
+using front::Transfer;
+using syntax::Stmt;
+
+Instruction &Builder::emit(Code code, Span site, PlaceId dest, PlaceId a, PlaceId b) {
+    if (!open())
+        current = block(); // e.g. an operand after a call returning never
+    return body.blocks[current].instructions.emplace_back(Instruction{code, site, dest, a, b});
+}
+void Builder::end(Terminator term) {
+    if (open())
+        body.blocks[current].end = term;
+}
+void Builder::jump(BlockId target, Span span, unsigned unroll) {
+    end({End::Jump, span, {}, target, {}, 0, unroll});
+}
+void Builder::branch(PlaceId cond, BlockId yes, BlockId no, Span span, int hint) {
+    end({End::Branch, span, cond, yes, no, hint});
+}
+PlaceId Builder::add(TypeId t, Storage kind, Span span, SymbolId sym, bool tracked) {
+    auto id = body.places.add({t, kind, span, sym, types[t].align, tracked});
+    if (tracked)
+        emit(Code::Live, span, id);
+    return id;
+}
+PlaceId Builder::local(SymbolId sym, Storage storage) {
+    auto &s = p.symbols[sym];
+    auto id = add(s.type, storage, s.span, sym, !s.borrowed());
+    body.places[id].align = std::max(s.alignment, types[s.type].align);
+    body.places[id].fixed_once = s.attrs.noinit && !s.mut;
+    body.bindings.emplace(sym, id);
+    if (!s.borrowed())
+        scopes.back().push_back(id);
+    return id;
+}
+PlaceId Builder::temporary(TypeId t, Span span, bool owned) {
+    return add(t, Storage::Temporary, span, {}, owned && types[t].advanced);
+}
+void Builder::activate(PlaceId id, Span site) {
+    if (tracked(id))
+        emit(Code::Activate, site, id);
+}
+void Builder::end_lifetime(PlaceId id, Span site) {
+    if (tracked(id))
+        emit(Code::Deactivate, site, id);
+}
+void Builder::clean(PlaceId id, Span site) {
+    if (!tracked(id))
+        return;
+    emit(Code::DropIfActive, site, id);
+    emit(Code::Dead, site, id);
+}
+void Builder::exit_scopes(size_t keep, Span site, PlaceId exclude) {
+    for (auto i = scopes.size(); i > keep; --i) {
+        auto &locals = scopes[i - 1];
+        for (auto it = locals.rbegin(); it != locals.rend(); ++it)
+            if (*it != exclude)
+                clean(*it, site);
+    }
+}
+void Builder::precompute(ExprId id) {
+    auto &e = tree.exprs[id];
+    if (e.kind == syntax::Expr::Old) {
+        auto slot = temporary(p.expr(id).type, e.span, true);
+        build(e.args[0], slot);
+        activate(slot, e.span);
+        if (tracked(slot))
+            temporaries.push_back(slot);
+        saved[id] = slot;
+        return;
+    }
+    for (auto arg : e.args)
+        precompute(arg);
+}
+void Builder::begin_expression(ExprId id) {
+    if (!temporaries.empty() || !saved.empty())
+        throw CompilerError("MIR", "nested full expression", span(id));
+    precompute(id);
+}
+void Builder::finish_expression(Span where) {
+    for (auto i = temporaries.rbegin(); i != temporaries.rend(); ++i)
+        clean(*i, where);
+    temporaries.clear();
+    saved.clear();
+}
+PlaceId Builder::condition(ExprId id) {
+    begin_expression(id);
+    auto v = value(id);
+    finish_expression(span(id));
+    return v;
+}
+
+void Builder::statement(StmtId id) {
+    auto &s = tree.statements[id];
+    auto &h = p.stmt(id);
+    switch (s.kind) {
+    case Stmt::Block: {
+        scopes.emplace_back();
+        for (auto child : s.statements) {
+            if (!open())
+                break;
+            statement(child);
+        }
+        if (open())
+            exit_scopes(scopes.size() - 1, {s.span.file, s.span.end - 1, s.span.end});
+        scopes.pop_back();
+        break;
+    }
+    case Stmt::Binding: {
+        auto &var = p.symbols[h.symbol];
+        auto &decl = p.definition(h.symbol);
+        auto place = local(h.symbol, var.attrs.result ? Storage::Result : Storage::Local);
+        if (var.attrs.noinit)
+            break;
+        if (decl.value) {
+            begin_expression(decl.value);
+            build(decl.value, place);
+            activate(place, s.span);
+            finish_expression(s.span);
+        } else {
+            default_init(place, s.span);
+            activate(place, s.span);
+        }
+        break;
+    }
+    case Stmt::Expression:
+        begin_expression(s.expr);
+        value(s.expr);
+        finish_expression(s.span);
+        break;
+    case Stmt::If:
+        handle_if(id);
+        break;
+    case Stmt::For:
+    case Stmt::While:
+        handle_loop(id);
+        break;
+    case Stmt::Break:
+    case Stmt::Continue: {
+        auto &loop = loops.back();
+        exit_scopes(loop.keep, s.span);
+        jump(s.kind == Stmt::Break ? loop.exit : loop.update, s.span);
+        break;
+    }
+    case Stmt::Return:
+        handle_return(id);
+        break;
+    case Stmt::Drop: {
+        auto root = body.bindings.at(h.symbol);
+        emit(Code::Use, s.root.span, root).text = "drop";
+        emit(Code::Drop, s.span, root);
+        break;
+    }
+    case Stmt::Error:
+        throw CompilerError("MIR", "invalid syntax reached lowering", s.span);
+    }
+}
+
+void Builder::handle_if(StmtId id) {
+    auto &s = tree.statements[id];
+    auto &h = p.stmt(id);
+    auto yes = block(), no = block(), merge = block();
+    auto cond = condition(s.expr);
+    int hint = h.attrs.likely || h.else_attrs.unlikely   ? 1
+               : h.attrs.unlikely || h.else_attrs.likely ? -1
+                                                         : 0;
+    branch(cond, yes, no, s.span, hint);
+    current = yes;
+    statement(s.body);
+    jump(merge, s.span);
+    current = no;
+    if (s.otherwise)
+        statement(s.otherwise);
+    jump(merge, s.span);
+    current = merge;
+}
+
+void Builder::handle_loop(StmtId id) {
+    auto &s = tree.statements[id];
+    auto &attrs = p.stmt(id).attrs;
+    auto header = block(), body_block = block(), update = block(), exit = block();
+    scopes.emplace_back();
+    if (s.init)
+        statement(s.init);
+    jump(header, s.span);
+    current = header;
+    if (s.expr) {
+        auto v = condition(s.expr);
+        branch(v, body_block, exit, s.span, attrs.likely ? 1 : attrs.unlikely ? -1 : 0);
+    } else
+        jump(body_block, s.span);
+    loops.push_back({exit, update, scopes.size()});
+    current = body_block;
+    statement(s.body);
+    jump(update, s.span);
+    loops.pop_back();
+    current = update;
+    for (auto e : s.updates) {
+        begin_expression(e);
+        value(e);
+        finish_expression(span(e));
+    }
+    jump(header, s.span, attrs.unroll);
+    current = exit;
+    exit_scopes(scopes.size() - 1, s.span);
+    scopes.pop_back();
+}
+
+void Builder::handle_return(StmtId id) {
+    auto &s = tree.statements[id];
+    auto marked = p.stmt(id).result;
+    PlaceId exclude;
+    if (marked) {
+        exclude = body.bindings.at(marked);
+        emit(Code::Use, s.span, exclude).text = "return";
+        end_lifetime(exclude, s.span);
+    } else if (s.expr) {
+        begin_expression(s.expr);
+        build(s.expr, body.result);
+        finish_expression(s.span);
+    }
+    exit_scopes(0, s.span, exclude);
+    end({End::Return, s.span});
+}
+
+Body Builder::function(SymbolId id) {
+    auto &f = p.symbols[id];
+    auto &decl = p.definition(id);
+    auto &signature = types[f.type].signature;
+    body.symbol = id;
+    body.span = decl.span;
+    if (signature.result != front::void_type && signature.result != front::never_type)
+        body.result = add(signature.result, Storage::Result, decl.span);
+    for (auto param : f.params) {
+        auto &v = p.symbols[param];
+        if (f.attrs.fieldwise && !v.borrowed())
+            continue;
+        auto slot = local(param, v.borrowed() ? Storage::Receiver : Storage::Parameter);
+        activate(slot, v.span);
+        body.params.push_back(slot);
+    }
+    if (decl.kind == syntax::Decl::Constructor)
+        initialize_fields(id);
+    if (f.attrs.fieldwise && decl.kind == syntax::Decl::Copy) {
+        auto src = body.params.front();
+        auto &t = types[f.owner];
+        if (t.base)
+            copy(subobject(body.result, t.base, 0, f.span), subobject(src, t.base, 0, f.span),
+                 f.span);
+        set_table(body.result, f.span);
+        for (auto sym : t.fields) {
+            if (p.symbols[sym].name != "_")
+                copy(field(body.result, sym, f.span), field(src, sym, f.span), f.span);
+        }
+        end({End::Return, f.span});
+    } else {
+        if (decl.body)
+            statement(decl.body);
+        if (open()) {
+            auto exit = decl.body ? tree.statements[decl.body].span : f.span;
+            if (decl.body)
+                exit.begin = exit.end - 1;
+            exit_scopes(0, exit);
+            end({signature.result == front::void_type ? End::Return : End::Fallthrough, decl.span});
+        }
+    }
+    return std::move(body);
+}
+
+Body Builder::startup(bool shutdown) {
+    body.role = shutdown ? Role::Shutdown : Role::Startup;
+    if (shutdown) {
+        for (auto i = p.globals.rbegin(); i != p.globals.rend(); ++i) {
+            auto &s = p.symbols[*i];
+            if (types[s.type].advanced)
+                emit(Code::Drop, s.span, variable(*i, s.span));
+        }
+    } else {
+        for (auto sym : p.globals) {
+            auto &s = p.symbols[sym];
+            if (s.constant)
+                continue;
+            auto &decl = p.definition(sym);
+            auto target = variable(sym, s.span);
+            if (decl.value) {
+                begin_expression(decl.value);
+                build(decl.value, target);
+                finish_expression(s.span);
+            } else
+                default_init(target, s.span);
+        }
+    }
+    end({End::Return, {}});
+    return std::move(body);
+}
+
+Unit lower(Program &p, const Sources &sources, Diagnostics &diags, std::stop_token cancel) {
+    Unit result;
+    if (diags.failed())
+        return result;
+    auto add = [&](Body body) {
+        poll(cancel);
+        verify(body, p);
+        if (!check(body, p, diags))
+            return;
+        verify(body, p);
+        elaborate(body, p);
+        verify(body, p);
+        result.bodies.push_back(std::move(body));
+    };
+    for (auto id : p.functions) {
+        auto &f = p.symbols[id];
+        if (f.attrs.abstract || !f.definition)
+            continue;
+        add(Builder(p, sources, diags).function(id));
+    }
+    for (uint32_t i = 0; i < p.types.size(); ++i) {
+        auto &type = p.types[TypeId{i}];
+        if (type.advanced && type.complete)
+            add(Builder(p, sources, diags).destructor(TypeId{i}));
+    }
+    if (p.entry) {
+        for (bool shutdown : {false, true}) {
+            auto b = Builder(p, sources, diags).startup(shutdown);
+            if (!b.blocks[BlockId{0}].instructions.empty() || b.blocks.size() > 1)
+                add(std::move(b));
+        }
+    }
+    if (!diags.failed())
+        check_inline_calls(result, p, diags);
+    return result;
+}
+} // namespace huc::mir

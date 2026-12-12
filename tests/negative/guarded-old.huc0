@@ -1,0 +1,7 @@
+module negative.guarded;
+fn f(x: i32) -> i32 {
+    let c: bool = false && (old x > 0); //~ err-guarded-old
+    let a: i32 = c ? (old x) : 0;       //~ err-guarded-old
+    let b: i32 = c ? 0 : (old x);       //~ err-guarded-old
+    return x;
+}

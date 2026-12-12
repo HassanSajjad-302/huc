@@ -1019,7 +1019,7 @@ appears in a value context. Use a separate statement.
 
 ### err-literal-kind
 
-> a {kind} literal cannot supply '{type}'
+> cannot use this {kind} literal as '{type}'
 
 Integer and floating literal kinds do not cross implicitly. Write
 `let x: f32 = 1.0;` instead of using `1`.

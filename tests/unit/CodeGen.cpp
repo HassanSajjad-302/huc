@@ -1,0 +1,339 @@
+#include "support/Fixture.h"
+#include "support/Programs.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IRReader/IRReader.h"
+#include "llvm/Support/SourceMgr.h"
+
+namespace {
+using namespace huc;
+
+// Inspect the actual attributes and operands. LLVM can add facts at a call
+// site or change their printed order without changing the result convention.
+struct CompiledIR {
+    llvm::LLVMContext context;
+    std::unique_ptr<llvm::Module> module;
+
+    explicit CompiledIR(const Huc0CompileResult &result) {
+        llvm::SMDiagnostic error;
+        module = llvm::parseIRFile(result.find(ArtifactKind::IR)->string(), error, context);
+        if (!module)
+            throw std::runtime_error(error.getMessage().str());
+    }
+
+    const llvm::Function &get(llvm::StringRef name) const {
+        auto *fn = module->getFunction(name);
+        if (!fn)
+            throw std::runtime_error("missing function " + name.str());
+        return *fn;
+    }
+};
+
+const llvm::CallInst &call_to(const llvm::Function &fn, llvm::StringRef name = {}) {
+    for (auto &op : llvm::instructions(fn))
+        if (auto *call = llvm::dyn_cast<llvm::CallInst>(&op)) {
+            auto *target = call->getCalledFunction();
+            if (name.empty() ? call->isIndirectCall() : target && target->getName() == name)
+                return *call;
+        }
+    throw std::runtime_error("missing call to " + name.str() + " in " + fn.getName().str());
+}
+
+void native_result(llvm::AttributeList attrs, unsigned align, uint64_t size, bool relocatable) {
+    using A = llvm::Attribute;
+    CHECK(attrs.getParamAlignment(0) == llvm::Align(align));
+    CHECK(!attrs.hasParamAttr(0, A::StructRet));
+    CHECK(attrs.hasParamAttr(0, A::NoAlias) == relocatable);
+    CHECK(attrs.hasParamAttr(0, A::NonNull) == relocatable);
+    CHECK(attrs.hasParamAttr(0, A::Writable) == relocatable);
+    CHECK(attrs.hasParamAttr(0, A::DeadOnUnwind) == relocatable);
+    CHECK(attrs.getParamDereferenceableBytes(0) == (relocatable ? size : 0));
+}
+
+std::string_view function(std::string_view ir, std::string_view name) {
+    auto from = ir.find("::" + std::string(name) + "\"(");
+    CHECK(from != ir.npos);
+    auto begin = ir.rfind("define ", from);
+    auto end = ir.find("\n}", from);
+    CHECK(begin != ir.npos && end != ir.npos);
+    return ir.substr(begin, end - begin);
+}
+TEST(native_abi) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/aggregate-abi.huc0";
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    CHECK(function(ir, "word").starts_with("define internal i32 "));
+    CHECK(function(ir, "handle").starts_with("define internal i64 "));
+    CHECK(function(ir, "pair").starts_with("define internal { i64, i64 } "));
+    CHECK(function(ir, "array").starts_with("define internal { i64, i64 } "));
+    CompiledIR module(result);
+    auto &big = module.get("__huc.native.aggregate::big");
+    auto &stable = module.get("__huc.native.aggregate::stable");
+    native_result(big.getAttributes(), 4, 4100, true);
+    native_result(stable.getAttributes(), 4, 4, false);
+    for (auto *fn : {&big, &stable}) {
+        CHECK(fn->getReturnType()->isVoidTy());
+        CHECK(fn->arg_size() == 2);
+        CHECK(fn->getArg(1)->getType()->isPointerTy());
+        CHECK(fn->getParamAlign(1) == llvm::Align(4));
+        CHECK(!fn->hasParamAttribute(1, llvm::Attribute::ByVal));
+        CHECK(!fn->hasParamAttribute(1, llvm::Attribute::NoAlias));
+        CHECK(!fn->hasParamAttribute(1, llvm::Attribute::Writable));
+    }
+    auto chain = function(ir, "chain");
+    CHECK(chain.find("alloca [4100 x i8]") == chain.npos);
+    CHECK(chain.find("llvm.memcpy") == chain.npos);
+    auto &forward = module.get("__huc.native.aggregate::chain");
+    auto &wrap = call_to(forward, "__huc.native.aggregate::wrap");
+    native_result(wrap.getAttributes(), 4, 4100, true);
+    CHECK(wrap.getArgOperand(0) == forward.getArg(0));
+    CHECK(ir.find("sret(") == ir.npos);
+}
+TEST(c_abi_indirect_result) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/abi/boundary.huc0";
+    CompiledIR ir(p.compile());
+    // This is a C record even on the native calls. Only the call to
+    // exchange and its declaration use the platform's sret and byval.
+    auto &reverse = ir.get("__huc.abi.boundary::reverse");
+    auto &apply = ir.get("__huc.abi.boundary::apply");
+    auto &main = ir.get("__huc.abi.boundary::main");
+    auto check_c = [](llvm::AttributeList attrs) {
+        CHECK(attrs.hasParamAttr(0, llvm::Attribute::StructRet));
+        CHECK(attrs.hasParamAttr(1, llvm::Attribute::ByVal));
+        CHECK(attrs.getParamDereferenceableBytes(0) == 0);
+    };
+    check_c(ir.get("exchange").getAttributes());
+    check_c(call_to(reverse, "exchange").getAttributes());
+    check_c(call_to(main, "exchange").getAttributes());
+    native_result(reverse.getAttributes(), 8, 24, true);
+    native_result(apply.getAttributes(), 8, 24, true);
+    native_result(call_to(main, apply.getName()).getAttributes(), 8, 24, true);
+    auto &indirect = call_to(apply);
+    native_result(indirect.getAttributes(), 8, 24, true);
+    CHECK(indirect.getArgOperand(0) == apply.getArg(0));
+    CHECK(!indirect.paramHasAttr(1, llvm::Attribute::ByVal));
+    CHECK(!reverse.hasParamAttribute(1, llvm::Attribute::ByVal));
+    CHECK(reverse.getParamAlign(1) == llvm::Align(8));
+}
+TEST(native_abi_virtual_result) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/abi/results.huc0";
+    CompiledIR results(p.compile());
+    auto &slot = results.get("__huc.abi.results::through_slot");
+    auto &load = call_to(slot);
+    native_result(slot.getAttributes(), 1, 4096, true);
+    native_result(load.getAttributes(), 1, 4096, true);
+    CHECK(load.arg_size() == 2);
+    CHECK(load.getArgOperand(0) == slot.getArg(0));
+    CHECK(!load.paramHasAttr(1, llvm::Attribute::NoAlias));
+
+    p.request.root = HUC_TEST_ROOT "/tests/execute/stable-result.huc0";
+    CompiledIR stable(p.compile());
+    auto &dispatch = stable.get("__huc.native.stable_result::build");
+    auto &build = call_to(dispatch);
+    native_result(dispatch.getAttributes(), 8, 16, false);
+    native_result(build.getAttributes(), 8, 16, false);
+    CHECK(build.getArgOperand(0) == dispatch.getArg(0));
+}
+TEST(native_abi_cleanup) {
+    test::Program p(OptimizationLevel::O2);
+    p.request.require_entry = false;
+    p.request.root = HUC_TEST_ROOT "/tests/abi/costs/handles.huc0";
+    auto handles = test::read(*p.compile().find(ArtifactKind::IR));
+    p.request.root = HUC_TEST_ROOT "/tests/abi/costs/buffers.huc0";
+    auto buffers = test::read(*p.compile().find(ArtifactKind::IR));
+    // In H4 and T2, cleanup belongs to the callee even when the caller
+    // initially owned a named local.
+    auto check_cleanup = [](std::string_view ir, std::string_view caller, std::string_view callee,
+                            std::string_view cleanup) {
+        CHECK(function(ir, caller).find(cleanup) == ir.npos);
+        auto body = function(ir, callee);
+        auto first = body.find(cleanup);
+        CHECK(first != body.npos);
+        CHECK(body.find(cleanup, first + 1) == body.npos);
+    };
+    check_cleanup(handles, "pass_box", "use_box", "@int_free(");
+    check_cleanup(buffers, "existing", "consume", "@buffer_free(");
+}
+TEST(native_abi_result_placement) {
+    test::Program p(OptimizationLevel::O2);
+    p.request.require_entry = false;
+    p.request.root = HUC_TEST_ROOT "/tests/abi/costs/buffers.huc0";
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    auto build = function(ir, "build");
+    CHECK(build.find("sret(") == build.npos);
+    CHECK(build.find("alloca") == build.npos);
+    CHECK(build.find("llvm.memcpy") == build.npos);
+    CompiledIR module(result);
+    auto &fn = module.get("__huc.buffers::build");
+    CHECK(call_to(fn, "text_init").getArgOperand(0) == fn.getArg(0));
+    auto &fill = call_to(fn, "fill");
+    CHECK(fill.getArgOperand(0) == fn.getArg(0));
+    CHECK(fill.isTailCall());
+}
+TEST(native_abi_block_forwarding) {
+    test::Program p(OptimizationLevel::O2);
+    p.request.require_entry = false;
+    p.request.root = HUC_TEST_ROOT "/tests/abi/costs/results.huc0";
+    CompiledIR ir(p.compile());
+    for (auto name :
+         {"__huc.costs.results::make_block", "__huc.costs.results::make_block_unmarked"}) {
+        auto &fn = ir.get(name);
+        auto &prepare = call_to(fn, "block_prepare");
+        CHECK(prepare.getArgOperand(0) == fn.getArg(0));
+        CHECK(prepare.isTailCall());
+        for (auto &op : llvm::instructions(fn))
+            CHECK(!llvm::isa<llvm::AllocaInst>(op));
+    }
+}
+
+unsigned packed_multiplies(const llvm::Function &fn) {
+    unsigned packed = 0;
+    for (auto &op : llvm::instructions(fn)) {
+        if (op.getOpcode() != llvm::Instruction::FMul)
+            continue;
+        CHECK(!op.getFastMathFlags().any());
+        if (auto *v = llvm::dyn_cast<llvm::FixedVectorType>(op.getType())) {
+            CHECK(v->getElementType()->isFloatTy());
+            packed += v->getNumElements();
+        }
+    }
+    return packed;
+}
+
+TEST(optimized_vectorization) {
+    for (auto level : {OptimizationLevel::O2, OptimizationLevel::O3}) {
+        test::Program p(level);
+        p.request.require_entry = false;
+        p.request.root = HUC_TEST_ROOT "/tests/abi/costs/results.huc0";
+        CompiledIR results(p.compile());
+        CHECK(packed_multiplies(results.get("__huc.costs.results::scale")) == 16);
+        CHECK(packed_multiplies(results.get("__huc.costs.results::scale_unmarked")) == 16);
+
+        p.request.require_entry = true;
+        p.request.root = HUC_TEST_ROOT "/tests/execute/vectorization.huc0";
+        CompiledIR loop(p.compile());
+        CHECK(packed_multiplies(loop.get("__huc.native.vectorization::scale_many")) > 0);
+    }
+}
+TEST(optimized_handover) {
+    test::Program p(OptimizationLevel::O2);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/aggregate-abi.huc0";
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    auto direct = function(ir, "chain");
+    CHECK(direct.find("::wrap\"") != direct.npos);
+    CHECK(direct.find("llvm.memcpy") == direct.npos);
+    CHECK(direct.find("alloca") == direct.npos);
+    auto assembly =
+        driver::execute({HUC_OBJDUMP, "-dr", "--no-show-raw-insn", p.options.object.string()});
+    test::success(assembly);
+    auto &listing = assembly.message;
+    auto start = listing.find("::chain>:");
+    CHECK(start != listing.npos);
+    auto body = listing.substr(start, listing.find("\n\n", start) - start);
+    CHECK(body.find("::wrap>") != body.npos);
+    CHECK(body.find("memcpy") == body.npos);
+    CHECK(body.find("memmove") == body.npos);
+}
+TEST(native_slot_dispatch) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/slots.huc0";
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    auto indirect = function(ir, "apply");
+    CHECK(indirect.find("call i32 %") != indirect.npos);
+    CHECK(indirect.find("br i1") == indirect.npos);
+    CHECK(indirect.find("icmp") == indirect.npos);
+    CHECK(indirect.find("getelementptr i8") != indirect.npos);
+}
+TEST(volatile_access) {
+    test::Program p(OptimizationLevel::O2);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/c-places.huc0";
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    CHECK(ir.find("store volatile i32 8,") != ir.npos);
+    CHECK(ir.find("store volatile i32 9,") != ir.npos);
+    CHECK(ir.find("load volatile i32,") != ir.npos);
+}
+TEST(no_runtime_globals) {
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
+        test::Program p(level);
+        p.request.root = HUC_TEST_ROOT "/tests/execute/constant-table.huc0";
+        auto result = p.compile();
+        auto ir = test::read(*result.find(ArtifactKind::IR));
+        CHECK(ir.find("__huc.startup") == ir.npos);
+        CHECK(ir.find("__huc.shutdown") == ir.npos);
+        CHECK(ir.find("@llvm.global_ctors") == ir.npos);
+    }
+    test::Fixture("let [noinit] mut g:i32;").valid();
+    test::Fixture("let a:i32=1; let b:i32=*(&a);").expect(D::err_global_startup);
+    test::Fixture("struct R {fn init(&mut self){}} let a:R=R();").expect(D::err_global_startup);
+    test::Fixture("struct R {fn init(&mut self){}} struct S { let mut r:R; fn [fieldwise] "
+                  "init(&mut self); } let mut s:S;")
+        .expect(D::err_global_startup);
+    test::Fixture("struct [nocopy] R {fn [fieldwise] init(&mut self);} let [noinit] mut a:R;")
+        .expect(D::err_global_startup);
+}
+
+TEST(global_module_order) {
+    std::string common = R"(
+extern "C" {int putchar(int);}
+pub struct Guard {
+    let value:i32;
+    fn init(&mut self, value:i32):value=value{c::putchar(value);}
+    fn drop(&mut self)->void{c::putchar(self.value+32);}
+}
+pub fn note(n:i32)->void{c::putchar(n);}
+let a:Guard=Guard(65);
+)";
+    std::string left = "let b:common::Guard=common::Guard(66);";
+    std::string right = "let c:common::Guard=common::Guard(67);";
+    std::string app = R"(
+let d:common::Guard=common::Guard(68);
+fn main()->i32{common::note(77);return 0;}
+)";
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
+        test::Program p(level);
+        p.source("module app; import left; import right; " + app);
+        p.request.overlays[p.tmp.path / "left.huc0"] = "module left; pub import common; " + left;
+        p.request.overlays[p.tmp.path / "right.huc0"] = "module right; import common; " + right;
+        p.request.overlays[p.tmp.path / "common.huc0"] = "module common; " + common;
+        p.compile();
+        CHECK(p.run() == "ABCDMdcba");
+        p.source("module app; module common; " + common + " module left; " + left +
+                 " module right; " + right + " module app; " + app);
+        p.compile();
+        CHECK(p.run() == "ABCDMdcba");
+    }
+}
+} // namespace
+
+TEST(abstract_panic) {
+    for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O2}) {
+        test::Program p(level);
+        p.source(R"(module startup;
+struct [virtual] Base {
+    fn [abstract] show(&self) -> void;
+    fn dispatch(&self) -> void { self.show(); }
+    fn init(&mut self) { self.dispatch(); }
+}
+struct Item : Base {
+    fn [override] show(&self) -> void {}
+    fn [fieldwise] init(&mut self);
+}
+fn main()->i32 { let item:Item=Item(); return 0; }
+)");
+        p.compile();
+        test::success(huc::driver::link(p.options));
+        auto result = huc::driver::execute({"timeout", "10s", p.options.output.string()});
+        CHECK(result.status == 1);
+        CHECK(result.message == "HUC0 panic: abstract method startup::Base::show\n");
+    }
+    test::Fixture("fn test()->never{panic();}").expect(huc::D::err_unsupported);
+    test::Fixture("fn panic()->never{for(;;){}} fn test()->never{panic();}").valid();
+}

@@ -1,0 +1,11 @@
+d0 golden.answer::increment : fn(i32) -> i32
+d1 golden.answer::increment::x : i32
+d2 golden.answer::main : fn() -> i32
+e0 variable : i32 read d1
+e1 value : i32 observe
+e2 binary : i32 direct
+e3 fn : fn(i32) -> i32 observe d0
+e4 value : i32 direct
+e5 call : i32 observe d0
+e6 value : i32 observe
+e7 binary : i32 direct

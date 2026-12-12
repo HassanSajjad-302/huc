@@ -1,0 +1,8 @@
+module negative.void_assignment;
+struct R;
+fn assign(p: mut R*) -> R {
+    return *p = R();                     //~ err-void-value
+}
+struct [nocopy] R {
+    fn [fieldwise] init(&mut self);
+}

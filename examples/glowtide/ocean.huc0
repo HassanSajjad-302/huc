@@ -1,0 +1,155 @@
+module ocean;
+
+import screen as s;
+
+pub let night: i32 = 0x040e22;
+pub let white: i32 = 0xedfff9;
+pub let aqua: i32 = 0x43f5ee;
+pub let honey: i32 = 0xffc557;
+pub let rose: i32 = 0xff547e;
+pub let mist: i32 = 0x8bbcd0;
+pub let iris: i32 = 0xbc98ff;
+pub let mint: i32 = 0x9efda4;
+
+pub fn hue(light: i32) -> i32 {
+    return light == 0 ? aqua : honey;
+}
+
+pub fn abs(n: i32) -> i32 {
+    return n < 0 ? -n : n;
+}
+
+// A parabolic approximation with one period every 64 ticks.
+pub fn wave(time: i32, extent: i32) -> i32 {
+    let t: i32 = time & 31;
+    let a: i32 = (extent * t * (32 - t) + 128) / 256;
+    return (time & 32) == 0 ? a : -a;
+}
+
+pub fn glow(x: i32, y: i32, r: i32, color: i32, amount: i32) -> void {
+    for (let mut v: i32 = -r; v <= r; v += 1) {
+        for (let mut u: i32 = -r; u <= r; u += 1) {
+            let d: i32 = u * u + v * v;
+            if (d < r * r) {
+                s::blend(x + u, y + v, color, amount * (r * r - d) / (r * r));
+            }
+        }
+    }
+}
+
+pub fn star(x: i32, y: i32, ink: i32) -> void {
+    s::dot(x, y, white);
+    s::dot(x - 1, y, ink);
+    s::dot(x + 1, y, ink);
+    s::dot(x, y - 1, ink);
+    s::dot(x, y + 1, ink);
+}
+
+let sky: i32[3] = [0x13628a, 0x514490, 0x632652];
+let depths: i32[3] = [0x05142d, 0x0d1031, 0x110d29];
+let leaves: i32[3] = [0x08707d, 0x45408b, 0x792d5a];
+let lights: i32[3] = [0x168f9e, 0xa274e8, 0xf35678];
+
+fn kelp(x: i32, bottom: i32, height: i32, ink: i32, time: i32) -> void {
+    for (let mut i: i32 = 0; i < height; i += 1) {
+        let dx: i32 = wave(time + i * 3 + height, 1 + i / 6);
+        let dir: i32 = (i / 3) % 2 == 0 ? 1 : -1;
+        s::dot(x + dx, bottom - i, ink);
+        if (i % 3 == 1) {
+            s::dot(x + dx + dir, bottom - i - 1, ink);
+            s::dot(x + dx + 2 * dir, bottom - i - 2, ink);
+        }
+    }
+}
+
+fn crystal(x: i32, bottom: i32, height: i32, ink: i32) -> void {
+    for (let mut i: i32 = 0; i < height; i += 1) {
+        let shift: i32 = i / 4;
+        s::dot(x + shift, bottom - i, ink);
+        if (i + 1 < height) {
+            s::dot(x + shift - 1, bottom - i, s::mix(ink, iris, 55));
+        }
+        if (i + 2 < height) {
+            s::dot(x + shift + 1, bottom - i, s::mix(ink, night, 85));
+        }
+    }
+}
+
+fn vent(x: i32, bottom: i32, height: i32, ink: i32) -> void {
+    for (let mut i: i32 = 0; i < height; i += 1) {
+        s::dot(x, bottom - i, ink);
+        s::dot(x + 1, bottom - i, s::mix(ink, night, 76));
+    }
+    for (let mut i: i32 = -1; i <= 2; i += 1) {
+        s::dot(x + i, bottom - height, s::mix(ink, rose, 82));
+    }
+    glow(x, bottom - height, 4, rose, 32);
+}
+
+// Two layers of rock move independently behind the playfield. The near
+// plants use their world coordinate, so they keep their shape as they scroll.
+fn reef(zone: i32, t: i32, tall: bool) -> void {
+    let bottom: i32 = s::h * 2 - 1;
+    for (let mut layer: i32 = 0; layer < 2; layer += 1) {
+        let far: bool = layer == 0;
+        let ink: i32 = far ? s::mix(depths[zone], leaves[zone], 76) : night;
+        let offset: i32 = far ? t / 18 : t / 8;
+        for (let mut x: i32 = -5; x < s::w + 5; x += 1) {
+            let u: i32 = x + offset + 56;
+            let rise: i32 = wave(u, 3) + wave(3 * u, 2) + wave(u * 7, 1);
+            let top: i32 = bottom - (far ? 7 : 3) - rise / (tall ? 1 : 2);
+            for (let mut y: i32 = top; y <= bottom; y += 1) {
+                s::dot(x, y, ink);
+            }
+            let plant: i32 = (u * 37 + 5) % 53;
+            if (plant < 5 || (plant == 14 && tall)) {
+                let height: i32 = 4 + (u * 19 % 11) + (tall ? 4 : 0);
+                let stem: i32 = far ? ink : s::mix(ink, leaves[zone], tall ? 180 : 92);
+                if (zone == 0) {
+                    kelp(x, top, height, stem, t / 4);
+                } else if (zone == 1) {
+                    crystal(x, top, height, stem);
+                } else {
+                    vent(x, top, height / 2, stem);
+                }
+            }
+        }
+    }
+}
+
+pub fn water(zone: i32, t: i32, vivid: bool) -> void {
+    let surface: i32 = vivid ? sky[zone] : s::mix(sky[zone], night, 130);
+    for (let mut r: i32 = 0; r < s::h; r += 1) {
+        let depth: i32 = 256 * r / s::h;
+        let ink: i32 = s::mix(surface, depths[zone], depth * (512 - depth) / 256);
+        s::fill(0, r, s::w, 1, ink);
+        // Slant the sunbeams by one pixel per character row.
+        for (let mut x: i32 = 0; x < s::w; x += 1) {
+            let ray: i32 = (x + r + 17) % 43;
+            if (ray < 8 || ray == 11 || (ray > 24 && ray < 28)) {
+                let power: i32 = (ray < 8 ? 31 - 3 * ray : 11) * (256 - depth);
+                let tint: i32 = s::mix(ink, aqua, power / (vivid ? 256 : 614));
+                s::fill(x, r, 1, 1, tint);
+            }
+        }
+    }
+
+    // Plankton and a distant shoal, in separate time domains.
+    for (let mut i: i32 = 0; i < s::w; i += 1) {
+        let x: i32 = s::w - 1 - (i * 73 + i * i + t / (5 + i % 12)) % s::w;
+        let y: i32 = 2 * s::h - 1 - (i * i * 3 + i * 11 + t / (12 + i % 23)) % (2 * s::h);
+        let strength: i32 = (vivid ? 94 : 43) + wave(t / 2 + i * 9, 34);
+        s::blend(x, y, i % 5 == 0 ? honey : aqua, strength);
+    }
+    for (let mut i: i32 = 0; i < 7; i += 1) {
+        let x: i32 = s::w + 4 - (t / 5 + i * 7 + 13) % (s::w + 12);
+        let y: i32 = s::h + 4 + wave(i * 29, 6) + wave(t / 3 + i, 2);
+        let ink: i32 = s::mix(night, lights[zone], vivid ? 44 : 28);
+        s::dot(x, y, ink);
+        s::dot(x + 1, y, ink);
+        s::dot(x + 2, y, ink);
+        s::dot(x + 3, y - 1, ink);
+        s::dot(x + 3, y + 1, ink);
+    }
+    reef(zone, t, vivid);
+}

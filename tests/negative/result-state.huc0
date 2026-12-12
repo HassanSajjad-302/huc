@@ -1,0 +1,25 @@
+module negative.state;
+struct Owner {
+    fn [fieldwise] init(&mut self);
+    fn drop(&mut self) -> void {}
+}
+fn ended() -> Owner {
+    let [result] mut item: Owner = Owner();
+    drop item;
+    return item;                         //~ err-inactive-root
+}
+fn stopped() -> i32 {
+    let [result] mut value: i32 = 42;
+    value.[active] = false;
+    return value;                        //~ err-inactive-root
+}
+fn missing(c: bool) -> Owner {
+    let [noinit, result] item: Owner;
+    if (c) { item = Owner(); }
+    return item;                         //~ err-inactive-root
+}
+fn moved() -> Owner {
+    let [result] mut owner: Owner = Owner();
+    let other: Owner = owner;
+    return owner;                        //~ err-inactive-root
+}

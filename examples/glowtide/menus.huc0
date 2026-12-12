@@ -1,0 +1,235 @@
+module menus;
+
+import controls as ui;
+import dive as d;
+import screen as s;
+import ocean as o;
+import creatures;
+
+let paper: i32 = 0x081933;
+let border: i32 = 0x20506b;
+
+fn line(x: i32, y: i32, width: i32, ink: i32) -> void {
+    for (let mut i: i32 = 0; i < width; i += 1) {
+        s::dot(x + i, y, ink);
+    }
+}
+
+fn panel(x: i32, top: i32, width: i32, height: i32, ink: i32) -> void {
+    s::fill(x + 1, top + 1, width, height, o::night);
+    s::fill(x, top, width, height, paper);
+    line(x + 1, top * 2, width - 2, ink);
+    line(x + 1, (top + height) * 2 - 1, width - 2, border);
+}
+
+fn button(row: i32, label: c8*, ink: i32) -> void {
+    let x: i32 = (s::w - s::length(label)) / 2;
+    s::fill(x - 3, row, s::length(label) + 6, 1, ink);
+    s::text(x, row, o::night, label);
+}
+
+let logo: c8*[7] = [
+    " #####  ##       #####  ##   ## ####### #####  #####  #######",
+    "##   ## ##      ##   ## ##   ##   ###    ###   ##  ## ##",
+    "##      ##      ##   ## ##   ##   ###    ###   ##  ## ##",
+    "##  ### ##      ##   ## ## # ##   ###    ###   ##  ## ######",
+    "##   ## ##      ##   ## #######   ###    ###   ##  ## ##",
+    "##   ## ##      ##   ## ### ###   ###    ###   ##  ## ##",
+    " #####  #######  #####  ##   ##   ###   #####  #####  #######",
+];
+
+fn wordmark(y: i32, t: i32) -> void {
+    let x: i32 = (s::w - 61) / 2;
+    if (s::mono()) {
+        let lines: i32[5] = [0, 1, 3, 4, 6];
+        for (let mut i: i32 = 0; i < 5; i += 1) {
+            s::text(x, y / 2 + i - 1, o::white, logo[lines[i]]);
+        }
+        return;
+    }
+    for (let mut row: i32 = 0; row < 7; row += 1) {
+        let str: c8* = logo[row];
+        for (let mut i: i32 = 0; str[i] != '\0'; i += 1) {
+            if (str[i] == '#') {
+                s::dot(x + i + 1, y + row + 2, o::night);
+                s::dot(x + i, y + row + 1, i < 32 ? 0x11709b : 0xb44c59);
+                let top: i32 = i < 32 ? 0xcafffb : 0xfff9bb;
+                let bottom: i32 = i < 32 ? 0x0ddcca : 0xff9052;
+                let base: i32 = s::mix(top, bottom, row * 42);
+                let streak: i32 = o::abs(i + row - t % 155 + 18);
+                s::dot(x + i, y + row, streak < 3 ? s::mix(base, o::white, 180) : base);
+            }
+        }
+    }
+    o::star(x - 4, y + 2, o::aqua);
+    o::star(x + 64, y + 5, o::honey);
+}
+
+let pace_labels: c8*[3] = [
+    "<   DRIFT   >      Gentle   /   7 lives",
+    "<   ARCADE  >      Normal   /   5 lives",
+    "<  TEMPEST  >      Rapid    /   3 lives",
+];
+
+pub fn title(a: ui::Arcade*) -> void {
+    let t: i32 = a->clock;
+    let mid: i32 = s::w / 2;
+    let y: i32 = 4 + (s::h - 24) / 2;
+    let deck: i32 = s::h - 7;
+    o::water(0, t, true);
+    let cy: i32 = s::h + o::wave(t / 2, 2);
+    creatures::ray(mid - 14 + o::wave(t / 3, 3), cy + 1, t, 0);
+    creatures::guardian(0, mid + 22, s::h - 2, t);
+    for (let mut i: i32 = 0; i < 3; i += 1) {
+        let dx: i32 = mid + i * 5;
+        let dy: i32 = s::h - 1 + o::wave(i * 9 + t, 2);
+        o::glow(dx, dy, 4, o::honey, 75);
+        if ((t / 9) % 3 == i) {
+            o::star(dx, dy, o::honey);
+        } else {
+            s::dot(dx, dy, o::white);
+        }
+    }
+
+    wordmark(y, t);
+    s::center(y / 2 + 5, o::white, "Ride the currents. Wake the deep.");
+    panel(mid - 24, deck, 48, 6, o::aqua);
+    s::center(deck + 1, o::white, pace_labels[a->pace]);
+    button(deck + 3, "ENTER   Dive in", o::aqua);
+    s::center(deck + 4, o::mist, "H  Field guide     V  Watch     Q  Quit");
+    if (a->best[a->pace] > 0) {
+        s::text(mid - 11, 0, o::mist, "SESSION BEST");
+        s::number(mid + 3, 0, o::honey, a->best[a->pace], 7);
+    }
+}
+
+fn pair(x: i32, row: i32, key: c8*, detail: c8*, ink: i32) -> void {
+    s::text(x, row, ink, key);
+    s::text(x + 16, row, o::white, detail);
+}
+
+pub fn guide(t: i32) -> void {
+    let top: i32 = (s::h - 22) / 2;
+    let x: i32 = (s::w - 72) / 2;
+    o::water(1, t, true);
+    panel(x, top, 72, 22, o::iris);
+    s::center(top + 1, o::iris, "F I E L D   G U I D E");
+    s::center(top + 3, o::white, "Meet each light with your nose as it crosses the dotted line.");
+    pair(x + 4, top + 5, "W / S   Up/Dn", "Move one current at a time.", o::aqua);
+    pair(x + 4, top + 6, "Space", "Switch light. A or Left sets cyan (+).", o::aqua);
+    pair(x + 4, top + 7, "D or Right", "Set amber (o). Match to build your chain.", o::honey);
+    pair(x + 4, top + 8, "X   Bloom", "At full charge, collect three beats for free.", o::mint);
+    pair(x + 4, top + 9, "P / Esc", "Pause. Press H for this guide or Q to quit.", o::mist);
+    line(x + 4, 2 * (top + 11), 64, border);
+    pair(x + 4, top + 12, "X / !   Spines", "Avoid spikes and the pink surge lanes.", o::rose);
+    pair(x + 4, top + 13, "|   Veil", "Match its color in ANY lane or lose a life.", o::honey);
+    pair(x + 4, top + 14, "*   Pearl", "Either color. Three pearls restore one life.", o::white);
+    s::center(top + 16, o::mist, "A missed light breaks your chain. Every five in a row adds x1.");
+    s::center(top + 17, o::mist, "Collect the guardian's song to unlock the next region.");
+    s::center(top + 18, o::mist, "Choose upgrades between regions. Wake all three to win.");
+    button(top + 20, "ENTER   Back", o::iris);
+}
+
+pub fn pause(a: ui::Arcade*) -> void {
+    let r: d::Run* = &a->run;
+    let x: i32 = s::w / 2 - 28;
+    let top: i32 = s::h / 2 - 6;
+    s::fade(o::night, 160);
+    panel(x, top, 56, 12, o::aqua);
+    s::center(top + 1, o::white, "P A U S E D");
+    s::text(x + 4, top + 3, o::mist, d::modes[a->pace]);
+    s::text(x + 17, top + 3, o::white, d::regions[r->zone]);
+    s::text(x + 38, top + 3, o::mist, "ROUTE");
+    s::number(x + 44, top + 3, o::honey, r->seed, 6);
+    s::text(x + 4, top + 5, o::mist, "Upgrades");
+    let mut slot: i32 = 0;
+    for (let mut i: i32 = 0; i < 6; i += 1) {
+        if (r->has(i)) {
+            s::text(x + 17 + slot * 18, top + 5, o::mint, d::upgrades[i]);
+            slot += 1;
+        }
+    }
+    if (slot == 0) {
+        s::text(x + 17, top + 5, o::mist, "None yet");
+    }
+    if (a->watching) {
+        button(top + 8, "P   Resume watch", o::aqua);
+        s::center(top + 10, o::mist, "Enter  Play    M  Menu    Q  Quit");
+    } else {
+        button(top + 8, "P   Resume dive", o::aqua);
+        s::center(top + 10, o::mist, "H  Guide    R  Retry route    M  Menu    Q  Quit");
+    }
+}
+
+pub fn reward(a: ui::Arcade*) -> void {
+    let r: d::Run* = &a->run;
+    let x: i32 = s::w / 2 - 32;
+    let y: i32 = (s::h - 18) / 2;
+    o::water(r->zone + 1, a->clock, true);
+    panel(x, y, 64, 18, o::mint);
+    s::center(y + 1, o::mint, "G U A R D I A N   A W A K E");
+    s::text(x + 5, y + 3, o::white, d::guardians[r->zone]);
+    s::text(x + 22, y + 3, o::mist, "Next");
+    s::text(x + 28, y + 3, o::honey, d::regions[r->zone + 1]);
+    s::number(x + 51, y + 3, o::white, r->score, 7);
+    s::center(y + 5, o::white, "Choose one upgrade for the rest of this dive.");
+    for (let mut i: i32 = 0; i < 3; i += 1) {
+        let selected: bool = i == a->choice;
+        let row: i32 = y + 7 + i * 2;
+        let tool: i32 = r->offers[i];
+        s::fill(x + 4, row, 56, 1, selected ? o::mint : border);
+        s::number(x + 6, row, selected ? paper : o::white, i + 1, 1);
+        s::text(x + 10, row, selected ? paper : o::honey, d::upgrades[tool]);
+        s::text(x + 28, row, selected ? paper : o::white, d::perks[tool]);
+    }
+    s::center(y + 13, o::mist, "Restores one life if you are injured.");
+    if (a->watching) {
+        s::center(y + 15, o::mint, "WATCH MODE     Enter  Play     M  Menu");
+    } else {
+        s::center(y + 15, o::mint, "1 / 2 / 3   Take upgrade      M   Menu");
+        s::center(y + 16, o::mist, "Or select with arrows and press Enter");
+    }
+}
+
+pub fn result(a: ui::Arcade*) -> void {
+    let r: d::Run* = &a->run;
+    let win: bool = r->phase == d::rescued;
+    let highlight: i32 = win ? o::honey : o::rose;
+    let y: i32 = (s::h - 19) / 2;
+    let x: i32 = (s::w - 58) / 2;
+    let mid: i32 = x + 29;
+    o::water(r->zone, a->clock, true);
+    panel(x, y, 58, 19, highlight);
+    s::center(y + 1, highlight, win ? "T H E   D E E P   S I N G S" : "D I V E   O V E R");
+    if (win) {
+        s::center(y + 3, o::white, "All three guardians are awake. The reef glows again.");
+    } else {
+        s::center(y + 3, o::white, "Another tide will carry you further.");
+    }
+    line(x + 5, (y + 5) * 2, 48, border);
+    s::text(x + 6, y + 6, o::mist, "Score");
+    s::number(x + 19, y + 6, highlight, r->score, 7);
+    s::text(mid + 2, y + 6, o::mist, "Session best");
+    s::number(mid + 16, y + 6, o::white, a->best[a->pace], 7);
+    s::text(x + 6, y + 8, o::mist, "Collected");
+    s::number(x + 19, y + 8, o::aqua, r->collected, 3);
+    s::text(x + 22, y + 8, o::mist, "/");
+    s::number(x + 23, y + 8, o::white, r->played, 3);
+    s::text(mid + 2, y + 8, o::mist, "Best chain");
+    s::number(mid + 20, y + 8, o::white, r->longest, 3);
+    s::text(x + 6, y + 10, o::mist, "Blooms");
+    s::number(x + 23, y + 10, o::white, r->pulses, 3);
+    s::text(mid + 2, y + 10, o::mist, "Hits");
+    s::number(mid + 20, y + 10, o::white, r->hits, 3);
+    line(x + 5, (y + 12) * 2, 48, border);
+    s::text(x + 6, y + 13, o::white, d::modes[a->pace]);
+    s::text(x + 18, y + 13, o::mist, d::regions[r->zone]);
+    s::text(mid + 10, y + 13, o::mist, "Route");
+    s::number(mid + 17, y + 13, o::white, r->seed, 6);
+    if (a->watching) {
+        button(y + 16, "ENTER   Play this route", o::mint);
+    } else {
+        button(y + 15, "ENTER   New dive", highlight);
+        s::center(y + 17, o::mist, "R  Retry route     M  Menu     Q  Quit");
+    }
+}

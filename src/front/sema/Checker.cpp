@@ -1,0 +1,287 @@
+#include "front/sema/Checker.h"
+#include <algorithm>
+
+namespace huc::front {
+using syntax::Decl;
+
+void check(Program &p, Sources &src, Diagnostics &d, foreign::Session &c,
+           const AnalysisRequest &req) {
+    p.graph = load_modules(p.tree, src, d, req);
+    p.allocate_hir();
+    if (!p.graph.root)
+        return;
+    Checker(p, src, d, c, req).run();
+}
+
+void Checker::run() {
+    std::map<std::string, foreign::UnitId> parsed;
+    using Positions = std::map<std::string, foreign::Position>;
+    std::map<ModuleId, Positions> views;
+    for (auto id : p.graph.order) {
+        poll(req.cancellation);
+        module = id;
+        auto &m = p.graph.modules[id];
+        space = m.name;
+        // Flattened roots may interleave several namespace sections. Each
+        // section continues the history of that namespace's C unit.
+        std::map<std::string, foreign::Unit> units;
+        std::vector<std::string> order;
+        for (auto key : m.syntax.items) {
+            auto &item = tree.decls[key];
+            if (item.kind == Decl::Module) {
+                space = item.path.str(".");
+                if (!units.contains(space)) {
+                    auto &unit = units[space];
+                    unit.name = space;
+                    unit.directory = sources[m.syntax.id].path.parent_path();
+                    order.push_back(space);
+                }
+            }
+            if (item.kind == Decl::Foreign)
+                units[space].blocks.push_back(item.c_text);
+        }
+        auto &positions = views[id];
+        auto errors = d.error_count();
+        const auto &record = c.options().record;
+        const auto flat = id == p.graph.root && p.graph.order.size() == 1 && m.imports.empty();
+        if (record) {
+            // A flattened HUC0 file can put its root namespace first.
+            // C units must instead be built in dependency order.
+            order.clear();
+            for (auto &dep : record->units) {
+                if (!flat && !units.contains(dep.module))
+                    continue;
+                order.push_back(dep.module);
+                auto &u = units[dep.module];
+                u.name = dep.module;
+                u.directory = dep.directory;
+                if (!flat && dep.module == m.name) {
+                    std::vector<foreign::Edge> edges;
+                    for (auto &edge : m.imports)
+                        edges.push_back({p.graph.modules[edge.module].name, edge.reexport});
+                    if (edges != dep.imports) {
+                        d.report(D::err_c_input_changed, {}, {m.name + " imports"});
+                        return;
+                    }
+                }
+            }
+            if (order.size() != units.size()) {
+                d.report(D::err_c_input_changed, {}, {m.name + " module graph"});
+                return;
+            }
+        }
+        for (auto &name : order) {
+            auto &unit = units[name];
+            if (record) {
+                if (c.unit_count() >= record->units.size()) {
+                    d.report(D::err_c_input_changed, {}, {name + " module order"});
+                    return;
+                }
+                auto &dep = record->units[c.unit_count()];
+                if (dep.module != name) {
+                    d.report(D::err_c_input_changed, {}, {name + " module order"});
+                    return;
+                }
+                for (auto &edge : dep.imports)
+                    unit.imports.push_back({parsed.at(edge.module), edge.reexport, {}});
+            } else
+                for (auto &dep : m.imports) {
+                    auto imported = p.graph.modules[dep.module].c_unit;
+                    if (imported)
+                        unit.imports.push_back({imported, dep.reexport, dep.site});
+                }
+            auto cid = c.parse(std::move(unit));
+            parsed[name] = cid;
+            positions[name] = {cid, 0};
+            if (name == m.name)
+                m.c_unit = cid;
+        }
+        if (errors != d.error_count() || !m.c_unit)
+            views.erase(id);
+    }
+
+    c.check_imports();
+    for (auto id : p.graph.order) {
+        if (!views.contains(id))
+            continue;
+        module = id;
+        auto &m = p.graph.modules[id];
+        auto &positions = views.at(id);
+        space = m.name;
+        for (auto key : m.syntax.items) {
+            poll(req.cancellation);
+            auto &item = tree.decls[key];
+            if (item.kind == Decl::Module)
+                space = item.path.str(".");
+            auto &position = positions[space];
+            if (item.kind == Decl::Foreign)
+                ++position.block;
+            boundary = position;
+            check_next(key);
+        }
+        finish_file();
+    }
+    if (!d.failed())
+        check_exports();
+    finish_assignments();
+    check_projections();
+    if (req.require_entry && !p.entry && !d.failed())
+        d.report(D::err_entry_point, {}, {p.graph.root_name});
+    if (!d.failed())
+        check_global_initializers();
+}
+
+void Checker::check_next(DeclId key) {
+    auto &decl = tree.decls[key];
+    switch (decl.kind) {
+    case Decl::Alias:
+        declare(key, SymbolKind::Alias, type(decl.type));
+        break;
+    case Decl::Structure:
+    case Decl::Impl:
+        structure(key);
+        break;
+    case Decl::Function:
+        add_function(key);
+        break;
+    case Decl::Variable:
+        check_variable(key, true);
+        break;
+    default:
+        break;
+    }
+}
+void Checker::finish_file() {
+    for (size_t i = 0; i < pending.size(); ++i) {
+        poll(req.cancellation);
+        auto action = std::move(pending[i]);
+        action();
+    }
+    pending.clear();
+    for (auto id : constructors)
+        finish_init(id);
+    constructors.clear();
+    for (auto id : forwards) {
+        auto &s = symbols[id];
+        if (!s.definition)
+            d.report(D::err_missing_definition, s.span, {s.name});
+    }
+    forwards.clear();
+}
+
+void Checker::structure(DeclId key) {
+    auto &decl = tree.decls[key];
+    auto qual = space + "::" + decl.name.text;
+    auto found = p.registry.find(qual);
+    auto id = found == p.registry.end() ? SymbolId{} : found->second;
+    if (decl.kind == Decl::Impl) {
+        if (!id || symbols[id].kind != SymbolKind::Type || !symbols[id].definition ||
+            symbols[id].module != module) {
+            d.report(D::err_impl_target, decl.name.span, {decl.name.text});
+            return;
+        }
+        owner = symbols[id].type;
+        refer(decl.name.span, id);
+        for (auto child : decl.members)
+            add_function(child, true);
+        owner = {};
+        return;
+    }
+    auto attrs = attributes(decl.attributes, On::Structure);
+    if (decl.forward && !decl.attributes.empty())
+        d.report(D::err_forward_attribute, decl.attributes[0].span, {decl.attributes[0].name.text});
+    if (id) {
+        if (symbols[id].kind != SymbolKind::Type || symbols[id].definition ||
+            symbols[id].module != module) {
+            duplicate(decl.name, id);
+            return;
+        }
+        if (symbols[id].published != decl.published)
+            d.report(D::err_forward_mismatch, decl.name.span, {decl.name.text, "visibility"})
+                .note(D::note_declaration, symbols[id].span, {decl.name.text});
+        bind(key, id);
+    } else {
+        id = declare(key, SymbolKind::Type);
+        symbols[id].type = types.record(decl.name.text, id);
+    }
+    if (decl.forward)
+        return;
+    symbols[id].definition = key;
+    symbols[id].attrs = attrs;
+    owner = symbols[id].type;
+    auto &t = types[owner];
+    t.inheritable = attrs.base || attrs.virtual_;
+    t.dynamic = attrs.virtual_;
+    t.advanced = attrs.nocopy || attrs.norelocate;
+    if (!decl.path.parts.empty()) {
+        auto bsym = lookup(decl.path);
+        if (bsym) {
+            auto b = symbols[bsym].type;
+            auto &base = types[b];
+            if (!symbols[bsym].is_type() || !base.declaration || b == owner || !base.inheritable ||
+                !layout(b, decl.path.span(), false)) {
+                d.report(D::err_base_type, decl.path.span(),
+                         {base.name, t.name, "expected a complete base or virtual structure"});
+            } else {
+                t.base = b;
+                t.dynamic = base.dynamic;
+                t.slots = base.slots;
+                t.drop_slot = base.drop_slot;
+            }
+        }
+        if (attrs.virtual_)
+            d.report(D::err_hierarchy_attribute, decl.name.span, {"virtual"});
+    }
+    if ((t.base || t.inheritable) && attrs.pack)
+        d.report(D::err_hierarchy_attribute, decl.name.span, {"pack"});
+    for (auto item : decl.members) {
+        if (tree.decls[item].kind == Decl::Field)
+            add_field(item);
+        else
+            add_function(item);
+    }
+    t.sealed = true;
+    if (!layout(owner, decl.name.span, false)) {
+        auto target = owner;
+        pending.push_back([this, target, key] { layout(target, tree.decls[key].name.span, true); });
+    }
+    if (t.copy && symbols[t.copy].attrs.fieldwise) {
+        auto target = owner;
+        pending.push_back([this, target] {
+            auto &t = types[target];
+            auto check = [&](TypeId type, std::string name) {
+                if (!types[type].copyable)
+                    d.report(D::err_fieldwise_copy, symbols[t.copy].span, {t.name, name});
+            };
+            if (t.base)
+                check(t.base, types[t.base].name);
+            for (auto field : t.fields)
+                check(symbols[field].type, symbols[field].name);
+        });
+    }
+    owner = {};
+}
+void Checker::add_field(DeclId key) {
+    auto &decl = tree.decls[key];
+    auto &rec = types[owner];
+    auto ft = type(decl.type);
+    auto field = declare(key, SymbolKind::Field, ft, owner);
+    auto &s = symbols[field];
+    s.attrs = attributes(decl.attributes, On::Field);
+    if (s.attrs.noinit && (!s.mut || decl.value))
+        d.report(D::err_noinit, s.span, {"this field"});
+    if (decl.name.text != "_") {
+        if (auto parent = p.member(rec.base, s.name))
+            d.report(D::err_inherited_name, s.span, {s.name})
+                .note(D::note_declaration, symbols[parent].span, {s.name});
+        auto [i, ok] = rec.members.emplace(s.name, field);
+        if (!ok)
+            duplicate(decl.name, i->second);
+    } else if (decl.value)
+        d.report(D::err_bit_field, s.span, {s.name, "padding cannot have an initializer"});
+    rec.fields.push_back(field);
+    require_object(ft, s.span, "field");
+    if (decl.value)
+        transfer(decl.value, ft);
+}
+} // namespace huc::front

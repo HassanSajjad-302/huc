@@ -1,0 +1,9 @@
+module negative.transfer;
+struct [nocopy] Owner {
+    fn init(&mut self) {}
+}
+fn consume(mut x: Owner) -> void {}
+fn test(mut item: Owner, choice: bool) -> void {
+    if (choice) { consume(item); }
+    consume(item);                //~ err-inactive-root
+}

@@ -1,0 +1,325 @@
+#include "huc/front/Mir.h"
+#include <bit>
+#include <deque>
+#include <sstream>
+
+namespace huc::mir {
+namespace {
+void require(bool condition, Span span, std::string_view message) {
+    if (!condition)
+        throw CompilerError("MIR verifier", std::string(message), span);
+}
+
+// This solver reads only final instructions. It does not use the states
+// computed by ownership analysis. A conditionally constructed temporary
+// may be outside its lifetime on the other edge at a cleanup boundary.
+void verify_cleanup(const Body &body, const Program &p) {
+    enum : unsigned char { Outside = 1, Empty = 2, Active = 4 };
+    std::vector<std::vector<unsigned char>> seen(body.blocks.size());
+    std::vector<bool> reached(body.blocks.size());
+    std::deque<BlockId> queue{{0}};
+    seen[0].assign(body.places.size(), Outside);
+    reached[0] = true;
+    while (!queue.empty()) {
+        auto id = queue.front();
+        queue.pop_front();
+        auto state = seen[id.index];
+        auto &bb = body.blocks[id];
+        for (auto &ins : bb.instructions) {
+            auto available = [&](PlaceId slot) {
+                if (slot && body.places[slot].tracked)
+                    require(!(state[slot.index] & Outside), ins.span,
+                            "access outside the storage lifetime");
+            };
+            available(ins.left);
+            available(ins.right);
+            for (auto arg : ins.args)
+                available(arg);
+            if (ins.code != Code::Live && ins.code != Code::Dead && ins.code != Code::GuardedDrop &&
+                ins.code != Code::Deactivate)
+                available(ins.dest);
+            auto key = ins.code == Code::Relocate ? ins.left : ins.dest;
+            if (!key || !body.places[key].tracked)
+                continue;
+            auto &slot = body.places[key];
+            auto &v = state[key.index];
+            switch (ins.code) {
+            case Code::Use:
+                require(v == Active, ins.span, "use without a live root");
+                break;
+            case Code::Activate:
+                v = Active;
+                break;
+            case Code::Drop:
+            case Code::Relocate:
+                require(v == Active, ins.span, "destruction or relocation without a live root");
+                v = Empty;
+                break;
+            case Code::GuardedDrop:
+                require(slot.flag, ins.span, "missing cleanup flag");
+                v = Empty;
+                break;
+            case Code::Live:
+                require(v == Outside, ins.span, "storage already live");
+                v = Empty;
+                break;
+            case Code::Dead:
+                require(!(v & Active) || !p.types[slot.type].advanced, ins.span,
+                        "cleanup omitted at a lifetime boundary");
+                v = Outside;
+                break;
+            case Code::Deactivate:
+                v = Empty;
+                break;
+            default:
+                break;
+            }
+        }
+        if (bb.end.kind == End::Return) {
+            for (uint32_t j = 0; j < state.size(); ++j) {
+                auto &slot = body.places[PlaceId{j}];
+                if (slot.tracked && p.types[slot.type].advanced)
+                    require(!(state[j] & Active), bb.end.span, "missing cleanup at return");
+            }
+        }
+        for (auto to : {bb.end.yes, bb.end.no})
+            if (to) {
+                auto &next = seen[to.index];
+                // A body with no places still has a well-defined fixed point.
+                bool changed = !reached[to.index];
+                if (changed) {
+                    next = state;
+                    reached[to.index] = true;
+                } else
+                    for (size_t j = 0; j < state.size(); ++j) {
+                        auto bits = next[j] | state[j];
+                        if (bits != next[j]) {
+                            changed = true;
+                            next[j] = bits;
+                        }
+                    }
+                if (changed)
+                    queue.push_back(to);
+            }
+    }
+}
+
+void verify_call(const Instruction &op, const Body &body, const Program &p) {
+    auto type = [&](PlaceId id) { return body.places[id].type; };
+    require(op.signature.index < p.types.size() && p.types[op.signature].callable(), op.span,
+            "invalid call type");
+    auto &sig = p.types[op.signature].signature;
+    if (op.symbol) {
+        require(op.symbol.index < p.symbols.size() && p.symbols[op.symbol].type == op.signature,
+                op.span, "wrong callee type");
+        if (op.slot >= 0)
+            require(op.slot == p.symbols[op.symbol].slot, op.span, "virtual slot mismatch");
+    } else
+        require(op.left && type(op.left) == op.signature, op.span, "invalid indirect call");
+    auto expected = op.symbol && p.symbols[op.symbol].attrs.fieldwise ? 1 : sig.parameters.size();
+    require(op.args.size() == expected || (sig.variadic && op.args.size() >= expected), op.span,
+            "argument count");
+    for (size_t i = 0; i < op.args.size(); ++i) {
+        auto slot = op.args[i];
+        require(slot.index < body.places.size(), op.span, "invalid argument");
+        if (i >= expected)
+            continue;
+        auto actual = type(slot), want = sig.parameters[i];
+        // A call through an inherited method uses a pointer to the named
+        // derived structure. Its base subobject is at the same address.
+        require(actual == want ||
+                    (i == 0 && p.types[actual].pointer() && p.types.rank(actual, want) >= 0),
+                op.span, "argument type mismatch");
+    }
+    bool has_result = sig.result != front::void_type && sig.result != front::never_type;
+    require(has_result == bool(op.dest) && (!op.dest || type(op.dest) == sig.result), op.span,
+            "call result type");
+}
+
+void verify_op(const Instruction &op, const Body &body, const Program &p) {
+    auto type = [&](PlaceId slot) {
+        require(slot.index < body.places.size(), op.span, "missing operand");
+        return body.places[slot].type;
+    };
+    if (op.code == Code::Call) {
+        verify_call(op, body, p);
+        return;
+    }
+    auto dest = type(op.dest);
+    auto &t = p.types[dest];
+    switch (op.code) {
+    case Code::Copy:
+    case Code::Relocate:
+        require(type(op.left) == dest, op.span, "transfer type mismatch");
+        if (op.code == Code::Relocate)
+            require(t.advanced && t.relocatable, op.span, "invalid relocation");
+        else
+            require(!t.advanced, op.span, "implicit copy of an Advanced value");
+        break;
+    case Code::Function:
+        require(t.callable() && op.symbol.index < p.symbols.size() &&
+                    p.symbols[op.symbol].kind == front::SymbolKind::Function,
+                op.span, "invalid function constant");
+        if (t.slot())
+            require(op.bits > 0 && op.bits < (uint64_t{1} << 31), op.span, "invalid slot encoding");
+        break;
+    case Code::Address: {
+        auto object = type(op.left);
+        require(t.pointer() && p.types.derived(object, t.element) &&
+                    !body.places[op.left].bit_width,
+                op.span, "invalid address operand");
+        break;
+    }
+    case Code::Deref: {
+        auto &ptr = p.types[type(op.left)];
+        require(ptr.pointer() && ptr.element == dest, op.span, "invalid dereference");
+        break;
+    }
+    case Code::Index: {
+        auto &base = p.types[type(op.left)];
+        require((op.bits ? base.pointer() : base.kind == front::Kind::Array) &&
+                    base.element == dest && p.types[type(op.right)].kind == front::Kind::Integer,
+                op.span, "invalid indexing");
+        break;
+    }
+    case Code::Field: {
+        auto &base = p.types[type(op.left)];
+        auto &s = body.places[op.dest];
+        auto bytes = s.bit_width ? (s.first_bit + s.bit_width + 7) / 8 : t.size;
+        require(base.aggregate() && op.bits <= base.size && bytes <= base.size - op.bits, op.span,
+                "projection outside parent");
+        break;
+    }
+    case Code::Binary:
+        require(!p.types[type(op.right)].aggregate(), op.span, "invalid binary operand");
+        [[fallthrough]];
+    case Code::Unary:
+    case Code::Convert:
+        require(!t.aggregate() && !p.types[type(op.left)].aggregate(), op.span,
+                "invalid scalar operation");
+        break;
+    case Code::Value:
+    case Code::String:
+        require(!t.aggregate(), op.span, "invalid scalar constant");
+        break;
+    case Code::SetTable:
+    case Code::RestoreTable:
+        require(t.dynamic, op.span, "table on nonvirtual type");
+        break;
+    case Code::ReadTable:
+        require(dest == front::usize_type && p.types[type(op.left)].dynamic, op.span,
+                "invalid table save");
+        break;
+    case Code::Live:
+    case Code::Dead:
+    case Code::Use:
+    case Code::SetActive:
+    case Code::DropIfActive:
+    case Code::GuardedDrop:
+        require(body.places[op.dest].tracked, op.span, "expected a tracked root");
+        break;
+    default:
+        break;
+    }
+}
+
+constexpr const char *names[] = {
+    "live",       "use",        "conflict",  "begin_store",    "check_owner",  "activate",
+    "deactivate", "set_active", "dead",      "drop_if_active", "drop",         "guarded_drop",
+    "relocate",   "copy",       "const",     "string",         "function",     "zero",
+    "unary",      "binary",     "convert",   "address",        "deref",        "field",
+    "index",      "call",       "set_table", "read_table",     "restore_table"};
+constexpr const char *ends[] = {"open", "goto", "branch", "return", "unreachable", "fallthrough"};
+} // namespace
+void verify(const Body &body, const Program &p) {
+    require(body.blocks.size() > 0, body.span, "empty function");
+    for (auto &slot : body.places) {
+        require(slot.type.index < p.types.size() && slot.type != front::error_type, slot.origin,
+                "invalid runtime type");
+        require(std::has_single_bit(slot.align), slot.origin, "invalid storage alignment");
+        if (slot.flag)
+            require(body.stage == Stage::Final && slot.tracked && p.types[slot.type].advanced,
+                    slot.origin, "invalid active flag");
+    }
+    for (auto &block : body.blocks) {
+        auto &end = block.end;
+        require(end.kind != End::Open, end.span, "unterminated block");
+        if (end.kind == End::Jump || end.kind == End::Branch)
+            require(end.yes.index < body.blocks.size(), end.span, "invalid successor");
+        if (end.kind == End::Branch)
+            require(end.no.index < body.blocks.size() && end.condition.index < body.places.size(),
+                    end.span, "invalid conditional");
+        for (auto &op : block.instructions) {
+            for (auto place : {op.dest, op.left, op.right})
+                if (place)
+                    require(place.index < body.places.size(), op.span, "invalid place");
+            if (body.stage == Stage::Final)
+                require(op.code != Code::SetActive && op.code != Code::DropIfActive, op.span,
+                        "unelaborated cleanup");
+            else
+                require(op.code != Code::GuardedDrop, op.span, "premature cleanup guard");
+            if (body.stage == Stage::Built || block.reachable)
+                verify_op(op, body, p);
+        }
+    }
+    if (body.stage == Stage::Final)
+        verify_cleanup(body, p);
+}
+
+std::string Body::dump(const Program &p) const {
+    std::ostringstream out;
+    out << "fn ";
+    if (symbol)
+        out << p.symbols[symbol].qualified;
+    else if (destroyed)
+        out << "destroy " << p.types[destroyed].name;
+    else
+        out << (role == Role::Startup ? "startup" : "shutdown");
+    out << '\n';
+    unsigned i = 0;
+    for (auto &slot : places) {
+        out << "  %" << i++ << " : " << p.types[slot.type].name;
+        if (slot.symbol)
+            out << ' ' << p.symbols[slot.symbol].name;
+        if (slot.flag)
+            out << " +active_flag";
+        out << '\n';
+    }
+    i = 0;
+    for (auto &b : blocks) {
+        out << "bb" << i++ << ":\n";
+        auto format = [&](PlaceId v) {
+            if (v)
+                out << " %" << v.index;
+        };
+        for (auto &op : b.instructions) {
+            out << "  " << names[static_cast<int>(op.code)];
+            format(op.dest);
+            format(op.left);
+            format(op.right);
+            if (op.symbol)
+                out << ' ' << p.symbols[op.symbol].qualified;
+            if (op.bits || op.code == Code::Value)
+                out << ' ' << op.bits;
+            if (!op.text.empty())
+                out << ' ' << json_quote(op.text);
+            for (auto arg : op.args)
+                format(arg);
+            out << '\n';
+        }
+        out << "  " << ends[static_cast<int>(b.end.kind)];
+        format(b.end.condition);
+        for (auto to : {b.end.yes, b.end.no})
+            if (to)
+                out << " bb" << to.index;
+        out << '\n';
+    }
+    return out.str();
+}
+std::string Unit::dump(const Program &p) const {
+    std::string text;
+    for (auto &b : bodies)
+        text += b.dump(p);
+    return text;
+}
+} // namespace huc::mir

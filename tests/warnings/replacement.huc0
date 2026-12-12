@@ -1,0 +1,31 @@
+module warnings.replacement;
+struct T {
+    let value: i32;
+    fn [fieldwise] init(&mut self, value: i32);
+    fn drop(&mut self) -> void {}
+    fn size(&self) -> i32 { return self.value; }
+}
+fn grow(mut value: T) -> T { return value; }
+fn combine(mut value: T, n: i32) -> T { return value; }
+fn refill(p: mut T*) -> i32 { init_at(p, T(0)); return 1; }
+fn read_after(p: mut T*) -> void {
+    *p = T(p->size());                 //~ warn-read-after-drop
+    *p = T(old p->size());
+    *p = grow(old *p);                 //~ warn-old-move
+    *p = (old grow(*p));               //~ warn-old-move
+    *p = combine((old *p), (old 1));   //~ warn-old-move
+    *p = combine((old *p), (old refill(p)));
+}
+fn init_read(mut n: i32) -> void {
+    init_at(&n, n + 1);                //~ warn-init-at-read
+    init_at(&n, (old n) + 1);
+}
+struct Link {
+    let next: mut Link*;
+    fn init(&mut self) : next = null {}
+    fn drop(&mut self) -> void {}
+}
+fn take_after(p: mut Link*) -> void {
+    *p = take *p->next;                //~ warn-take-after-drop
+    *p = (old take *p->next);
+}

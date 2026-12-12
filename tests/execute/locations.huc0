@@ -1,0 +1,22 @@
+module native.locations;
+
+extern "C" {
+    #include <string.h>
+    static const char *file(void) { return __FILE__; }
+    static int line(void) { return __LINE__; }
+    #line 1000 "generated.h"
+    static int moved(void) { return __LINE__; }
+}
+
+let start: u32 = source_line();
+let path: c8* = staged_file();
+
+fn main() -> i32 {
+    if (start != 11 || c::line() != 6 || c::moved() != 1000) { return 1; }
+    if (c::strcmp(path, "native/locations.huc0") != 0) { return 2; }
+    if (c::strcmp(source_file(), c::file()) != 0) { return 3; }
+    if (source_line() != staged_line()) { return 4; }
+    if (source_line
+        () != 19) { return 5; }
+    return 0;
+}

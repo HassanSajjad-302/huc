@@ -1,0 +1,10 @@
+module negative.visibility;
+extern "C" { struct S; }
+fn too_soon() -> usize {
+    return size_of<c::struct_S>(); //~ err-c-incomplete
+}
+extern "C" { struct S { int x; }; }
+fn before_declaration() -> i32 {
+    return later();               //~ err-unknown-name
+}
+fn later() -> i32 { return 5; }

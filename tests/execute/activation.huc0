@@ -1,0 +1,66 @@
+module native.activation;
+let mut log: i32;
+
+struct [norelocate] Resource {
+    let id: i32;
+    fn [fieldwise] init(&mut self, id: i32);
+    fn drop(&mut self) -> void { log = log * 10 + self.id; }
+}
+struct Pair {
+    let [noinit] mut left: Resource;
+    let [noinit] mut right: Resource;
+    fn init(&mut self) {
+        init_at(&self.right, Resource(6));
+        init_at(&self.left, Resource(5));
+    }
+}
+fn [noinline] build(p: mut Resource*, yes: bool) -> bool {
+    if (!yes) { return false; }
+    init_at(p, Resource(4));
+    return true;
+}
+
+fn [noinline] trial(yes: bool) -> void {
+    let [noinit] first: Resource;
+    let second: Resource = Resource(2);
+    if (!yes) { return; }
+    first = Resource(1);
+    let [noinit] mut pending: Resource;
+    pending.[active] = true;
+    if (!build(&pending, yes)) { pending.[active] = false; }
+}
+
+fn main() -> i32 {
+    trial(false);
+    if (log != 2) { return 1; }
+    log = 0;
+    trial(true);
+    if (log != 421) { return 2; }
+    log = 0;
+    {
+        let mut v: Resource = Resource(3);
+        let p: Resource* = &v;
+        v.[active] = false;
+        if (p->id != 3) { return 3; }
+        v.[active] = true;
+        drop v;
+        v = Resource(7);
+    }
+    if (log != 37) { return 4; }
+    log = 0;
+    {
+        let pair: Pair = Pair();
+        if (pair.left.id + pair.right.id != 11) { return 5; }
+    }
+    if (log != 65) { return 6; }
+    log = 0;
+    {
+        let [noinit] mut items: Resource[3];
+        items.[active] = true;
+        for (let mut i: i32 = 0; i < 3; i += 1) {
+            init_at(&items[i], Resource(i+1));
+        }
+    }
+    if (log != 321) { return 7; }
+    return 0;
+}

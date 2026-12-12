@@ -1,0 +1,121 @@
+module chart;
+
+// A column reaches the ray on a beat. Positions on screen are derived
+// from its arrival time, so a resize can never change a collision.
+pub let lanes: i32 = 5;
+pub let spark: i32 = 0;
+pub let pearl: i32 = 1;
+pub let veil: i32 = 2;
+
+pub struct Beat {
+    let mut lane: i32;
+    let mut light: i32;
+    let mut kind: i32;
+    let mut spines: i32;
+    let mut surge: bool;
+
+    fn [fieldwise] init(&mut self);
+
+    fn dangerous(&self, lane: i32) -> bool {
+        return (self.spines & (1 << lane)) != 0;
+    }
+}
+
+// Each phrase has eight beats. The first string gives a route through the
+// five currents. The second gives the lights and hazards along that route.
+// c/a = cyan/amber, capitals add spines, |/! = cyan/amber veil, * = pearl.
+// The designer's route is always open, including during a guardian's surge.
+struct Phrase {
+    let path: c8*;
+    let lights: c8*;
+
+    fn [fieldwise] init(&mut self, path: c8*, lights: c8*);
+}
+
+let phrases: Phrase[16] = [
+    Phrase("22221112", "ccccaaaa"),
+    Phrase("23344332", "aaaACcc*"),
+    Phrase("21001222", "CCcc|aaa"),
+    Phrase("23210122", "aaAA!cc*"),
+    Phrase("21012332", "CCCcaaAA"),
+    Phrase("23321012", "AA!aCC|c"),
+    Phrase("21123322", "CCaaAAc*"),
+    Phrase("23443212", "AAA!cccC"),
+    Phrase("21234322", "cC|AA!CC"),
+    Phrase("22100122", "AAcCCaA*"),
+    Phrase("23212342", "CcaACcaA"),
+    Phrase("21012232", "ccAA!CC*"),
+    Phrase("21123322", "CCccAaa*"),
+    Phrase("23432102", "AA!CC|AA"),
+    Phrase("21232312", "C|AA!CC*"),
+    Phrase("23210122", "AAcC!A|C"),
+];
+
+// Park-Miller with a wide product. Chart choices never depend on the
+// number of frames displayed or on an animation's random decoration.
+pub struct Route {
+    let mut state: i32;
+    let mut beats: Beat[64];
+    let mut length: i32;
+    let mut period: i32;
+
+    fn [fieldwise] init(&mut self);
+
+    fn roll(&mut self, count: i32) -> i32 {
+        self.state = as<i32>(as<i64>(self.state) * 48271 % 2147483647);
+        return self.state % count;
+    }
+
+    fn arrange(&mut self, zone: i32, pace: i32, boss: bool) -> void {
+        self.period = 23 - 5 * pace - zone * 2 - (boss ? 1 : 0);
+        if (pace == 2) {
+            self.period = 14 - zone - (boss ? 1 : 0);
+        }
+        self.length = boss ? 24 : 64;
+        for (let mut i: i32 = 0; i < self.length; i += 8) {
+            let intro: bool = zone == 0 && !boss && i < 32;
+            let mut pattern: i32 = self.roll(8) + 4;
+            if (intro) {
+                pattern = i / 8;
+            } else if (boss) {
+                pattern = 12 + (zone + i / 8) % 4;
+            }
+            let phrase: Phrase = phrases[pattern];
+            let mirror: bool = !intro && self.roll(2) != 0;
+            let flip: bool = !intro && self.roll(2) != 0;
+
+            for (let mut j: i32 = 0; j < 8; j += 1) {
+                let digit: i32 = as<i32>(phrase.path[j]) - as<i32>('0');
+                let mark: c8 = phrase.lights[j];
+                let mut b: Beat;
+                b.lane = mirror ? 4 - digit : digit;
+                let amber: bool = mark == 'a' || mark == 'A' || mark == '!';
+                b.light = amber != flip ? 1 : 0;
+                if (mark == '|' || mark == '!') {
+                    b.kind = veil;
+                } else if (mark == '*' || (j == 7 && i % 16 == 8)) {
+                    b.kind = pearl;
+                } else if (mark == 'A' || mark == 'C') {
+                    let offset: i32 = 1 + self.roll(4);
+                    b.spines = 1 << ((b.lane + offset) % lanes);
+                    if (boss || zone >= 1) {
+                        b.spines |= 1 << ((b.lane + 1 + offset % 4) % lanes);
+                    }
+                }
+
+                // The three guardians close different sets of lanes.
+                if (boss && j % 4 == 2 && b.kind != veil) {
+                    b.surge = true;
+                    if (zone == 0) {
+                        b.spines = b.lane < 2 ? 28 : 3;
+                    } else if (zone == 1) {
+                        b.spines = b.lane % 2 == 0 ? 10 : 21;
+                    } else {
+                        b.spines = 31 ^ (1 << b.lane);
+                    }
+                }
+                self.beats[i + j] = b;
+            }
+        }
+    }
+}

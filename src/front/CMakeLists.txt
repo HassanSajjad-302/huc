@@ -1,0 +1,29 @@
+huc_library(huc_front
+    syntax/Lexer.cpp
+    syntax/Parser.cpp
+    Modules.cpp
+    sema/Types.cpp
+    sema/Layout.cpp
+    sema/Checker.cpp
+    sema/Functions.cpp
+    sema/Statements.cpp
+    sema/Expressions.cpp
+    sema/Literals.cpp
+    sema/Operators.cpp
+    sema/Calls.cpp
+    sema/Names.cpp
+    sema/Attributes.cpp
+    mir/Builder.cpp
+    mir/Storage.cpp
+    mir/Expressions.cpp
+    mir/Calls.cpp
+    mir/Flow.cpp
+    mir/Inline.cpp
+    mir/Verify.cpp
+    diagnostics/Paths.cpp
+    diagnostics/Replacement.cpp
+    diagnostics/Warnings.cpp
+    diagnostics/Cleanup.cpp
+    diagnostics/Optional.cpp
+    syntax/Dump.cpp)
+target_link_libraries(huc_front PUBLIC huc_common huc_clang)

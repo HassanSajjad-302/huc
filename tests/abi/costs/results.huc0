@@ -1,0 +1,145 @@
+module costs.results;
+
+// Opaque helpers. The runtime tests link separate definitions for these.
+extern "C" {
+    void table_init(void *, unsigned long);
+    void table_fill(void *);
+    void table_drop(void *);
+    int scan(void *, const char *);
+    long weigh(int);
+    void block_prepare(unsigned char *, int);
+}
+
+pub struct Table {
+    let [noinit] mut data: mut c8*;
+    let [noinit] mut len: usize;
+    let [noinit] mut cap: usize;
+
+    fn init(&mut self, n: usize) {
+        c::table_init(ptr_as<mut u8*>(&self), n);
+    }
+
+    fn fill(&mut self) -> void {
+        c::table_fill(ptr_as<mut u8*>(&self));
+    }
+
+    fn drop(&mut self) -> void {
+        c::table_drop(ptr_as<mut u8*>(&self));
+    }
+}
+
+// R1. Initialize a three-word owner, then fill it.
+pub fn [noinline] make_table(n: usize) -> Table {
+    let [result] mut table: Table = Table(n);
+    table.fill();
+    return table;
+}
+
+pub fn [noinline] make_table_unmarked(n: usize) -> Table {
+    let mut table: Table = Table(n);
+    table.fill();
+    return table;
+}
+
+// R2. The failure paths also differ in the order of cleanup and construction.
+pub fn [noinline] parse(text: c8*) -> Table {
+    let [result] mut table: Table = Table(8);
+    if (c::scan(ptr_as<mut u8*>(&table), text) == 0) {
+        table = Table(0);
+    }
+    return table;
+}
+
+pub fn [noinline] parse_unmarked(text: c8*) -> Table {
+    let mut table: Table = Table(8);
+    if (c::scan(ptr_as<mut u8*>(&table), text) == 0) {
+        return Table(0);
+    }
+    return table;
+}
+
+pub struct [nocopy] Sum {
+    let mut a: i64;
+    let mut b: i64;
+    let mut c: i64;
+
+    fn [fieldwise] init(&mut self, a: i64, b: i64, c: i64);
+}
+
+// R3. Count only the loop containing the call to weigh.
+pub fn [noinline] sum(n: i32) -> Sum {
+    let [result] mut s: Sum = Sum(0, 0, 0);
+    for (let mut i: i32 = 0; i < n; i += 1) {
+        s.a += c::weigh(i);
+        s.b += 1;
+        s.c ^= as<i64>(i);
+    }
+    return s;
+}
+
+pub fn [noinline] sum_unmarked(n: i32) -> Sum {
+    let mut s: Sum = Sum(0, 0, 0);
+    for (let mut i: i32 = 0; i < n; i += 1) {
+        s.a += c::weigh(i);
+        s.b += 1;
+        s.c ^= as<i64>(i);
+    }
+    return s;
+}
+
+pub struct [nocopy] Matrix {
+    let [noinit] mut e: f32[16];
+
+    fn [fieldwise] init(&mut self);
+}
+
+// R4. The fixed trip count permits unrolling followed by SLP vectorization.
+pub fn [noinline] scale(a: Matrix*, k: f32) -> Matrix {
+    let [result] mut m: Matrix = Matrix();
+    for (let mut i: usize = 0; i < 16; i += 1) {
+        m.e[i] = a->e[i] * k;
+    }
+    return m;
+}
+
+pub fn [noinline] scale_unmarked(a: Matrix*, k: f32) -> Matrix {
+    let mut m: Matrix = Matrix();
+    for (let mut i: usize = 0; i < 16; i += 1) {
+        m.e[i] = a->e[i] * k;
+    }
+    return m;
+}
+
+pub struct [nocopy] Block {
+    let [noinit] mut bytes: u8[4096];
+
+    fn [fieldwise] init(&mut self);
+}
+
+// R5. A helper initializes the entire block.
+pub fn [noinline] make_block(seed: i32) -> Block {
+    let [result] mut block: Block = Block();
+    c::block_prepare(&block.bytes[0], seed);
+    return block;
+}
+
+pub fn [noinline] make_block_unmarked(seed: i32) -> Block {
+    let mut block: Block = Block();
+    c::block_prepare(&block.bytes[0], seed);
+    return block;
+}
+
+// Keep all ten native signatures visible in the measured object.
+fn [callconv(c), export] results_address(i: i32) -> usize {
+    if (i == 0) { return ptr_as<usize>(make_table); }
+    if (i == 1) { return ptr_as<usize>(make_table_unmarked); }
+    if (i == 2) { return ptr_as<usize>(parse); }
+    if (i == 3) { return ptr_as<usize>(parse_unmarked); }
+    if (i == 4) { return ptr_as<usize>(sum); }
+    if (i == 5) { return ptr_as<usize>(sum_unmarked); }
+    if (i == 6) { return ptr_as<usize>(scale); }
+    if (i == 7) { return ptr_as<usize>(scale_unmarked); }
+    if (i == 8) { return ptr_as<usize>(make_block); }
+    if (i == 9) { return ptr_as<usize>(make_block_unmarked); }
+    return 0;
+}

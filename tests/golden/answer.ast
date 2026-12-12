@@ -1,0 +1,20 @@
+file golden.answer
+d0 module golden::answer @0..21
+d1 parameter x t0 @36..42
+d2 fn increment t1 s1 d1 @23..72
+d3 fn main t2 s3 @74..125
+t0 named i32 @39..42
+t1 named i32 @47..50
+t2 named i32 @87..90
+s0 return e2 @57..70
+s1 block s0 @51..72
+s2 return e7 @97..123
+s3 block s2 @91..125
+e0 symbol "x" @64..65
+e1 literal "1" @68..69
+e2 binary "+" e0 e1 @64..69
+e3 symbol "increment" @104..113
+e4 literal "41" @114..116
+e5 call "(" e3 e4 @104..117
+e6 literal "42" @120..122
+e7 binary "-" e5 e6 @104..122

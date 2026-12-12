@@ -1,0 +1,51 @@
+module optional.cleanup;
+
+struct File {
+    let mut handle: i32;
+    fn [fieldwise] init(&mut self);
+    fn [fieldwise] copy(&self) -> File;
+    fn drop(&mut self) -> void {}
+}
+struct Owner {
+    let mut file: File;
+    fn drop(&mut self) -> void {
+        drop_at(&self.file);              //~ warn-field-drop
+    }
+}
+struct Repaired {
+    let mut file: File;
+    fn drop(&mut self) -> void {
+        drop_at(&self.file);
+        init_at(&self.file, File());
+    }
+}
+
+fn overlap(p: mut File*, i: usize, j: usize) -> void {
+    p[i] = copy p[j];                     //~ warn-overlap
+    if (i != j) { p[i] = copy p[j]; }
+    p[0] = copy p[1];
+    p[i] = (old copy p[j]);
+}
+
+fn extract(mut files: File[2], index: usize) -> void {
+    let f: File = files[index];           //~ warn-partial-cleanup
+}
+fn take_one(mut files: File[2], index: usize) -> void {
+    let f: File = take files[index];
+}
+
+struct Observer {
+    let p: File*;
+    fn [fieldwise] init(&mut self, p: File*);
+    fn drop(&mut self) -> void { self.p->handle; }
+}
+fn returns() -> File {
+    let [result] f: File = File();
+    let guard: Observer = Observer(&f);
+    return f;                             //~ warn-result-cleanup
+}
+fn done() -> File {
+    let [result] f: File = File();
+    { let guard: Observer = Observer(&f); }
+    return f;
+}

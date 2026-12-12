@@ -1,0 +1,42 @@
+{
+  "target": "x86_64-unknown-linux-gnu",
+  "cpu": "x86-64",
+  "optimization": "-O2",
+  "llvm": "23.1.5",
+  "loopCalls": {
+    "R3": "weigh",
+    "R3-unmarked": "weigh"
+  },
+  "modules": {
+    "handles": {
+      "H1": {"peek": 13, "open": 1},
+      "H2": {"reopen": 16, "open": 1},
+      "H3": {"open_finish": 5, "open": 1, "finish": 11},
+      "H4": {"pass_box": 1, "use_box": 6},
+      "H5": {"peek_logged": 13, "open_logged": 8},
+      "P1": {"pass_pair": 1, "use_pair": 2},
+      "P2": {"sum_pair": 5, "make_pair": 3}
+    },
+    "buffers": {
+      "T1": {"assign": 10},
+      "T2": {"existing": 17, "consume": 10},
+      "T3": {"fresh": 11, "consume": 10},
+      "T4": {"store": 15, "keep": 18},
+      "T5": {"build_packet": 13},
+      "T6": {"build": 6},
+      "T6-unmarked": {"build_unmarked": 17}
+    },
+    "costs.results": {
+      "R1": {"make_table": 6},
+      "R1-unmarked": {"make_table_unmarked": 17},
+      "R2": {"parse": 24},
+      "R2-unmarked": {"parse_unmarked": 30},
+      "R3": {"sum": 7},
+      "R3-unmarked": {"sum_unmarked": 7},
+      "R4": {"scale": 14},
+      "R4-unmarked": {"scale_unmarked": 14},
+      "R5": {"make_block": 1},
+      "R5-unmarked": {"make_block_unmarked": 1}
+    }
+  }
+}

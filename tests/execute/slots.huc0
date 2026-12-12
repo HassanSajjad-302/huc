@@ -1,0 +1,20 @@
+module native.slots;
+struct [virtual] Device {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] value(&self, bias: i32) -> i32 { return 10 + bias; }
+}
+struct Sensor : Device {
+    fn init(&mut self) : Device() {}
+    fn [override] value(&self, bias: i32) -> i32 { return 40 + bias; }
+}
+type Slot = fn [virtual] (Device*, i32) -> i32;
+fn apply(slot: Slot, d: Device*) -> i32 { return slot(d, 2); }
+fn main() -> i32 {
+    let sensor: Sensor = Sensor();
+    let slot: Slot = Device::value;
+    let exact: fn(Device*, i32) -> i32 = Device::value;
+    if (size_of<Slot>() != 4 || slot == null) { return 1; }
+    if (apply(slot, &sensor) != 42) { return 2; }
+    if (exact(&sensor, 2) != 12) { return 3; }
+    return 0;
+}

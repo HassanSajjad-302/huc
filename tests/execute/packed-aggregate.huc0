@@ -1,0 +1,19 @@
+module native.packed;
+struct Row {
+    let mut x: i64[5];
+    fn [fieldwise] init(&mut self, x: i64[5]);
+}
+fn [noinline] row() -> Row { return Row([10, 20, 30, 40, 50]); }
+struct [pack(1)] Packed {
+    let tag: u8;
+    let data: Row;
+    fn init(&mut self, tag: u8) : tag = tag, data = row() {}
+    fn [fieldwise] init(&mut self, tag: u8, data: Row);
+}
+fn main() -> i32 {
+    let a: Packed = Packed(1);
+    let b: Packed = Packed(2, Row([1, 2, 3, 4, 5]));
+    if (size_of<Packed>() != 41 || a.data.x[4] != 50) { return 1; }
+    if (b.tag != 2 || b.data.x[2] != 3) { return 2; }
+    return 0;
+}

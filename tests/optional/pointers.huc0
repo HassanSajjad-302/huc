@@ -1,0 +1,40 @@
+module optional.pointers;
+
+struct Token {
+    let key: i32;
+    fn [fieldwise] init(&mut self, key: i32);
+    fn drop(&mut self) -> void {}
+}
+
+fn inspect(t: Token*) -> i32 { return t->key; }
+
+fn move(mut t: Token) -> i32 {
+    let saved: Token* = &t;
+    let second: Token = t;
+    return saved->key;                    //~ warn-dangling
+}
+
+fn repaired(mut t: Token) -> i32 {
+    let saved: Token* = &t;
+    let second: Token = t;
+    t = Token(2);
+    return saved->key;
+}
+
+fn empty(p: mut Token*) -> i32 {
+    drop_at(p);
+    return inspect(p);                   //~ warn-inactive-access
+}
+
+fn restored(p: mut Token*) -> i32 {
+    drop_at(p);
+    init_at(p, Token(2));
+    return inspect(p);
+}
+
+fn nulls() -> void {
+    let ptr: Token* = null;
+    if (ptr) { ptr->key; }
+    if (ptr != null && ptr->key > 0) {}
+    ptr->key;                            //~ warn-null-dereference
+}

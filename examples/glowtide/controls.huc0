@@ -1,0 +1,205 @@
+module controls;
+
+import dive as d;
+
+// Keep the escape decoder across reads. A terminal may split an arrow key
+// after either ESC or '[' and may append modifiers before its final byte.
+pub let up: i32 = 256;
+pub let down: i32 = 257;
+pub let right: i32 = 258;
+pub let left: i32 = 259;
+pub let escape: i32 = 27;
+pub let enter: i32 = 13;
+
+pub struct Keys {
+    let mut state: i32;
+    let mut since: i64;
+
+    fn [fieldwise] init(&mut self);
+
+    fn feed(&mut self, b: c8, time: i64) -> i32 {
+        if (as<i32>(b) == escape) {
+            self.state = 1;
+            self.since = time;
+            return 0;
+        }
+        if (self.state == 1 && (b == '[' || b == 'O')) {
+            self.state = 2;
+            return 0;
+        }
+        if (self.state == 2) {
+            if (b >= '@' && b <= '~') {
+                self.state = 0;
+                if (b >= 'A' && b <= 'D') {
+                    return up + as<i32>(b) - as<i32>('A');
+                }
+            }
+            return 0;
+        }
+        self.state = 0;
+        if (b >= 'A' && b <= 'Z') {
+            return as<i32>(b) + 32;
+        }
+        return b == '\n' ? enter : as<i32>(b);
+    }
+
+    fn expire(&mut self, time: i64) -> i32 {
+        if (self.state == 0 || time - self.since < 65) {
+            return 0;
+        }
+        let key: i32 = self.state == 1 ? escape : 0;
+        self.state = 0;
+        return key;
+    }
+}
+
+pub let title: i32 = 0;
+pub let guide: i32 = 1;
+pub let playing: i32 = 2;
+pub let paused: i32 = 3;
+
+pub struct Arcade {
+    let mut run: d::Run;
+    let mut screen: i32;
+    let mut previous: i32;
+    let mut pace: i32 = 1;
+    let mut next_seed: i32;
+    let mut best: i32[3];
+    let mut choice: i32;
+    let mut watching: bool;
+    let mut idle: i32;
+    let mut clock: i32;
+    let mut quit: bool;
+
+    fn [fieldwise] init(&mut self);
+
+    fn begin(&mut self, watch: bool, retry: bool) -> void {
+        let seed: i32 = retry ? self.run.seed : self.next_seed;
+        if (!retry && !watch) {
+            self.next_seed = seed * 251 % 999983 + 1;
+        }
+        self.run.start(seed, self.pace);
+        self.watching = watch;
+        self.screen = playing;
+        self.choice = 0;
+        self.idle = 0;
+    }
+
+    fn pause(&mut self) -> void {
+        if (self.screen == playing && self.run.flying()) {
+            self.screen = paused;
+        }
+    }
+
+    fn key(&mut self, k: i32) -> void {
+        if (k == 0) {
+            return;
+        }
+        let back: bool = k == escape || k == 'm';
+        let help: bool = k == '?' || k == 'h';
+        let accept: bool = k == enter || k == ' ';
+        let prev: bool = k == left || k == 'a';
+        let next: bool = k == right || k == 'd';
+        if (k == 'q' || k == 3) {
+            self.quit = true;
+        } else if (self.screen == guide) {
+            if (back || help || accept || k == 'p') {
+                self.screen = self.previous;
+            }
+        } else if (self.screen == title) {
+            if (accept || k == 'v') {
+                self.begin(k == 'v', false);
+            } else if (prev || next || k == up || k == down) {
+                self.pace = (self.pace + ((prev || k == up) ? 2 : 1)) % 3;
+            } else if (help) {
+                self.previous = title;
+                self.screen = guide;
+            }
+        } else if (self.watching) {
+            if (accept) {
+                self.begin(false, false);
+            } else if (back || k == 'v') {
+                self.screen = title;
+                self.watching = false;
+            } else if (help) {
+                self.previous = self.screen;
+                self.screen = guide;
+            } else if (k == 'p' && self.run.flying()) {
+                self.screen = self.screen == paused ? playing : paused;
+            }
+        } else if (self.screen == paused) {
+            if (k == 'm') {
+                self.screen = title;
+            } else if (k == 'r') {
+                self.begin(false, true);
+            } else if (help) {
+                self.previous = paused;
+                self.screen = guide;
+            } else if (accept || k == 'p' || k == escape) {
+                self.screen = playing;
+            }
+        } else if (self.run.phase == d::draft) {
+            if (prev || next || k == up || k == down) {
+                self.choice = (self.choice + ((prev || k == up) ? 2 : 1)) % 3;
+            } else if (k >= '1' && k <= '3') {
+                self.run.choose(k - as<i32>('1'));
+            } else if (k == enter) {
+                self.run.choose(self.choice);
+            } else if (k == 'm') {
+                self.screen = title;
+            }
+        } else if (!self.run.flying()) {
+            if (back) {
+                self.screen = title;
+            } else if (k == 'r' || k == enter) {
+                self.begin(false, k == 'r');
+            }
+        } else if (k == 'p' || k == escape || help) {
+            self.pause();
+            if (help) {
+                self.previous = paused;
+                self.screen = guide;
+            }
+        } else if (k == up || k == 'w') {
+            self.run.move(-1);
+        } else if (k == down || k == 's') {
+            self.run.move(1);
+        } else if (k == ' ') {
+            self.run.light = 1 - self.run.light;
+        } else if (prev || next) {
+            self.run.light = prev ? 0 : 1;
+        } else if (k == 'x') {
+            self.run.pulse();
+        }
+    }
+
+    fn frame(&mut self) -> void {
+        self.clock = (self.clock + 1) % 1000000;
+        if (self.screen != playing) {
+            return;
+        }
+        if (!self.run.flying()) {
+            self.idle += 1;
+            if (self.watching && self.idle >= 90) {
+                if (self.run.phase == d::draft) {
+                    self.run.choose(0);
+                } else {
+                    self.watching = false;
+                    self.screen = title;
+                }
+            }
+            return;
+        }
+        if (self.watching) {
+            self.run.pilot();
+        }
+        self.idle = 0;
+        self.run.step();
+        if (self.run.phase == d::draft) {
+            self.choice = 0;
+        }
+        if (!self.watching && !self.run.flying() && self.run.score > self.best[self.pace]) {
+            self.best[self.pace] = self.run.score;
+        }
+    }
+}

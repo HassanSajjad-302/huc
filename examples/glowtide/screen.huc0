@@ -1,0 +1,261 @@
+module screen;
+
+import terminal;
+
+// One character cell displays either two square pixels (a UTF-8 upper
+// half block) or a single ASCII character over the lower pixel's color.
+struct Cell {
+    let mut top: i32;
+    let mut bottom: i32;
+    let mut glyph: c8;
+
+    fn [fieldwise] init(&mut self);
+}
+
+pub let mut w: i32;
+pub let mut h: i32;
+let mut left: i32;
+let mut above: i32;
+let mut colors: i32;
+let mut fresh: bool;
+let mut frame: Cell[5120]; // At most 128 columns by 40 rows.
+let mut prior: Cell[5120];
+
+pub fn size(cols: i32, rows: i32) -> void {
+    w = cols > 128 ? 128 : cols;
+    h = rows > 40 ? 40 : rows;
+    left = (cols - w) / 2;
+    above = (rows - h) / 2;
+    colors = terminal::colors();
+    fresh = true;
+}
+
+pub fn mono() -> bool {
+    return colors == 0;
+}
+
+pub fn mix(a: i32, b: i32, t: i32) -> i32 {
+    // Components are interpolated independently. t is in [0, 256].
+    let r: i32 = ((a >> 16) * (256 - t) + (b >> 16) * t) >> 8;
+    let g: i32 = (((a >> 8) & 255) * (256 - t) + ((b >> 8) & 255) * t) >> 8;
+    let blue: i32 = ((a & 255) * (256 - t) + (b & 255) * t) >> 8;
+    return (r << 16) | (g << 8) | blue;
+}
+
+pub fn dot(x: i32, y: i32, ink: i32) -> void {
+    if (x < 0 || x >= w || y < 0 || y >= h * 2) {
+        return;
+    }
+    let p: mut Cell* = &frame[w * (y / 2) + x];
+    if (p->glyph != '\0') {
+        p->top = p->bottom;
+        p->glyph = '\0';
+    }
+    if (y % 2 == 0) {
+        p->top = ink;
+    } else {
+        p->bottom = ink;
+    }
+}
+
+pub fn blend(x: i32, y: i32, ink: i32, strength: i32) -> void {
+    if (x >= 0 && x < w && y >= 0 && y < h * 2) {
+        let cell: Cell = frame[w * (y / 2) + x];
+        // A halo or ripple passing over a light must leave its symbol
+        // readable, especially in monochrome and at the contact line.
+        if (cell.glyph != '\0') {
+            return;
+        }
+        dot(x, y, mix(y % 2 == 0 ? cell.top : cell.bottom, ink, strength));
+    }
+}
+
+pub fn fill(x: i32, row: i32, width: i32, rows: i32, ink: i32) -> void {
+    for (let mut r: i32 = row; r < row + rows; r += 1) {
+        if (r < 0 || r >= h) {
+            continue;
+        }
+        for (let mut i: i32 = x; i < x + width; i += 1) {
+            if (i >= 0 && i < w) {
+                let p: mut Cell* = &frame[r * w + i];
+                p->glyph = '\0';
+                p->top = ink;
+                p->bottom = ink;
+            }
+        }
+    }
+}
+
+pub fn fade(ink: i32, strength: i32) -> void {
+    for (let mut i: i32 = 0; i < w * h; i += 1) {
+        let p: mut Cell* = &frame[i];
+        p->top = mix(p->top, ink, strength);
+        p->bottom = mix(p->bottom, ink, strength);
+    }
+}
+
+pub fn put(x: i32, row: i32, ink: i32, ch: c8) -> void {
+    if (x >= 0 && x < w && row >= 0 && row < h) {
+        let p: mut Cell* = &frame[row * w + x];
+        p->glyph = ch;
+        p->top = ink;
+    }
+}
+
+pub fn length(s: c8*) -> i32 {
+    let mut n: i32;
+    while (s[n] != '\0') {
+        n += 1;
+    }
+    return n;
+}
+
+pub fn text(x: i32, row: i32, ink: i32, s: c8*) -> void {
+    for (let mut i: i32 = 0; s[i] != '\0'; i += 1) {
+        put(x + i, row, ink, s[i]);
+    }
+}
+
+pub fn center(row: i32, ink: i32, s: c8*) -> void {
+    text((w - length(s)) / 2, row, ink, s);
+}
+
+pub fn number(x: i32, row: i32, ink: i32, mut n: i32, digits: i32) -> void {
+    for (let mut i: i32 = digits - 1; i >= 0; i -= 1) {
+        put(x + i, row, ink, as<c8>(48 + n % 10));
+        n /= 10;
+    }
+}
+
+let mut output: c8[65536];
+let mut used: i32;
+let mut fg: i32;
+let mut bg: i32;
+
+fn flush() -> void {
+    if (used != 0) {
+        terminal::send(&output[0], used);
+        used = 0;
+    }
+}
+
+fn byte(ch: c8) -> void {
+    if (used == 65536) {
+        flush();
+    }
+    output[used] = ch;
+    used += 1;
+}
+
+fn raw(s: c8*) -> void {
+    for (let mut i: i32 = 0; s[i] != '\0'; i += 1) {
+        byte(s[i]);
+    }
+}
+
+fn decimal(n: i32) -> void {
+    if (n >= 10) {
+        decimal(n / 10);
+    }
+    byte(as<c8>(48 + n % 10));
+}
+
+fn cube(n: i32) -> i32 {
+    if (n < 48) {
+        return 0;
+    }
+    return (n - 35) / 40;
+}
+
+fn paint(ink: i32, front: bool) -> void {
+    let r: i32 = ink >> 16;
+    let g: i32 = (ink >> 8) & 255;
+    let b: i32 = ink & 255;
+    let value: i32 = colors == 256 ? 16 + 36 * cube(r) + 6 * cube(g) + cube(b) : ink;
+    if (front) {
+        if (value == fg) {
+            return;
+        }
+        fg = value;
+        raw("\x1b[38;");
+    } else {
+        if (value == bg) {
+            return;
+        }
+        bg = value;
+        raw("\x1b[48;");
+    }
+    if (colors == 256) {
+        raw("5;");
+        decimal(value);
+    } else {
+        raw("2;");
+        decimal(r);
+        byte(';');
+        decimal(g);
+        byte(';');
+        decimal(b);
+    }
+    byte('m');
+}
+
+fn monochrome(p: Cell) -> c8 {
+    if (p.glyph != '\0') {
+        return p.glyph;
+    }
+    let mean: i32 = mix(p.top, p.bottom, 128);
+    let v: i32 = (mean >> 16) + ((mean >> 8) & 255) + (mean & 255);
+    let ramp: c8* = "   .:-+*#@";
+    return ramp[v / 77];
+}
+
+fn render(p: Cell) -> void {
+    if (colors == 0) {
+        byte(monochrome(p));
+        return;
+    }
+    paint(p.bottom, false);
+    if (p.glyph != '\0') {
+        paint(p.top, true);
+        byte(p.glyph);
+    } else if (p.top == p.bottom) {
+        byte(' ');
+    } else {
+        paint(p.top, true);
+        raw("▀");
+    }
+}
+
+// Retain color state across frames. Skip unchanged runs and write the
+// changed cells together, without clearing the terminal between frames.
+pub fn present() -> void {
+    if (fresh) {
+        raw("\x1b[0m\x1b[2J");
+        fg = -1;
+        bg = -1;
+    }
+    for (let mut r: i32 = 0; r < h; r += 1) {
+        let mut seek: bool = true;
+        for (let mut x: i32 = 0; x < w; x += 1) {
+            let i: i32 = r * w + x;
+            let p: Cell = frame[i];
+            let q: Cell = prior[i];
+            if (!fresh && p.top == q.top && p.bottom == q.bottom && p.glyph == q.glyph) {
+                seek = true;
+                continue;
+            }
+            if (seek) {
+                raw("\x1b[");
+                decimal(above + r + 1);
+                byte(';');
+                decimal(left + x + 1);
+                byte('H');
+                seek = false;
+            }
+            render(p);
+            prior[i] = p;
+        }
+    }
+    flush();
+    fresh = false;
+}

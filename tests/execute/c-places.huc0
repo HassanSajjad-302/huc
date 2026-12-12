@@ -1,0 +1,40 @@
+module native.places;
+extern "C" {
+    #include <stdint.h>
+    #include <stddef.h>
+    enum : size_t { all_bits = SIZE_MAX };
+    enum { one = 1 };
+    static volatile unsigned int word;
+    struct Regs {
+        unsigned int index;
+        union {
+            int whole;
+            struct { char drop; char copy; };
+        };
+        volatile int data;
+        char narrow : 3;
+    };
+    static int check(struct Regs *reg) {
+        return reg->index == 11 && reg->drop == 3 && reg->copy == 5 &&
+               reg->data == 12 && reg->narrow == -2;
+    }
+}
+type Regs = c::struct_Regs;
+fn main() -> i32 {
+    let mut reg: Regs;
+    reg.index = 11;
+    reg.drop = 3;
+    reg.copy = 5;
+    reg.narrow = -2;
+    c::word = 8;
+    let word: mut u32* = &c::word;
+    volatile_store(word, 9);
+    if (volatile_load(word) != 9 || c::word != 9) { return 1; }
+    reg.data = 12;
+    if (reg.data != 12 || reg.narrow != -2) { return 2; }
+    let mask: usize = c::all_bits;
+    let narrow: u8 = c::one + 255 - 5;
+    if (narrow != 251 || c::one + 255u8 != 0) { return 4; }
+    if (mask != 18446744073709551615 || c::check(&reg) != 1) { return 3; }
+    return 0;
+}

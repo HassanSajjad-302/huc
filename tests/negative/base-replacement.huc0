@@ -1,0 +1,21 @@
+module negative.base_replacement;
+struct [base, nocopy] Parent {
+    fn [fieldwise] init(&mut self);
+}
+struct Child : Parent {
+    fn [fieldwise] init(&mut self);
+}
+fn replace(mut current: Parent, mut incoming: Child) -> void {
+    current = as<Parent>(incoming);            //~ err-unsupported
+}
+fn first(mut incoming: Child) -> void {
+    let [noinit] current: Parent;
+    current = as<Parent>(incoming);
+}
+fn early(mut current: Parent, mut incoming: Child) -> void {
+    current = (old as<Parent>(incoming));
+}
+fn prepared(mut current: Parent, mut incoming: Child) -> void {
+    let mut part: Parent = as<Parent>(incoming);
+    current = part;
+}

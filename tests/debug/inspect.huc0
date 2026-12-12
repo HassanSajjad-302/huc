@@ -1,0 +1,17 @@
+module tests.debug.inspect;
+
+struct Point {
+    let x: i32;
+    let y: i32;
+    fn [fieldwise] init(&mut self, x: i32, y: i32);
+}
+
+fn sum(p: Point) -> i32 {
+    let total: i32 = p.x + p.y;
+    return total;
+}
+
+fn main() -> i32 {
+    let point: Point = Point(30, 12);
+    return sum(point) - 42;
+}

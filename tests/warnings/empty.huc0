@@ -1,0 +1,41 @@
+module warnings.empty;
+struct A {
+    fn [fieldwise] init(&mut self);
+    fn drop(&mut self) -> void {}
+}
+fn bad(mut x: A) -> void {
+    drop_at(&x);
+}                                      //~ warn-empty-cleanup
+fn repaired(mut x: A) -> void {
+    let slot: mut A* = &x;
+    drop_at(slot);
+    init_at(slot, A());
+}
+fn different(mut a: A, mut b: A) -> void {
+    drop_at(&a);
+    drop_at(&b);
+    init_at(&a, A());
+}                                      //~ warn-empty-cleanup
+fn cancelled(mut x: A, condition: bool) -> void {
+    if (condition) {
+        drop_at(&x);
+        x.[active] = false;
+    }
+}
+fn reenabled(mut x: A) -> void {
+    drop_at(&x);
+    x.[active] = false;
+    x.[active] = true;
+}                                      //~ warn-empty-cleanup
+fn replace(mut x: A) -> void {
+    drop_at(&x);
+    x = A();                           //~ warn-empty-cleanup
+}
+struct Pair {
+    let mut a: A;
+    let mut b: A;
+    fn init(&mut self) {}
+}
+fn empty_field(mut p: Pair) -> void {
+    let a: A = p.a;
+}                                      //~ warn-empty-cleanup

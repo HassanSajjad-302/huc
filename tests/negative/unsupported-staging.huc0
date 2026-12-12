@@ -1,0 +1,4 @@
+module negative.staging;
+let1 n: usize = 1;           //~ err-runtime-syntax
+let size: auto = 12;         //~ err-runtime-syntax
+let forced: i32 = @read();   //~ err-runtime-syntax

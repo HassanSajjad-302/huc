@@ -1,0 +1,8 @@
+module negative.fixed;
+struct [norelocate] Stable {
+    fn init(&mut self) {}
+}
+fn bad() -> Stable {
+    let mut value: Stable = Stable();
+    return value;                 //~ err-nonrelocatable
+}

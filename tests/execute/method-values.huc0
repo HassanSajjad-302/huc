@@ -1,0 +1,48 @@
+module native.method_values;
+
+struct [virtual] Shape {
+    let mut id: i32;
+    fn [fieldwise] init(&mut self, id: i32);
+    fn key(&self) -> i32 { return self.id; }
+    fn increment(&mut self) -> void { self.id += 1; }
+    fn [virtual] value(&self) -> i32 { return 7; }
+    fn [abstract] area(&self) -> i32;
+}
+
+struct [base] Round : Shape {
+    fn init(&mut self, id: i32) : Shape(id) {}
+    fn [override] area(&self) -> i32 { return 20; }
+}
+
+struct Circle : Round {
+    fn init(&mut self, id: i32) : Round(id) {}
+    fn [override] value(&self) -> i32 { return 31; }
+}
+
+type C = Circle;
+type Read = fn(Circle*) -> i32;
+type Value = fn(Round*) -> i32;
+type Slot = fn [virtual] (Round*) -> i32;
+let by_name: Read = C::key;
+let exact: Value = Round::value;
+let dynamic: Slot = Round::value;
+
+fn area(s: Shape*) -> i32 { return Shape::area(s); }
+fn value(r: Round*) -> i32 { return Round::value(r); }
+fn choose(b: bool) -> Value { return b ? Round::value : Round::area; }
+fn main() -> i32 {
+    let mut c: Circle = Circle(41);
+    let add: fn(mut Circle*) -> void = Circle::increment;
+    add(&c);
+    if (by_name(&c) != 42 || Circle::key(&c) != 42) { return 1; }
+    if (ptr_as<Read>(Shape::key) != Circle::key) { return 2; }
+    if (area(&c) != 20 || value(&c) != 31) { return 3; }
+    if (dynamic(&c) != 31 || exact(&c) != 7) { return 4; }
+    if (exact != Round::value || Round::value != exact) { return 5; }
+    if (dynamic != Round::value || Round::value != dynamic) { return 6; }
+    if (choose(true)(&c) != 7 || choose(false)(&c) != 20) { return 7; }
+    if (as<Value>(Round::value) != exact) { return 8; }
+    if (Round::value == null || null == Round::value) { return 9; }
+    if (ptr_as<Value>(ptr_as<usize>(Round::value)) != exact) { return 10; }
+    return 0;
+}

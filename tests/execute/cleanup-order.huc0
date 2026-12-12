@@ -1,0 +1,72 @@
+module native.cleanup_order;
+
+let mut events: u64;
+fn note(n: u64) -> void { events = events * 10 + n; }
+struct Token {
+    let id: u64;
+    fn init(&mut self, id: u64) : id = id { note(id); }
+    fn read(&self) -> u64 { return self.id; }
+    fn view(&self) -> u64* { return &self.id; }
+    fn yes(&self) -> bool { return self.id < 3; }
+    fn drop(&mut self) -> void { note(self.id + 5); }
+}
+struct View {
+    let p: u64*;
+    fn [fieldwise] init(&mut self, p: u64*);
+    fn inspect(&self) -> void { note(*self.p); }
+    fn drop(&mut self) -> void { note(4); }
+}
+struct Pair {
+    let a: u64;
+    let b: u64 = Token(2).read();
+    fn init(&mut self) : a = Token(1).read() { note(0); }
+}
+fn [noinline] consume(a: u64, b: u64) -> void { note(0); }
+fn [noinline] result(t: Token) -> u64 {
+    let local: Token = Token(2);
+    return Token(3).read();
+}
+fn [noinline] branch(yes: bool) -> bool {
+    return yes && Token(1).yes() && Token(2).yes();
+}
+fn main() -> i32 {
+    consume(Token(1).read(), Token(2).read());
+    if (events != 12076) { return 1; }
+    events = 0;
+    consume(Token(1).read(), (old Token(2).read()));
+    if (events != 21067) { return 2; }
+    events = 0;
+    (old View(Token(2).view())).inspect();
+    if (events != 2247) { return 3; }
+    events = 0;
+    if (Token(1).yes()) {
+        if (events != 16) { return 4; }
+    }
+    events = 0;
+    if (Token(3).yes() && Token(1).yes()) { return 5; }
+    if (events != 38) { return 6; }
+    events = 0;
+    if (branch(false) || events != 0) { return 7; }
+    if (!branch(true) || events != 1276) { return 8; }
+    events = 0;
+    let pair: Pair = Pair();
+    if (events != 16270 || pair.a + pair.b != 3) { return 9; }
+    events = 0;
+    let n: u64 = result(Token(1));
+    if (events != 123876 || n != 3) { return 10; }
+    events = 0;
+    let mut i: i32 = 0;
+    for (let head: Token = Token(1); Token(2).yes();
+         Token(4).read(), note(0), i += 1) {
+        let local: Token = Token(3);
+        if (i == 0) { continue; }
+        break;
+    }
+    if (i != 1 || events != 1273849027386) { return 11; }
+    events = 0;
+    for (let head: Token = Token(2); Token(3).yes(); note(4)) {
+        return 12;
+    }
+    if (events != 2387) { return 13; }
+    return 0;
+}

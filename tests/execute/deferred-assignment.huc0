@@ -1,0 +1,23 @@
+module native.deferred;
+let mut drops: i32;
+struct Resource;
+
+fn update(p: mut Resource*, first: bool) -> void {
+    *p = Resource(2);
+    first ? (*p = Resource(3)) : (*p = Resource(4));
+}
+struct Resource {
+    let tag: i32;
+    fn [fieldwise] init(&mut self, tag: i32);
+    fn drop(&mut self) -> void { drops += 1; }
+}
+
+fn main() -> i32 {
+    {
+        let mut x: Resource = Resource(1);
+        update(&x, true);
+        if (x.tag != 3 || drops != 2) { return 1; }
+    }
+    if (drops != 3) { return 2; }
+    return 0;
+}

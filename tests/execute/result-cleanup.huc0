@@ -1,0 +1,88 @@
+module native.result_cleanup;
+
+let mut drops: i32;
+struct Stamp {
+    let slot: mut i32*;
+    fn [fieldwise] init(&mut self, slot: mut i32*);
+    fn [noinline] drop(&mut self) -> void { *self.slot = 2; }
+}
+struct Plain {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct Owner {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void { drops += 1; }
+}
+struct [norelocate] Fixed {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void { drops += 1; }
+}
+
+fn [noinline] plain() -> Plain {
+    let mut record: Plain = Plain(1);
+    let guard: Stamp = Stamp(&record.n);
+    return record;
+}
+fn [noinline] owner() -> Owner {
+    let mut record: Owner = Owner(1);
+    let guard: Stamp = Stamp(&record.n);
+    return record;
+}
+fn [noinline] fixed() -> Fixed {
+    let [result] mut record: Fixed = Fixed(1);
+    let guard: Stamp = Stamp(&record.n);
+    return record;
+}
+fn [noinline] header(rounds: i32) -> Owner {
+    let mut i: i32 = 0;
+    for (let [result] mut result: Owner = Owner(10); ; i += 1) {
+        if (i < rounds) { result.n += 1; continue; }
+        return result;
+    }
+}
+fn [noinline] choose(rounds: i32) -> Owner {
+    for (let mut i: i32 = 0; i <= rounds; i += 1) {
+        let [result] result: Owner = Owner(i);
+        if (i == rounds) { return (result); }
+    }
+    return Owner(-1);
+}
+fn [noinline] later(yes: bool) -> Owner {
+    let [noinit, result] result: Owner;
+    if (yes) { result = Owner(11); }
+    else { result = Owner(12); }
+    return result;
+}
+fn [noinline] replace() -> Owner {
+    let [result] mut record: Owner = Owner(0);
+    record = Owner(9);
+    record.[active] = false;
+    record.[active] = true;
+    return record;
+}
+
+fn main() -> i32 {
+    {
+        let a: Plain = plain();
+        let b: Owner = owner();
+        let c: Fixed = fixed();
+        if (a.n != 1 || b.n != 1 || c.n != 2 || drops != 0) { return 1; }
+    }
+    if (drops != 2) { return 2; }
+    {
+        let a: Owner = header(3);
+        if (drops != 2 || a.n != 13) { return 3; }
+        let b: Owner = choose(4);
+        if (drops != 6 || b.n != 4) { return 4; }
+        let c: Owner = later(false);
+        let d: Owner = later(true);
+        if (drops != 6 || c.n != 12 || d.n != 11) { return 5; }
+        let e: Owner = replace();
+        if (drops != 7 || e.n != 9) { return 6; }
+    }
+    if (drops != 12) { return 7; }
+    return 0;
+}

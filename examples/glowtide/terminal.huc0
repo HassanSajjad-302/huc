@@ -1,0 +1,179 @@
+module terminal;
+
+// Keep POSIX structures, variadic ioctl and async signal handlers at the
+// boundary. None of these functions knows the game's state or how to draw it.
+extern "C" {
+    #define _POSIX_C_SOURCE 200809L
+    #include <errno.h>
+    #include <poll.h>
+    #include <signal.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <sys/ioctl.h>
+    #include <termios.h>
+    #include <time.h>
+    #include <unistd.h>
+
+    static struct termios saved;
+    static volatile sig_atomic_t quitting, stopping;
+
+    static void interrupt(int sig) {
+        if (sig == SIGTSTP) stopping = 1;
+        else quitting = 1;
+    }
+
+    static int enter_terminal(void) {
+        if (!isatty(0) || !isatty(1) || tcgetattr(0, &saved) < 0) return 0;
+        struct sigaction sa = {0};
+        sa.sa_handler = interrupt;
+        sigemptyset(&sa.sa_mask);
+        const int signals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP};
+        for (int i = 0; i < 5; i++)
+            if (sigaction(signals[i], &sa, NULL) < 0) return 0;
+        struct termios t = saved;
+        t.c_iflag &= ~(IXON | ICRNL);
+        t.c_lflag &= ~(ECHO | ICANON | IEXTEN);
+        t.c_cc[VMIN] = 1;
+        t.c_cc[VTIME] = 0;
+        return tcsetattr(0, TCSAFLUSH, &t) == 0;
+    }
+
+    static void leave_terminal(void) {
+        while (tcsetattr(0, TCSAFLUSH, &saved) < 0 && errno == EINTR) {}
+    }
+
+    static int suspended(void) { return stopping && !quitting; }
+    static void suspend_terminal(void) { stopping = 0; raise(SIGSTOP); }
+    static int finished(void) { return quitting; }
+
+    static void measure(int *cols, int *rows) {
+        struct winsize ws;
+        if (ioctl(1, TIOCGWINSZ, &ws) == 0) {
+            *cols = ws.ws_col;
+            *rows = ws.ws_row;
+        }
+    }
+
+    static long long millis(void) {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    }
+
+    static int keys(char *dst, int n, int ms) {
+        struct pollfd p = {0, POLLIN, 0};
+        int rc = poll(&p, 1, ms);
+        if (rc == 0 || (rc < 0 && errno == EINTR)) return 0;
+        if (rc < 0 || !(p.revents & POLLIN)) return -1;
+        ssize_t got = read(0, dst, n);
+        if (got < 0 && errno == EINTR) return 0;
+        return got > 0 ? (int)got : -1;
+    }
+
+    static void send_bytes(const char *s, int n) {
+        while (n > 0) {
+            ssize_t sent = write(1, s, n);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) { quitting = 1; break; }
+            n -= sent;
+            s += sent;
+        }
+    }
+}
+
+pub fn send(bytes: c8*, n: i32) -> void {
+    c::send_bytes(bytes, n);
+}
+
+fn emit(s: c8*) -> void {
+    send(s, as<i32>(c::strlen(s)));
+}
+
+pub fn now() -> i64 {
+    return c::millis();
+}
+
+pub fn seed() -> i32 {
+    let s: c8* = c::getenv("GLOWTIDE_SEED");
+    if (s != null) {
+        let n: i64 = c::strtol(s, null, 10);
+        if (n > 0 && n <= 999999) {
+            return as<i32>(n);
+        }
+    }
+    return as<i32>(now() % 999999) + 1;
+}
+
+pub fn colors() -> i32 {
+    let value: c8* = c::getenv("GLOWTIDE_COLOR");
+    if (value != null && c::strcmp(value, "24") == 0) {
+        return 24;
+    }
+    if (value != null && c::strcmp(value, "256") == 0) {
+        return 256;
+    }
+    let no_color: c8* = c::getenv("NO_COLOR");
+    if (no_color != null && no_color[0] != '\0') {
+        return 0;
+    }
+    return 24;
+}
+
+pub fn finished() -> bool {
+    return c::finished() != 0;
+}
+
+pub fn stopping() -> bool {
+    return c::suspended() != 0;
+}
+
+pub fn poll(dst: mut c8*, size: i32, timeout: i32) -> i32 {
+    return c::keys(dst, size, timeout);
+}
+
+// A single owner of the terminal settings. Every return from main, including
+// an interrupted poll, runs drop before the process exits.
+pub struct [norelocate] Session {
+    let mut active: bool;
+    let mut cols: i32;
+    let mut rows: i32;
+
+    fn enter(&mut self) -> void {
+        self.active = c::enter_terminal() != 0;
+        if (self.active) {
+            emit("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J");
+        } else {
+            c::puts("Glowtide needs an interactive terminal of at least 80 x 24.");
+        }
+    }
+
+    fn init(&mut self) {
+        self.enter();
+    }
+
+    fn resize(&mut self) -> bool {
+        let w: i32 = self.cols;
+        let h: i32 = self.rows;
+        c::measure(&self.cols, &self.rows);
+        return self.cols != w || self.rows != h;
+    }
+
+    fn leave(&mut self) -> void {
+        if (self.active) {
+            emit("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+            c::leave_terminal();
+            self.active = false;
+        }
+    }
+
+    fn suspend(&mut self) -> void {
+        self.leave();
+        c::suspend_terminal();
+        self.enter();
+    }
+
+    fn drop(&mut self) -> void {
+        self.leave();
+    }
+}

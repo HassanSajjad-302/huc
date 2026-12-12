@@ -1,0 +1,108 @@
+module buffers;
+extern "C" {
+    void text_init(void *, const char *);
+    void buffer_free(char *);
+    void touch(void *);
+    void fill(void *);
+    void use_packet(void *);
+    void make_text(void *);
+}
+
+struct Text {
+    let [noinit] mut data: mut c8*;
+    let [noinit] mut len: usize;
+    let [noinit] mut cap: usize;
+
+    fn [inline] init(&mut self, s: c8*) {
+        c::text_init(ptr_as<mut u8*>(&self), s);
+    }
+    fn [inline] init(&mut self) {
+        c::make_text(ptr_as<mut u8*>(&self));
+    }
+
+    fn drop(&mut self) -> void {
+        if (self.data != null) {
+            c::buffer_free(self.data);
+        }
+    }
+}
+
+struct Holder {
+    let id: i64;
+    let mut text: Text;
+
+    fn [fieldwise] init(&mut self, id: i64, text: Text);
+}
+
+struct Packet {
+    let tag: i32;
+    let payload: Text;
+
+    fn [fieldwise] init(&mut self, tag: i32, payload: Text);
+}
+
+fn [noinline] make() -> Text { return Text(); }
+
+// T1: `assign` alone
+fn [noinline] assign(x: mut Text*) -> void {
+    *x = make();
+}
+
+// T2: `existing` and `consume`
+fn [noinline] consume(t: Text) -> i64 {
+    return as<i64>(t.len);
+}
+
+fn [noinline] existing() -> i64 {
+    let mut t: Text = Text("x");
+    c::touch(ptr_as<mut u8*>(&t));
+    return consume(t);
+}
+
+// T3: `fresh` and `consume`
+fn [noinline] fresh() -> i64 {
+    return consume(Text("x"));
+}
+
+// T4: `store` and `keep`
+fn [noinline] keep(h: mut Holder*, mut t: Text) -> void {
+    h->text = t;
+}
+
+fn [noinline] store(h: mut Holder*) -> void {
+    keep(h, Text("x"));
+}
+
+// T5: `build_packet` alone
+fn [noinline] build_packet() -> void {
+    let mut p: Packet = Packet(7, Text("x"));
+    c::use_packet(ptr_as<mut u8*>(&p));
+}
+
+// T6: `build` alone. The row with no mark has no `[result]`.
+fn [noinline] build(s: c8*) -> Text {
+    let [result] mut t: Text = Text(s);
+    c::fill(ptr_as<mut u8*>(&t));
+    return t;
+}
+
+fn [noinline] build_unmarked(s: c8*) -> Text {
+    let mut t: Text = Text(s);
+    c::fill(ptr_as<mut u8*>(&t));
+    return t;
+}
+
+// Preserve each native signature and keep the probes visible to the object writer.
+fn [callconv(c), export] buffers_address(i: i32) -> usize {
+    if (i == 0) { return ptr_as<usize>(make); }
+    if (i == 1) { return ptr_as<usize>(assign); }
+    if (i == 2) { return ptr_as<usize>(consume); }
+    if (i == 3) { return ptr_as<usize>(existing); }
+    if (i == 4) { return ptr_as<usize>(fresh); }
+    if (i == 5) { return ptr_as<usize>(keep); }
+    if (i == 6) { return ptr_as<usize>(store); }
+    if (i == 7) { return ptr_as<usize>(build_packet); }
+    if (i == 8) { return ptr_as<usize>(build); }
+    if (i == 9) { return ptr_as<usize>(build_unmarked); }
+    return 0;
+}

@@ -1,0 +1,19 @@
+module native.expansion;
+
+fn [inline] plus(x: i32) -> i32 { return x + 1; }
+fn [inline] twice(x: i32) -> i32 { return plus(plus(x)); }
+
+fn even(x: i32) -> bool;
+fn [inline] odd(x: i32) -> bool {
+    if (x == 0) { return false; }
+    return even(x - 1);
+}
+fn [noinline] even(x: i32) -> bool {
+    if (x == 0) { return true; }
+    return odd(x - 1);
+}
+fn main() -> i32 {
+    let address: fn(i32) -> i32 = plus;
+    if (!even(4) || !odd(3)) { return 1; }
+    return address(twice(39)) - 42;
+}

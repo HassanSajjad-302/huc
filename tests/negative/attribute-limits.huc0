@@ -1,0 +1,8 @@
+module negative.attribute_limits;
+
+let mut names: u8[256u8];                 //~ err-literal-range
+let [align(256u8)] mut n: i32;             //~ err-literal-range
+fn test() -> void {
+    for [unroll(0)] (;;) { break; }        //~ err-attribute-argument
+    if [likely, unlikely] (true) {}       //~ err-attribute-conflict
+}

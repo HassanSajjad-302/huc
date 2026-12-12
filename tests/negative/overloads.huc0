@@ -1,0 +1,22 @@
+module negative.overloads;
+
+struct V {
+    fn init(&mut self, a: u8) {}
+    fn init(&mut self, b: u16) {}
+}
+
+fn choose() -> void {
+    V(1);                           //~ err-ambiguous-call
+    V(500000);                      //~ err-no-match
+    V(1 << 16);                     //~ err-no-match
+    V(0.5);                         //~ err-no-match
+}
+
+struct Counter {
+    let total: u32;
+    fn [fieldwise] init(&mut self, total: u8);
+}
+fn narrowed() -> void {
+    Counter(300);                   //~ err-literal-range
+    Counter(old 300);               //~ err-literal-range
+}

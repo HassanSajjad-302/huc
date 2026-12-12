@@ -1,0 +1,11 @@
+module negative.pointers;
+struct [base] Base { let mut number: i32; }
+struct Derived : Base {}
+
+fn layers(view: Base*, slot: Derived**, fixed: (mut Base*)*) -> void {
+    let mut forbidden: mut Base* = view;        //~ err-pointer-conversion
+    let expanded: Base** = slot;                //~ err-pointer-conversion
+    let down: Derived* = as<Derived*>(view);    //~ err-cast
+    *fixed = null;                              //~ err-read-only
+    view->number = 1;                           //~ err-read-only
+}

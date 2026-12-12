@@ -1,0 +1,128 @@
+module handles;
+extern "C" {
+    int sys_open(const char *);
+    void sys_close(int);
+    int sys_read(int);
+    void int_free(int *);
+    void log_fd(int);
+}
+
+struct File {
+    let fd: i32;
+
+    fn [fieldwise] init(&mut self, fd: i32);
+
+    fn drop(&mut self) -> void {
+        if (self.fd >= 0) {
+            c::sys_close(self.fd);
+        }
+    }
+}
+
+struct Box {
+    let p: mut i32*;
+
+    fn [fieldwise] init(&mut self, p: mut i32*);
+
+    fn drop(&mut self) -> void {
+        if (self.p != null) {
+            c::int_free(self.p);
+        }
+    }
+}
+
+struct Pair {
+    let a: i64;
+    let b: i64;
+
+    fn [fieldwise] init(&mut self, a: i64, b: i64);
+}
+
+struct Holder {
+    let id: i64;
+    let mut file: File;
+
+    fn [fieldwise] init(&mut self, id: i64, file: File);
+}
+
+// H1: `peek` and `open`
+fn [noinline] open(path: c8*) -> File {
+    return File(c::sys_open(path));
+}
+
+fn [noinline] peek(path: c8*) -> i32 {
+    let f: File = open(path);
+    return c::sys_read(f.fd);
+}
+
+// H2: `reopen` and `open`
+fn [noinline] reopen(h: mut Holder*, path: c8*) -> void {
+    h->file = open(path);
+}
+
+// H3: `open_finish`, `open`, and `finish`
+fn [noinline] finish(f: File) -> i32 {
+    return c::sys_read(f.fd);
+}
+
+fn [noinline] open_finish(path: c8*) -> i32 {
+    return finish(open(path));
+}
+
+// H4: `pass_box` and `use_box`
+fn [noinline] use_box(b: Box) -> i32 {
+    return *b.p;
+}
+
+fn [noinline] pass_box(q: mut i32*) -> i32 {
+    return use_box(Box(q));
+}
+
+// H5: `peek_logged` and `open_logged`
+fn [noinline] open_logged(path: c8*) -> File {
+    let [result] file: File = File(c::sys_open(path));
+    c::log_fd(file.fd);
+    return file;
+}
+
+fn [noinline] peek_logged(path: c8*) -> i32 {
+    let f: File = open_logged(path);
+    return c::sys_read(f.fd);
+}
+
+// P1: `pass_pair` and `use_pair`
+fn [noinline] use_pair(p: Pair) -> i64 {
+    return p.a + p.b;
+}
+
+fn [noinline] pass_pair(a: i64, b: i64) -> i64 {
+    return use_pair(Pair(a, b));
+}
+
+// P2: `sum_pair` and `make_pair`
+fn [noinline] make_pair(a: i64) -> Pair {
+    return Pair(a, a + 1);
+}
+
+fn [noinline] sum_pair(a: i64) -> i64 {
+    let p: Pair = make_pair(a);
+    return p.a + p.b;
+}
+
+// Preserve each native signature and keep the probes visible to the object writer.
+fn [callconv(c), export] handles_address(i: i32) -> usize {
+    if (i == 0) { return ptr_as<usize>(open); }
+    if (i == 1) { return ptr_as<usize>(peek); }
+    if (i == 2) { return ptr_as<usize>(reopen); }
+    if (i == 3) { return ptr_as<usize>(finish); }
+    if (i == 4) { return ptr_as<usize>(open_finish); }
+    if (i == 5) { return ptr_as<usize>(use_box); }
+    if (i == 6) { return ptr_as<usize>(pass_box); }
+    if (i == 7) { return ptr_as<usize>(open_logged); }
+    if (i == 8) { return ptr_as<usize>(peek_logged); }
+    if (i == 9) { return ptr_as<usize>(use_pair); }
+    if (i == 10) { return ptr_as<usize>(pass_pair); }
+    if (i == 11) { return ptr_as<usize>(make_pair); }
+    if (i == 12) { return ptr_as<usize>(sum_pair); }
+    return 0;
+}

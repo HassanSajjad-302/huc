@@ -1,0 +1,130 @@
+module replay;
+
+import chart;
+import controls as ui;
+import dive as d;
+
+extern "C" {
+    #include <stdio.h>
+    #include <stdlib.h>
+}
+
+fn expect(ok: bool, line: u32) -> void {
+    if (!ok) {
+        c::printf("Glowtide check failed on line %u\n", line);
+        c::exit(1);
+    }
+}
+
+fn input() -> void {
+    let mut keys: ui::Keys;
+    expect(keys.feed('\x1b', 100) == 0, source_line());
+    expect(keys.expire(120) == 0, source_line());
+    keys.feed('[', 125);
+    expect(keys.feed('B', 128) == ui::down, source_line());
+    keys.feed('\x1b', 200);
+    expect(keys.expire(300) == ui::escape, source_line());
+    expect(keys.feed('D', 310) == 'd', source_line());
+
+    let mut a: ui::Arcade;
+    a.next_seed = 39;
+    a.key(ui::left);
+    a.key(ui::enter);
+    expect(a.run.hp == 7 && a.run.seed == 39, source_line());
+    a.key(ui::up);
+    a.key('d');
+    expect(a.run.lane == 1 && a.run.light == 1, source_line());
+    a.key(' ');
+    a.key('w');
+    a.key('w');
+    expect(a.run.lane == 0 && a.run.light == 0, source_line());
+    a.key('p');
+    a.key('?');
+    a.frame();
+    a.key(ui::enter);
+    expect(a.screen == ui::paused && a.run.tick == 0, source_line());
+    a.key('r');
+    expect(a.run.lane == 2 && a.run.seed == 39, source_line());
+    a.frame();
+    expect(a.run.tick == 1, source_line());
+}
+
+fn pickups() -> void {
+    let mut r: d::Run;
+    r.start(41, 1);
+    let mut beat: chart::Beat;
+    beat.lane = r.lane;
+    for (let mut i: i32 = 0; i < 9; i += 1) {
+        r.contact(beat);
+    }
+    expect(r.score == 350 && r.charge == 9 && r.longest == 9, source_line());
+    beat.spines = 1 << r.lane;
+    r.pulse();
+    for (let mut i: i32 = 0; i < 3; i += 1) {
+        r.contact(beat);
+    }
+    expect(r.hp == 5 && r.charge == 0 && r.bloom == 0 && r.chain == 12, source_line());
+    r.contact(beat);
+    r.contact(beat);
+    expect(r.hp == 4 && r.chain == 0 && r.hits == 1, source_line());
+    beat.spines = 0;
+    beat.light = 1;
+    r.grace = 0;
+    r.contact(beat);
+    expect(r.hp == 4 && r.feedback == d::missed, source_line());
+    beat.kind = chart::veil;
+    r.contact(beat);
+    expect(r.hp == 3 && r.feedback == d::hurt, source_line());
+    beat.kind = chart::pearl;
+    r.contact(beat);
+    r.contact(beat);
+    r.offer();
+    r.offers[1] = d::echo;
+    r.choose(1);
+    expect(r.pearls == 0 && r.hp == 5 && r.repair() == 2, source_line());
+    r.hp = 1;
+    beat.kind = chart::veil;
+    r.contact(beat);
+    expect(r.phase == d::lost && r.hp == 0, source_line());
+}
+
+fn complete(seed: i32, pace: i32) -> i32 {
+    let mut a: ui::Arcade;
+    a.next_seed = seed;
+    a.pace = pace;
+    a.begin(true, false);
+    let r: mut d::Run* = &a.run;
+    for (let mut i: i32 = 0; i < 7000 && r->phase != d::rescued; i += 1) {
+        if (r->flying() && r->index == 0 && r->until == 7 * r->route.period) {
+            for (let mut k: i32 = 0; k < r->route.length; k += 1) {
+                let b: chart::Beat = r->route.beats[k];
+                expect(b.lane >= 0 && b.lane < chart::lanes, source_line());
+                expect(!b.dangerous(b.lane), source_line());
+            }
+        }
+        if (r->phase == d::draft) {
+            let mut used: i32 = r->tools;
+            for (let mut j: i32 = 0; j < 3; j += 1) {
+                let bit: i32 = 1 << r->offers[j];
+                expect((used & bit) == 0, source_line());
+                used |= bit;
+            }
+        }
+        a.frame();
+    }
+    expect(r->phase == d::rescued && r->hits == 0 && r->pulses > 0, source_line());
+    expect(r->played == 231 && r->collected == r->played, source_line());
+    expect(a.best[pace] == 0, source_line());
+    return r->score;
+}
+
+fn main() -> i32 {
+    input();
+    pickups();
+    let mut total: i32;
+    for (let mut i: i32 = 1; i <= 30; i += 1) {
+        total += complete(i, i % 3);
+    }
+    c::printf("30 dives, 6930 lights, total score %d\n", total);
+    return 0;
+}

@@ -1,0 +1,183 @@
+module creatures;
+
+import screen as s;
+import ocean as o;
+
+// Spaces are transparent. The three middle shades change with the animal.
+fn stripe(x: i32, y: i32, row: c8*, low: i32, mid: i32, high: i32) -> void {
+    for (let mut i: i32 = 0; row[i] != '\0'; i += 1) {
+        let p: c8 = row[i];
+        if (p == ' ') {
+            continue;
+        }
+        let mut ink: i32 = low;
+        if (p == '0') {
+            ink = o::night;
+        } else if (p == '2') {
+            ink = mid;
+        } else if (p == '3') {
+            ink = high;
+        } else if (p == '4') {
+            ink = o::honey;
+        } else if (p == '5') {
+            ink = o::white;
+        }
+        s::dot(x + i, y, ink);
+    }
+}
+
+let kite: c8*[13] = [
+    "      5",
+    "      35",
+    "       335",
+    "       32235    54",
+    "        312235 34",
+    "        321223533355  35",
+    "      32212233333333553",
+    "    53212233333335033335",
+    "   532222233233330033352",
+    "     122221222233333522",
+    "      1111222112555521",
+    "           12223331",
+    "         443321",
+];
+
+pub fn ray(x: i32, y: i32, t: i32, light: i32) -> void {
+    let color: i32 = o::hue(light);
+    let mid: i32 = light == 0 ? 0x119cdd : 0xf17543;
+    let low: i32 = light == 0 ? 0x244495 : 0x96335d;
+    o::glow(x, y, 13, color, 52);
+    for (let mut i: i32 = 1; i < 24; i += 1) {
+        let a: i32 = x - 11 - i;
+        let sway: i32 = o::wave(t + i * 2, 2 + i / 9);
+        let ink: i32 = s::mix(color, o::night, i * 9);
+        s::dot(a, y + sway, ink);
+        s::dot(a, y + sway + 1, low);
+        if (i % 3 != 1) {
+            s::dot(a, y + o::wave(t + i * 3 + 8, 4), mid);
+        }
+        if ((i + t / 2) % 7 == 0) {
+            s::dot(a, y + sway - 2, o::honey);
+        }
+    }
+    for (let mut i: i32 = 0; i < 13; i += 1) {
+        let tilt: i32 = i < 6 ? o::wave(t, 6 - i) / 2 : 0;
+        stripe(x - 15 + tilt, y + i - 8, kite[i], low, mid, color);
+    }
+}
+
+let bell: c8*[10] = [
+    "       33533",
+    "     355333333",
+    "    53332223323",
+    "   5332223222223",
+    "  333223222212223",
+    "  332222221221213",
+    " 31221242111212113",
+    " 21221111141112112",
+    "3121133311113331123",
+    " 3353   3553   353",
+];
+
+fn chime(x: i32, y: i32, t: i32) -> void {
+    o::glow(x, y, 12, 0xff48a7, 54);
+    for (let mut i: i32 = -3; i <= 3; i += 1) {
+        let len: i32 = 13 - o::abs(i) * 2 + o::wave(t + 7 * i, 2);
+        for (let mut j: i32 = 0; j < len; j += 1) {
+            let dx: i32 = i * 2 + o::wave(t + j * 4 + i * 5, 1 + j / 5);
+            let ink: i32 = s::mix(0xff88bd, 0x5c3793, j * 220 / len);
+            s::dot(x + dx, y + 2 + j, j == len - 1 ? o::honey : ink);
+        }
+    }
+    for (let mut i: i32 = 0; i < 10; i += 1) {
+        stripe(x - 9, y - 6 + i, bell[i], 0x74329d, 0xe755a3, 0xffa297);
+    }
+}
+
+let wing: c8*[15] = [
+    "53",
+    " 353",
+    "  3235      4",
+    "  32123    4",
+    "  321223  4",
+    "   324423 53",
+    "   3411423323",
+    "    344322303",
+    "     33211313",
+    "      3221323",
+    "     32113223",
+    "    32231233",
+    "    3212332",
+    "   32123 21",
+    "  5323   1",
+];
+
+fn veilwing(x: i32, y: i32, t: i32) -> void {
+    o::glow(x, y, 14, o::iris, 60);
+    for (let mut j: i32 = 0; j < 15; j += 1) {
+        for (let mut i: i32 = 0; wing[j][i] != '\0'; i += 1) {
+            let p: c8 = wing[j][i];
+            if (p == ' ') {
+                continue;
+            }
+            let mut ink: i32 = 0x4c2bb1;
+            if (p == '0') {
+                ink = o::night;
+            } else if (p == '2') {
+                ink = 0x9465ef;
+            } else if (p == '3') {
+                ink = 0x5ed4fe;
+            } else if (p == '4') {
+                ink = o::honey;
+            } else if (p == '5') {
+                ink = o::white;
+            }
+            let yy: i32 = y + j - 7 + o::wave(t, 12 - i) / 4;
+            s::dot(x - 12 + i, yy, ink);
+            s::dot(x + 12 - i, yy, ink);
+        }
+    }
+    for (let mut j: i32 = 0; j < 9; j += 1) {
+        s::dot(x + o::wave(t + j * 3, 2), y + 4 + j, o::aqua);
+    }
+}
+
+let whale: c8*[13] = [
+    "                43   33",
+    "             332233233",
+    "         333322222232  ",
+    "       332222222122222  3",
+    "     33222242211111222332",
+    "    32225022222122112222",
+    "   322220022111111112233",
+    "  53222222222222321111123",
+    "   111222222111123322111",
+    "   53311111112333322122",
+    "    33553333532111112",
+    "      3333333322221",
+    "          22221",
+];
+
+fn lantern(x: i32, y: i32, t: i32) -> void {
+    o::glow(x, y, 14, o::rose, 52);
+    for (let mut i: i32 = 0; i < 13; i += 1) {
+        stripe(x - 13, y - 5 + i, whale[i], 0x592666, 0xb34473, 0xff8561);
+    }
+    let swing: i32 = o::wave(t, 2);
+    for (let mut i: i32 = 0; i < 9; i += 1) {
+        s::dot(x - 3 - i, y - 2 - i + i * i / 13 + swing, o::honey);
+    }
+    o::glow(x - 11, y - 5 + swing, 5, o::honey, 140);
+    o::star(x - 11, y - 5 + swing, o::honey);
+}
+
+pub fn guardian(zone: i32, x: i32, y: i32, t: i32) -> void {
+    let cy: i32 = y + o::wave(t / 2, 2);
+    if (zone == 0) {
+        chime(x, cy, t);
+    } else if (zone == 1) {
+        veilwing(x, cy, t);
+    } else {
+        lantern(x, cy, t);
+    }
+}

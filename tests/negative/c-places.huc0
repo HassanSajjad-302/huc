@@ -1,0 +1,13 @@
+module negative.c_places;
+extern "C" {
+    struct S {
+        volatile unsigned int x : 3;
+        _Atomic int atomic;
+    };
+    int forbidden(_Atomic int);
+}
+fn read(p: c::struct_S*) -> void {
+    p->x;             //~ err-c-type
+    p->atomic;        //~ err-c-type
+    c::forbidden(1);  //~ err-c-type
+}

@@ -1,0 +1,9 @@
+module negative.operands;
+fn bad(v: i32) -> void {
+    let mut x: u8 = 0;
+    x >>= 8;                   //~ err-literal-shift
+    x <<= 1.5;                 //~ err-operator
+    [true, v];                 //~ err-common-type
+    [null];                    //~ err-array-literal
+    let f: fn() -> u32 = source_line; //~ err-intrinsic-name
+}

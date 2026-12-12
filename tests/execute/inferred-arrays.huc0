@@ -1,0 +1,16 @@
+module native.array_types;
+
+fn get(a: u8[2][2]) -> u8 { return a[1][1]; }
+fn select(c: bool) -> u16[2] {
+    return c ? [300, 400] : [500, 600];
+}
+fn main() -> i32 {
+    let small: u8 = 2;
+    if ([1, small, 255][2] + 1 != 0) { return 1; }
+    if ([small, 256u16, 300][2] != 300) { return 2; }
+    if ([[1, 2], [3, 4]][1][0] != 3) { return 3; }
+    if ([null, &small][1] != &small) { return 4; }
+    if (get([[1, 2], [3, 4]]) != 4) { return 5; }
+    if (select(false)[1] != 600) { return 6; }
+    return 0;
+}

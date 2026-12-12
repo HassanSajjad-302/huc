@@ -1,0 +1,9 @@
+module golden.answer;
+
+fn increment(x: i32) -> i32 {
+    return x + 1;
+}
+
+fn main() -> i32 {
+    return increment(41) - 42;
+}

@@ -1,0 +1,28 @@
+module tests.debug.hierarchy;
+
+struct [base] Header {
+    let id: i32;
+    fn [fieldwise] init(&mut self, id: i32);
+}
+
+struct Node : Header {
+    let weights: i32[2];
+    let next: Node*;
+    let [bits(4)] mut count: i32;
+    fn init(&mut self, id: i32, next: Node*)
+        : Header(id), weights = [8, 13], next = next, count = -3 {}
+}
+
+fn inspect(node: Node*) -> i32 {
+    let n: i32 = node->next->id;
+    {
+        let sum: i32 = n + node->weights[1];
+        return sum;
+    }
+}
+
+fn main() -> i32 {
+    let tail: Node = Node(29, null);
+    let item: Node = Node(17, &tail);
+    return inspect(&item) - 42;
+}

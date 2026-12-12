@@ -1,0 +1,24 @@
+module native.bit_defaults;
+
+struct [pack(1)] Flags {
+    let [bits(4)] mut low: u32;
+    let [bits(3)] mut zero: u32;
+    let [bits(1)] mut high: bool;
+
+    fn [fieldwise] init(&mut self, low: u32, high: bool);
+}
+
+struct Pair {
+    let tag: u8;
+    let mask: Flags;
+    let limit: u8;
+
+    fn [fieldwise] init(&mut self, tag: u8, mask: Flags, limit: u8);
+}
+
+fn main() -> i32 {
+    let mut x: Pair = Pair(42, Flags(11, true), 96);
+    if (x.mask.low != 11 || x.mask.zero != 0 || !x.mask.high) { return 1; }
+    if (x.tag != 42 || x.limit != 96) { return 2; }
+    return 0;
+}

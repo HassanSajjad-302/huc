@@ -1,0 +1,6 @@
+module negative.expansion;
+
+fn a() -> i32;
+fn [inline] b() -> i32 { return a(); } //~ err-inline-required
+fn [inline] a() -> i32 { return b(); }
+fn [inline] again() -> void { again(); } //~ err-inline-required

@@ -1,0 +1,15 @@
+module native.strict;
+fn main() -> i32 {
+    let x: u64 = 18446744073709551615;
+    if (-1 >= x || 1i64 > x || x == -1i64) { return 1; }
+    let y: u8 = 100000000000000000000000000000000000000 * 2
+                - 200000000000000000000000000000000000000 + 42;
+    if (y != 42 || y >= 300) {return 2;}
+    let widened: u32 = 255u8 + 1u8;
+    if (widened != 0) {return 3;}
+    let a: f32 = 1.00000011920928955078125;
+    let b: f32 = 0.99999988079071044921875;
+    let product: f32 = a * b - 1.0;
+    if (product != 0.0) {return 4;}
+    return 0;
+}

@@ -1,0 +1,32 @@
+module visibility;
+
+import chart;
+import dive;
+import field;
+import screen;
+
+// Two successive amber lights in the center lane. The first light's catch
+// effect still overlaps the second as it approaches the ray's nose.
+fn main() -> i32 {
+    let mut r: dive::Run;
+    r.start(12345, 2);
+    r.zone = 2;
+    r.enter(dive::guardian);
+    let mut note: chart::Beat;
+    note.lane = 2;
+    note.light = 1;
+    r.light = 1;
+    r.route.beats[0] = note;
+    r.route.beats[1] = note;
+    r.until = 1;
+    r.step();
+    while (r.index == 1) {
+        // A complete frame per tick lets the test inspect each symbol in
+        // plain monochrome without a terminal emulator or a real-time clock.
+        screen::size(80, 24);
+        field::show(&r, false);
+        screen::present();
+        r.step();
+    }
+    return 0;
+}

@@ -1,0 +1,21 @@
+module warnings.bytes;
+fn load() -> void {
+    let [align(8)] mut bytes: u8[16];
+    let first: mut u64* = ptr_as<mut u64*>(&bytes[0]);
+    *first = 7;
+    *(first + 1) = 8;
+    *(first + 2) = 9;                       //~ warn-byte-slot
+    init_at(ptr_as<mut u64*>(&bytes[4]), 0); //~ warn-byte-slot
+    let bad: u64* = ptr_as<u64*>(&bytes[12]);
+    let value: u64 = *bad;                  //~ warn-byte-slot
+    drop_at(ptr_as<mut u64*>(&bytes[16]));   //~ warn-byte-slot
+    let weak: u8[16] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let read: u64 = *ptr_as<u64*>(&weak[4]);
+}
+fn bounds() -> void {
+    let mut a: i32[4];
+    let end: i32* = &a[4];
+    let after: i32* = &a[5];  //~ warn-array-bounds
+    let before: i32* = &a[-1]; //~ warn-array-bounds
+    let x: i32 = a[4];         //~ warn-array-bounds
+}

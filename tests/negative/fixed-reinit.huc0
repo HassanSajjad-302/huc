@@ -1,0 +1,23 @@
+module negative.fixed_reinit;
+fn nested() -> i32 {
+    let [noinit] x: i32;
+    x = (x = 1);                     //~ err-fixed-reinit
+    return x;
+}
+fn conditional(b: bool) -> i32 {
+    let [noinit] y: i32;
+    y = b ? (y = 1) : 2;             //~ err-fixed-reinit
+    return y;
+}
+fn sequential() -> i32 {
+    let [noinit] z: i32;
+    z = 1;
+    z = 2;                           //~ err-fixed-reinit
+    return z;
+}
+fn separate() -> i32 {
+    let [noinit] first: i32;
+    let [noinit] second: i32;
+    first = (second = 12);
+    return first + second;
+}

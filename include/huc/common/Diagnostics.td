@@ -334,7 +334,7 @@ def err_type_mismatch : Error<
 def err_void_value : Error<
     "'{operation}' returns void and cannot supply a value">;
 def err_literal_kind : Error<
-    "a {kind} literal cannot supply '{type}'",
+    "cannot use this {kind} literal as '{type}'",
     [note_required_type]>;
 def err_literal_range : Error<
     "value {value} does not fit '{type}'",

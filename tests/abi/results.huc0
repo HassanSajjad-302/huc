@@ -1,0 +1,142 @@
+module abi.results;
+import costs.results as probe;
+
+extern "C" {
+    bool table_events(const char *);
+    int weigh_count(void);
+    void matrix_init(float *);
+    bool check_scale(const float *, const float *, float);
+    void stamp(unsigned char *);
+    int stamp_count(void);
+}
+
+// I and D construct and destroy a nonempty table, E and d an empty one.
+// S records the scan and F the fill. Each scope checks the returned owner too.
+fn tables() -> i32 {
+    {
+        let t: probe::Table = probe::make_table(23);
+        if (t.len != 23) { return 1; }
+    }
+    if (!c::table_events("IFD")) { return 2; }
+    {
+        let t: probe::Table = probe::make_table_unmarked(41);
+        if (t.len != 41) { return 3; }
+    }
+    if (!c::table_events("IFD")) { return 4; }
+    {
+        let t: probe::Table = probe::parse("x");
+        if (t.len != 8) { return 5; }
+    }
+    if (!c::table_events("ISFD")) { return 6; }
+    {
+        let t: probe::Table = probe::parse_unmarked("x");
+        if (t.len != 8) { return 7; }
+    }
+    if (!c::table_events("ISFD")) { return 8; }
+
+    // Replacement drops the old table first. An early return constructs
+    // the empty result before the old local goes out of scope.
+    {
+        let t: probe::Table = probe::parse("");
+        if (t.cap != 0) { return 9; }
+    }
+    if (!c::table_events("ISDEd")) { return 10; }
+    {
+        let t: probe::Table = probe::parse_unmarked("");
+        if (t.cap != 0) { return 11; }
+    }
+    if (!c::table_events("ISEDd")) { return 12; }
+    return 0;
+}
+
+fn sums() -> i32 {
+    let lengths: i32[8] = [-3, 0, 1, 2, 3, 31, 256, 1025];
+    for (let mut i: usize = 0; i < 8; i += 1) {
+        let n: i32 = lengths[i];
+        let count: i32 = n > 0 ? n : 0;
+        let mut total: i64;
+        let mut bits: i64;
+        for (let mut j: i32 = 0; j < n; j += 1) {
+            total += as<i64>(j) * 3 - 7;
+            bits ^= as<i64>(j);
+        }
+        let x: probe::Sum = probe::sum(n);
+        if (c::weigh_count() != count || x.a != total || x.b != count || x.c != bits) {
+            return 13;
+        }
+        let y: probe::Sum = probe::sum_unmarked(n);
+        if (c::weigh_count() != count || y.a != total || y.b != count || y.c != bits) {
+            return 14;
+        }
+    }
+    return 0;
+}
+
+fn matrices() -> i32 {
+    let mut m: probe::Matrix = probe::Matrix();
+    c::matrix_init(&m.e[0]);
+    let factors: f32[5] = [2.5, -1.0, 0.5, 0.0, -0.0];
+    for (let mut i: usize = 0; i < 5; i += 1) {
+        let k: f32 = factors[i];
+        let x: probe::Matrix = probe::scale(&m, k);
+        if (!c::check_scale(&m.e[0], &x.e[0], k)) { return 15; }
+        let y: probe::Matrix = probe::scale_unmarked(&m, k);
+        if (!c::check_scale(&m.e[0], &y.e[0], k)) { return 16; }
+    }
+    return 0;
+}
+
+struct [virtual] Source {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] load(&self) -> probe::Block { return probe::make_block(0); }
+}
+
+struct Derived : Source {
+    fn [fieldwise] init(&mut self);
+    fn [override] load(&self) -> probe::Block { return probe::make_block(23); }
+}
+
+type Load = fn [virtual] (Source*) -> probe::Block;
+
+fn [noinline] through_slot(load: Load, src: Source*) -> probe::Block {
+    return load(src);
+}
+
+struct Stamp {
+    let slot: mut u8*;
+    fn [fieldwise] init(&mut self, slot: mut u8*);
+    fn drop(&mut self) -> void {
+        c::stamp(self.slot);
+    }
+}
+
+// After ordinary relocation, the guard may initialize a byte in the
+// vacated local. That store must not change the caller's result.
+fn [noinline] guarded(seed: i32) -> probe::Block {
+    let mut b: probe::Block = probe::make_block(seed);
+    let guard: Stamp = Stamp(&b.bytes[0]);
+    return b;
+}
+
+fn main() -> i32 {
+    let t: i32 = tables();
+    if (t != 0) { return t; }
+    let s: i32 = sums();
+    if (s != 0) { return s; }
+    let m: i32 = matrices();
+    if (m != 0) { return m; }
+
+    let a: probe::Block = probe::make_block(7);
+    let b: probe::Block = probe::make_block_unmarked(19);
+    let protected: probe::Block = guarded(11);
+    let derived: Derived = Derived();
+    let via_slot: probe::Block = through_slot(Source::load, &derived);
+    if (c::stamp_count() != 1) { return 17; }
+    for (let mut i: i32 = 0; i < 4096; i += 1) {
+        if (a.bytes[i] != as<u8>(7 + 3 * i)) { return 18; }
+        if (b.bytes[i] != as<u8>(19 + 3 * i)) { return 19; }
+        if (protected.bytes[i] != as<u8>(11 + 3 * i)) { return 20; }
+        if (via_slot.bytes[i] != as<u8>(23 + 3 * i)) { return 21; }
+    }
+    return 0;
+}

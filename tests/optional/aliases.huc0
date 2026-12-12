@@ -1,0 +1,22 @@
+module optional.aliases;
+
+extern "C" { void free(void *); }
+
+struct Buffer {
+    let mut data: mut u8*;
+    fn [fieldwise] copy(&self) -> Buffer; //~ warn-shallow-copy
+    fn drop(&mut self) -> void { c::free(self.data); }
+}
+
+struct Node {
+    let mut link: Node*;
+    fn init(&mut self) {
+        self.link = &self;                 //~ warn-self-address
+    }
+    fn drop(&mut self) -> void {}
+}
+fn return_node() -> Node {
+    let mut node: Node = Node();
+    return node;                           //~ warn-self-relocation
+}
+fn direct() -> Node { return Node(); }
