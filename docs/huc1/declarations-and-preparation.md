@@ -15,8 +15,9 @@ placement. It is not a pending proposal.
   until its body has been processed and every type it holds inline is
   complete. Compile-time work that needs its layout or value properties
   before then is an error. No answer is guessed (section 2).
-- **Declare before use.** As in C++, a name can be used only after its
-  declaration. A generic body sees only the names declared above it. Its
+- **Declare before use.** Ordinary names require prior declarations.
+  Labels are visible throughout their prepared block. A generic body
+  sees only the outside names declared above it. Its
   point of call adds only its arguments, their members, and specializations.
   Forward declarations of structures, functions, methods, and generic
   families let code use something defined later. Printed specializations
@@ -60,8 +61,13 @@ forwarding in constructors is a separate topic.
 
 ## 2. Incomplete and complete types
 
-A structure has one identity from its first declaration on. As in C++, it is
-first incomplete and then complete:
+Structures and [native unions](huc1-specification.md#584-native-unions)
+keep one identity from their first declaration. A union completes
+when its body and all its inline member layouts are complete.
+Apply the same forward, recursion and layout-query rules as for
+structures. Unions have no methods, bases or `impl` blocks.
+
+For structures the following definitions apply.
 
 - An **incomplete type** is a structure that is declared but not complete:
   after a forward declaration (section 3.2) and before its definition, or
@@ -99,21 +105,23 @@ recursive-layout error.
 | Use of `Node` | Rule |
 |---|---|
 | `Node*`, `mut Node*`, pointer chains, pointer fields, type aliases, and function declarations taking or returning `Node` | Always allowed |
-| A type query about `Node*` | Always allowed: the pointer type is complete |
+| Size, alignment or a type property of `Node*` | The pointer type is complete. `offset_of` needs a record type |
 | An inline `Node` field, or an array of `Node` | Allowed; the containing type completes only after `Node` |
-| Naming a field or method of `Node` | Only after that member's declaration (section 3.1) |
+| Ordinary access to a field or method of `Node` | Only after that member's declaration (section 3.1) |
+| `offset_of<Node>(.field)` in an ordinary expression | `Node` must already be declared. The path may wait for completion. Keep the concrete query in HUC0 (section 2.2) |
 | Runtime code that constructs, copies, relocates, or destroys a `Node`, or does arithmetic on `Node*` | Checked after preparation; an error if `Node` never becomes complete |
 | Compile-time evaluation of those operations | Only once `Node` is complete |
-| A type query about `Node` during preparation | Only once `Node` is complete |
+| A query about `Node` whose result is needed during preparation | Only once `Node` is complete |
 
 Naming `Node` in a generic argument is not an error. Preparing the generic
 body is an error if it needs facts about `Node` that are not yet known.
 
 ### 2.2 Queries need a complete type
 
-The six type queries, `size_of`, `align_of`, `is_basic`, `is_relocatable`,
-`is_copyable`, and `is_default_initializable`, need a complete operand when
-they are evaluated during preparation. There is no provisional answer:
+When preparation needs the result of a
+[type query](huc1-specification.md#53-layout-and-property-queries),
+the type must be complete at that point.
+Even the offset of the first field requires the whole layout.
 
 ```huc
 struct Node {
@@ -125,15 +133,19 @@ struct Node {
 }
 ```
 
-This holds even if `Node` has already declared `copy`. Some answers may be
-known early, but the rule makes no exceptions for them.
+This holds even if `Node` has already declared `copy`. Replacing the
+condition with `offset_of<Node>(.value) == 0` fails for the same
+reason. An answer that appears obvious cannot bypass completion.
 
 Runtime code is checked after preparation for facts that need a complete
 type. This extends HUC1 specification section 5.3's rule for queries left in runtime code.
 So an inline method may construct, copy, or destroy its own type, as the
-`copy` method of `SelfLinked` does in HUC0 specification section 6.13. What fails is
-preparation-time work in the method that needs facts about its incomplete
-type:
+`copy` method of `SelfLinked` does in HUC0 specification section 6.13.
+For an [`offset_of`](huc1-specification.md#field-offsets) in such
+code, resolve the field path when the structure or union completes. Print
+the query with its concrete type and path. Preparation fails if
+the method needs facts about its incomplete type in either of
+the following cases.
 
 - an `if1` or `let1` query about it;
 - a request for a generic helper whose body runs such a query, such as a
@@ -155,10 +167,24 @@ known so far. Facts that need a complete type remain errors (section 2.2).
 
 ### 3.1 Declare before use
 
-A name can be used only after its declaration (HUC0 specification section 2.2). The
-rule covers every name: structures, functions, globals, and members. To use
-something defined later, declare it first (sections 3.2 and 3.3, and
+Ordinary names require a declaration before use (HUC0 specification section 2.2).
+This includes types, functions, globals and members. Within an enum,
+only a qualified reference to an earlier member can supply an alias or
+the starting value for an offset. To use a function, structure or union
+defined later, declare it first (sections 3.2 and 3.3, and
 section 4.1 for methods), or move its definition up.
+
+An ordinary global can name its own storage to form a
+[constant address](huc1-specification.md#585-constant-initializers).
+For a selected generic global, bind the self-link to that concrete
+object as soon as its type is known. An inferred type cannot depend
+on reading the object being initialized. This exception gives no
+access to later declarations, including those inserted later.
+
+Labels follow [block-wide lookup](huc1-specification.md#582-labels-after-preparation)
+after selection and insertion. A later label may resolve an earlier
+`goto`. It cannot make a jump over a binding legal. Check the bindings
+of the prepared body, including generated declarations.
 
 ```huc
 fn report() -> i32 {
@@ -173,14 +199,16 @@ fn compute() -> i32 {
 The error should suggest a forward declaration. Runtime and compile-time
 code use the same declaration order.
 
-- **Members.** A field, method, or static function can be named only after
-  its declaration. An inline method sees the members declared above it.
+- **Members.** Ordinary access requires an earlier declaration of
+  the field, method or static function. An inline method can use
+  `self.value` only after `value` is declared. The field path of a
+  pending `offset_of` is resolved with the layout (section 2.2).
   Code after the structure body, including its `impl` blocks, sees every
   member that the body declares. A method that only an `impl` defines is
   declared at its own header, so only code below it can name it
-  (section 4.4). Inside a method, members are reached only through the
-  receiver `self`, as in `self.value`. A bare name never finds a member
-  (section 4.5).
+  (section 4.4). Read a field of the receiver through `self`, as in
+  `self.value`. An `offset_of` path uses the type alone. A bare name
+  never finds a member (section 4.5).
 - **Generic bodies.** Like an ordinary body, a generic body sees only the
   outside names declared above its definition, in its own lookup
   environment (compilation model, section 6.3). Its definition is the
@@ -259,7 +287,8 @@ A generic has two contexts. Neither is a new scope or a new generic argument:
   supplies it. It determines which of that type's members and completion
   facts are available to operations that depend on the argument. This covers
   field access, method and static-member lookup, construction, and type
-  queries such as `size_of<T>()` and `align_of<T>()`, for HUC and foreign types.
+  queries such as `size_of<T>()`, `align_of<T>()` and
+  `offset_of<T>(.field)`, for HUC and foreign types.
 
 For example, `value->measure()` on a parameter of type `T*` uses `T`'s
 completeness context. A free call `measure(value)` still looks up `measure`
@@ -269,9 +298,11 @@ call does not import the caller's outside names into the method.
 
 This is not a requirement that a whole type be complete for every member
 call. A method needs its declaration; a layout query needs a complete type.
-The stage rules of section 2 still apply: runtime checks on HUC types may
-wait where specified, but preparation-time queries may not. Foreign-type
-operations never wait for a later C block (C staging section 1).
+Apply section 2 at each request. An `offset_of<T>(.field)` left
+in ordinary code may wait for a native HUC layout. A `let1`
+initializer or `if1` condition needs the offset at the request.
+Foreign-type operations never wait for a later C block
+(C staging section 1).
 
 Each supplied type keeps its view when forwarded through another generic.
 Pointers, arrays, aliases, and dependent types preserve the relevant views
@@ -328,6 +359,10 @@ A definition, if any, is in the same file as the forward declaration. A forward
 declaration may be repeated. It takes no attributes and no base clause, and all
 declarations of one type have the same visibility. A structure family can be
 forward-declared too, such as `struct Forest<T: auto>;` (section 3.3).
+
+These rules also cover `union U;`. Only a union definition can
+complete it. An ordinary union can be a type argument to an
+existing family. There is no union family syntax.
 
 ### 3.3 Function and family forward declarations
 
@@ -815,6 +850,12 @@ fn __huc_twice_i32(value: i32) -> i32 {
 ```
 
 ## 4. Method bodies in `impl` blocks
+
+A complete closed enum can have ordinary methods and static functions
+in an `impl` in the same namespace and file. They share the enumerators'
+namespace and become visible at their headers. HUC1 adds no lifecycle
+declarations to an enum. The structure-specific rules below apply to
+structures only.
 
 ```huc
 struct Node {

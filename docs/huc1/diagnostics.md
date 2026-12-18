@@ -53,6 +53,41 @@ shows a repair with `if1`.
 
 ## Shared diagnostics
 
+For [labels, jumps and switches](../huc0/diagnostics.md#labels-jumps-and-switches),
+check the prepared blocks after insertion. Point to both conflicting
+declarations or cases, or to the jump, target and any binding it skips.
+For each generated location include [note-insertion](#note-insertion)
+and identify the generating iteration. A discarded phase branch supplies
+no target. See the [two-block example](huc1-specification.md#582-labels-after-preparation).
+
+Resolve named loop exits in the prepared function. For a generated
+`break rows;` or `continue rows;`, show the exit and its insertion
+origin. If `rows` resolves to a block or a loop that does not enclose
+the exit, point back to that label, including its origin if generated.
+A discarded `if1` branch supplies no label. A `for1` or `while1`
+provides no ordinary loop target.
+
+Apply the [closed enum checks](../huc0/diagnostics.md#closed-enums) to
+inserted declarations and operands after substitution. A literal with
+no matching enumerator is an error even on an untaken ordinary path.
+Retain the request location when a binder supplied the literal.
+
+Apply the
+[shared bit and offset checks](../huc0/diagnostics.md#bit-reinterpretation-and-field-offsets)
+after substitution. For `bit_as` report both types and target sizes.
+Preserve the source and insertion origin of each `offset_of`
+component. If lookup waits for a HUC layout, report a missing
+field at the first invalid name in the original path.
+
+Apply the [union checks](../huc0/diagnostics.md#native-unions)
+and [constant initializer checks](../huc0/diagnostics.md#constant-initializers)
+after substitution. Show the request or insertion that supplied
+the failing operation or operand. For a selected global, apply
+the same errors and `warn-startup-undefined` as in standalone
+HUC0. For ordinary code executed by the compiler use the
+[evaluator errors](#operations-in-the-evaluator) only on the path
+taken.
+
 The standalone translator and staging use the same runtime checker.
 The links below open the entry with the message, example and remedy.
 In a combined build, present the same warning once at the original
@@ -640,7 +675,7 @@ repeated attributes after insertion.
 
 See
 [inference](huc1-specification.md#52-inference-arrays-and-concrete-output),
-[type queries](huc1-specification.md#53-the-six-type-queries),
+[layout and property queries](huc1-specification.md#53-layout-and-property-queries),
 [type_of](huc1-specification.md#514-type_of) and the conditions for
 adding an init or copy in section
 [5.15](huc1-specification.md#515-declarations-that-huc1-adds-to-a-structure).
@@ -714,9 +749,13 @@ the resulting range in the selected specialization.
 
 > '{query}' requires a complete runtime type at this point
 
-A property query has a non-runtime operand or is executed before the required
-type completes. A pointer property needs the pointer's own completion. A
-runtime layout use may wait where the shared rules allow it.
+A property query has a non-runtime operand or the compiler needs a
+query result before the type completes. A pointer property needs the
+pointer's own completion. A query in an ordinary expression may
+wait for a declared HUC structure or union to complete. This includes a
+[field offset](huc1-specification.md#field-offsets). For a generic
+request that supplies an incomplete view, see
+[err-completion-context](#err-completion-context).
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
@@ -934,6 +973,17 @@ Apply the
 to actual calls, including generated bodies. Stop at a reached failure. An
 untaken ordinary branch can still contain a source error.
 
+When an executed `enum_as` produces an unnamed value, or an executed
+read encounters one, stop evaluation with `err-eval-enum`. Show the
+value, the enum type and the
+[evaluation trace](#origins-and-evaluation-notes). Its entry in the
+message catalog is pending.
+
+> value {value} names no member of '{type}' during compiler execution
+
+For a computed input the check applies only to the path taken. A
+generated runtime conversion has no implicit membership test.
+
 ### err-user
 
 > {message}
@@ -959,8 +1009,19 @@ The discarded branch for `Count == 64` reports nothing.
 
 > compiler execution reached 'panic'
 
-A reached panic stops evaluation at that expression. A runtime panic
-terminates the program instead.
+The specified message is `evaluated code would cause a fatal runtime error`.
+The quote above reflects the current message catalog.
+
+Report this at the executed expression that would cause a
+[fatal runtime error](../huc0/huc0-specification.md#65-destruction-order),
+for example an indirect call to an abstract method during construction.
+Stop the evaluation and show the call trace. An unselected branch does
+not trigger the diagnostic.
+
+A function named `panic` follows its own definition. For example,
+`@panic()` can return 7. An executed foreign call gives
+[err-eval-body](#err-eval-body), and a reached `compiler::error` gives
+[err-user](#err-user).
 
 **Notes** [note-evaluation](#note-evaluation)
 
@@ -1020,7 +1081,8 @@ identities instead.
 
 A byte pointer reads the representation of a different object type. Reading
 real `u8` or `c8` elements and using typed objects built in byte storage
-follow their own rules.
+follow their own rules. For equal-sized numeric representations, use
+[`bit_as`](huc1-specification.md#583-bit-reinterpretation-and-field-offsets).
 
 **Notes** [note-evaluation](#note-evaluation)
 
@@ -1038,8 +1100,13 @@ in an `if1` condition or an `@` argument. Use `source_line()` or
 
 > {operation} overflows '{type}' during compiler execution
 
-The target signed type cannot represent the result, for example adding one to
-the maximum `i32`. Target-width unsigned arithmetic wraps.
+Signed arithmetic exceeds the target type's range, for example adding
+one to the maximum `i32`. Also report this at an executed
+[floating-to-integer conversion](../huc0/huc0-specification.md#55-casts)
+if the operand is nonfinite or its truncated value is out of range.
+For example, `as<u8>(255.99)` yields 255 and `as<u8>(256.0)` fails.
+Target-width unsigned arithmetic wraps and integer narrowing keeps
+the low bits.
 
 **Notes** [note-evaluation](#note-evaluation)
 
@@ -1184,7 +1251,9 @@ storage writable.
 
 An executed scalar read reaches unwritten bytes, for example after a flag was
 set on `[noinit]` storage. An eligible representation transfer can carry
-unwritten data without reading the scalar.
+unwritten data without reading the scalar. An executed `bit_as` needs
+every bit. For `bit_as<u32>(bytes)` on a partly written `u8[4]`, point
+to the operand and identify the first unwritten element.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-evaluation](#note-evaluation)
@@ -1195,7 +1264,11 @@ unwritten data without reading the scalar.
 
 An operation needs a value in an inactive slot, including a field moved out
 through a pointer. A valid scalar store may start a lifetime. Raising an
-active flag creates no value.
+active flag creates no value. This also covers an inactive union
+member and an attempted store through an unbuilt HUC structure
+or array of HUC structures inside a union. Report an unreadable
+element of a live member as [err-eval-unwritten](#err-eval-unwritten)
+when it has no written value in the current lifetime.
 
 **Notes** [note-moved](../huc0/diagnostics.md#note-moved),
 [note-ended](../huc0/diagnostics.md#note-ended),
@@ -1208,6 +1281,11 @@ active flag creates no value.
 An explicit or implicit cleanup reaches an object that was moved, ended or
 never built. Use the actual slot on the executed path, including a manually
 emptied local whose flag is still true.
+
+In the [union owner](../huc0/huc0-specification.md#412-native-unions),
+`value.data = value.data;` with `text` live leaves the tag set and
+the union empty. Diagnose the executed `drop_at` in `Value.drop` and
+point back to the store, even with warnings disabled.
 
 For `self.buffer = grow(old self.buffer);` the error occurs before
 `grow` runs. When an earlier call rebuilds the field before cleanup,
@@ -1256,7 +1334,7 @@ extracted field does restore that field. See
 > cannot relocate '{owner}' with a live non-relocatable '{type}' payload
 
 An executed transfer would move a live address-dependent payload hidden in an
-inline byte array. Keep the owner stable or remove the payload first.
+inline byte array or union. Keep the owner stable or remove the payload first.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-evaluation](#note-evaluation)

@@ -560,7 +560,10 @@ rejected. Section 9.5 says which files may write specializations.
 
 ### 6.5 Forward references do not bypass the dependency boundary
 
-Names require declarations before use. A forward declaration permits recursion:
+Module-level names require declarations before use. Within a function,
+[labels](huc1-specification.md#582-labels-after-preparation) have block
+scope and cannot cross module boundaries. A forward declaration permits
+recursion.
 
 ```huc
 module app.math;
@@ -1203,6 +1206,11 @@ evaluations. Reusing a declaration identity is not reusing a call result.
 The same identity rule applies to concrete generic types and generic
 variables. A module-scope generic variable specialization has one runtime
 object; a function-local specialization follows its normal runtime lifetime.
+
+A [self-link](huc1-specification.md#585-constant-initializers) in
+a selected global binds to that single runtime object. Forming the
+address emits a reference to its concrete name. It neither evaluates
+the initializer again nor exposes a runtime address to compiler code.
 
 ### 9.3 A later specialization cannot change an earlier selection
 

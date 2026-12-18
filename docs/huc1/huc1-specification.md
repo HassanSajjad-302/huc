@@ -410,6 +410,11 @@ initializers, inline values versus raw-pointer forms, pointee permissions,
 and slot mutability. The family name is not itself a runtime variable; only a concrete
 request such as `counter<true>` denotes one.
 
+A [self-link](#585-constant-initializers) in the selected inner
+global names the storage of that concrete declaration. Once its
+type is known, forming its address requests no new specialization.
+The exception applies only to module-level runtime storage.
+
 **Attributes.** Only the inner ordinary `let` carries attributes:
 
 ```huc
@@ -481,8 +486,10 @@ is never called. A method is encountered when its structure or impl body is
 processed. In a deferred type requested only for compiler use, methods and
 constructors belong to that compiler preparation, not separate runtime roots.
 A `fn` inside an unselected phase body is still skipped with that
-body. Names must already be declared; only runtime checks requiring complete
-type facts may wait. Compiler-stage work is not postponed until a runtime call.
+body. Ordinary names must already be declared. Resolve jumps once the
+prepared body is complete (section 5.8.2). Runtime checks requiring
+complete type facts may wait. Compiler-stage work is never postponed
+until a runtime call.
 
 ### 1.6 Compile-time control flow and insertion contexts
 
@@ -572,9 +579,18 @@ for1 (let1 mut index: usize = 0; index < 3; index += 1) {
 The index and loop control disappear during preparation. The output contains
 three calls with the arguments `0`, `1`, and `2`, not a runtime loop.
 
+A label may prefix only an ordinary statement. To label generated
+statements as a group, write `label work: { #make_work(); }`. Reject
+a label directly on `let1`, a deferred declaration, a phase-control
+item, an `@` item or an insertion. Ordinary `goto` can neither skip nor
+repeat preparation. A `for1` or `while1` supplies no enclosing loop
+for an ordinary `break` or `continue`, named or unnamed. Resolve
+these exits in the [prepared body](#582-labels-after-preparation).
+
 There are no `if2`, `for2`, or `while2` keywords. In a function executing in
 the compiler, or an `@` or `#` operand, ordinary `if`, `for`, and
-`while` already execute in the compiler environment.
+`while` already execute in the compiler environment. The same holds
+for ordinary `switch` and `goto` in a function executed by the compiler.
 
 ### 1.7 Generic functions: residual and forced call modes
 
@@ -605,9 +621,10 @@ let selected: i32 = choose<i32, true>(runtime_left, runtime_right);
 
 The phase arguments and concrete runtime argument types determine the
 specialization. In program mode, ordinary parameters are typed symbolic
-expressions and remain runtime inputs. Ordinary `if`, `for`, and `while` that
-depend on them remain in the generated `fn`. Compile-time control uses only compiler
-values and is resolved while the function body is prepared.
+expressions and remain runtime inputs. Ordinary `if`, `switch`, `for`
+and `while` that depend on them remain in the generated `fn`.
+Compile-time control uses only compiler values and is resolved while
+the function body is prepared.
 
 Prefixing the call with `@` instead requires complete compile-time evaluation:
 
@@ -1288,7 +1305,10 @@ expression-bound parameter is not a read (section 1.7.1). The binding-kind query
 can inspect a parameter's metadata during preparation, not its value or text.
 A result flowing into residual runtime code must have an exact HUC0
 representation, such as a scalar, boolean, floating value, or string literal
-accepted at that location. A function value has one: it prints as the name
+accepted at that location. A floating value whose bits cannot survive
+a literal prints with [`bit_as`](#583-bit-reinterpretation-and-field-offsets).
+A closed enum value prints as a qualified enumerator (section 5.8.1).
+A function value prints as the name
 of its function or method, with a cast when needed, or as `null`
 (sections 5.12.5 and 5.12.6). Compiler handles, `compiler::Code` values,
 compiler-only structures, and pointers to compile-time objects, including
@@ -1397,6 +1417,13 @@ Residualization removes the phase mechanism itself:
 
 - unnumbered HUC0 syntax passes through after any selected nested phase
   constructs have been processed;
+- native unions keep their typed members and explicit alignment.
+  Addresses in global initializers keep their symbols and paths.
+  Sections 5.8.4 and 5.8.5 give the checks;
+- enum declarations retain their representation, member order and
+  explicit aliases. Preserve labels, the names on loop exits and the
+  block boundaries that determine their scopes, including separate
+  switch arms (section 5.8);
 - generic structure, function, and variable requests become concrete declarations
   and references;
 - generic family declarations, phase control, compiler-only declarations, `import1`,
@@ -1428,6 +1455,15 @@ A concrete family specialization is identified by:
 - the target ABI and enabled language features;
 - hashes of imported or reflected declarations on which selection or preparation
   depended.
+
+A closed enum value contributes the enum's nominal identity and its
+representation value. Two names for one value select the same
+specialization. Equal representations from distinct enums remain distinct.
+
+A floating phase argument contributes its type and exact target bits.
+For example, `bit_as<u32>` can distinguish `0.0f32` from `-0.0f32`
+and distinguish two NaN payloads. A specialization must preserve
+those distinctions.
 
 A function value bound to a phase argument is part of the key, like any
 other phase argument. Its kind is part of it too: an exact implementation
@@ -1543,7 +1579,8 @@ the object-model design remains separate.
 A future member-list query returns a snapshot: additions during iteration do
 not change that list; querying again observes the then-known members. An
 incomplete-type snapshot exposes only known declarations, never guessed layout
-or value properties. All six existing type queries still require completion.
+or value properties. The queries in
+[section 5.3](#53-layout-and-property-queries) still require completion.
 
 A later compiler-library specification is expected to expose immutable
 semantic snapshots and stable IDs for concepts such as:
@@ -1720,8 +1757,9 @@ site:
 - A module path in inserted text is a canonical module name. Import aliases
   are not consulted for it, even aliases declared at the `#` site, so a
   builder writes `library::output::record`, not `output::record`. The module
-  must be visible at the `#` site (section 5.1). Locals, fields, methods, and
-  unqualified names follow the normal rules of the insertion site.
+  must be visible at the `#` site (section 5.1). Locals, fields, methods
+  and unqualified names follow the normal rules of the insertion site.
+  Resolve labels within the prepared function (section 5.8.2).
 - Inserted text may name only `pub` declarations of other files. A helper
   that a builder's returned code names must therefore be `pub`. A generic
   body, and a `#` in the builder's own file, are checked in that file and may
@@ -1776,7 +1814,8 @@ no other unmatched braces or partial fragments are accepted.
 The text after the hole follows ordinary control flow; it is not guaranteed
 to execute if the block returns or otherwise jumps past it. Use values with
 `drop` for cleanup that must run when leaving a generated scope normally or
-through `return`, `break`, or `continue`.
+through `return`, `break`, `continue` or an outgoing `goto`. Preserve the block
+that fills the hole when resolving generated labels (section 5.8.2).
 
 For example, a builder can wrap a caller's block in a loop without seeing that
 block, assuming a `Vector` with `size()` and `data()`:
@@ -1962,7 +2001,9 @@ a late import or a foreign `module` section. Process selected items in order;
 deferred bodies remain deferred. Resource limits stop recursive generation.
 The original block in `around` and generated text are checked together.
 
-Names must be declared before use. A compiler call also needs a checked body;
+Ordinary names require prior declarations. Resolve labels over the
+complete prepared block, including labels inserted after their first
+use (section 5.8.2). A compiler call also needs a checked body;
 pending module output cannot satisfy it. Reject conflicting late insertions
 instead of replaying earlier preparation. The printer records resolved call
 targets and emits distinct names for overloads, so changed printed positions
@@ -2026,9 +2067,9 @@ HUC0 specification section 7.3; text generation adds no special loop syntax.
 ([err-user](diagnostics.md#err-user)) and fails the current translation
 when execution reaches it. It accepts exactly one
 compile-time text argument, using the same text forms as the code constructors
-in section 3.2. Its result type is `never` (HUC0 specification section 7.1), like `panic`:
-control does not continue past a reached call. It is a compiler operation, not a
-runtime function or a code value.
+in section 3.2. Its result type is `never` (HUC0 specification section 7.1).
+Control does not continue past a reached call. This compiler operation
+has no runtime definition.
 
 Use it inside `if1` to reject an invalid generic request without a condition
 on the declaration header:
@@ -2055,6 +2096,33 @@ Report the supplied message at the operation's source location, with the
 request site and compiler call/specialization chain. Failing a selected
 specialization does not try another candidate. No HUC0 program is successfully
 produced for a translation that reaches this operation.
+
+**Sharing a check with runtime code.** Suppose the program has declared
+[a reporting function](../huc0/huc0-specification.md#71-runtime-functions)
+`fn panic(message: c8*) -> never`. The same check can use that function
+in the emitted program and report a translation error during evaluation.
+
+```huc
+import1 compiler;
+
+fn checked_count(n: i32) -> i32 {
+    if (n < 0) {
+        if1 (compiler::emitting()) {
+            panic("negative count");
+        } else {
+            compiler::error("negative count");
+        }
+    }
+    return n;
+}
+```
+
+The [mode query](#31-program-mode-and-evaluation-mode) selects the
+operation while preparing the body. The ordinary `if` decides whether
+it runs. Thus `@checked_count(7)` yields 7 and `@checked_count(-1)`
+reports `negative count` with [err-user](diagnostics.md#err-user).
+Writing `@compiler::error` here would run the check during preparation,
+before the ordinary `if` could guard it.
 
 ## 4. Compile-time execution model
 
@@ -2114,7 +2182,10 @@ or alternative declaration is required.
 
 The evaluator supports the runtime language, including:
 
-- `bool`, every integer type, `c8`, `f32`, and `f64`, with `void` results;
+- `bool`, every integer type, `c8`, closed enums, `f32` and `f64`,
+  with `void` results;
+- [native unions](#584-native-unions) with member lifetimes and
+  written parts tracked in compiler storage;
 - structures, Basic and Advanced: construction with `init`, fields, methods,
   `copy`, destructive relocation, `drop`, the `drop` statement, `[noinit]`,
   `[result]`, assignments to `.[active]`, and the checked-use rules of
@@ -2132,24 +2203,62 @@ The evaluator supports the runtime language, including:
 - string literals, as read-only compile-time data;
 - immutable constants with compiler-known values, without accessing runtime
   storage;
-- local mutation where `mut` permits it, ordinary control flow, and recursion.
+- local mutation where `mut` permits it, ordinary control flow including
+  switches and jumps (section 5.8), and recursion.
 
 Integer arithmetic uses HUC's target widths, and unsigned arithmetic wraps.
+Integer narrowing keeps the low bits, exactly as at runtime.
 Floating-point arithmetic is IEEE 754 binary32 or binary64, rounding each
 operation to nearest, ties to even, with no fused or reassociated operations
-(HUC0 specification section 5.2). `size_of` and `align_of` report the target, never the host.
+(HUC0 specification section 5.2). `size_of`, `align_of` and `offset_of`
+use the selected target layout.
+[`bit_as`](#583-bit-reinterpretation-and-field-offsets) uses the
+target's representation and byte order.
+
+When binary `+`, `-`, `*`, `/` or a conversion between `f32` and `f64`
+produces a NaN during compiler execution, use the quiet NaN with
+a clear sign bit and zero payload. Its bits are `0x7fc00000` for `f32`
+and `0x7ff8000000000000` for `f64`. This keeps printed values and
+specialization keys independent of the host for a given target
+(section 1.11). At runtime the same operation may give a different
+NaN (HUC0 specification section 5.2).
+
+Copies, `bit_as`, unary `+` and a floating cast to the same type
+preserve every bit. Unary `-` flips only the sign bit. Apply these
+rules to the value each operation receives, including a NaN from
+an earlier arithmetic operation.
+
+```huc
+let1 x: f32 = bit_as<f32>(0x7fc12345u32);
+let1 negated: u32 = bit_as<u32>(-x);                // 0xffc12345
+let1 sum: u32 = bit_as<u32>(x + 1.0f32);            // 0x7fc00000
+let1 negated_sum: u32 = bit_as<u32>(-(x + 1.0f32)); // 0xffc00000
+```
+
+Round each floating literal directly to its suffixed or inferred type
+before any widening (HUC0 specification sections 3.2 and 5.2.1).
+Preserve subnormals and rounded zeros. For example, `1e-50f32` widened
+to `f64` is still zero, while `1e-50f64` is nonzero. A literal that
+would round to infinity is a type-checking error
+([err-literal-range](../huc0/diagnostics.md#err-literal-range)).
 
 The evaluator checks every executed operation. Each of these is a compile-time
 diagnostic with the evaluation call stack, never host undefined behavior:
 
-- signed overflow, division by zero, and invalid shifts;
+- signed overflow, integer division by zero, and invalid shifts;
+- a [floating-to-integer conversion](../huc0/huc0-specification.md#55-casts)
+  of a nonfinite operand or one whose value after truncation toward
+  zero is outside the destination range;
+- an executed `enum_as` with an unnamed representation or a read of
+  an invalid closed enum value (section 5.8.1);
 - access through a null, dangling, or past-the-end pointer, or an operation
   requiring a live value in a slot whose value was relocated, extracted,
   destroyed, or never built. A plain scalar store through a valid pointer
   can initialize writable storage (HUC0 specification section 4.9.8);
 - pointer arithmetic beyond one past the end of its object or allocation;
 - reading an unwritten scalar, including data that `[noinit]` left
-  unwritten; whole-aggregate representation copies can carry unwritten
+  unwritten, or reinterpreting any unwritten bits with `bit_as`.
+  Whole-aggregate representation copies can carry unwritten
   bytes, but a value that holds a HUC structure that was not built is a
   diagnostic in each whole-value operation: the ordinary copy of a Basic
   value, a `copy` expression, and a relocation
@@ -2179,8 +2288,23 @@ diagnostic with the evaluation call stack, never host undefined behavior:
 - an executed Advanced `take` whose source overlaps its destination, or
   whose source was invalidated by the cleanup of the old destination
   (HUC0 specification section 6.6.1);
-- a reached `panic`. At run time it ends the process
-  (HUC0 specification section 6.5). The compiler reports it and stops there.
+- an executed operation that would cause a
+  [fatal runtime error](../huc0/huc0-specification.md#65-destruction-order).
+  Report [err-eval-panic](diagnostics.md#err-eval-panic) at that expression
+  with the evaluation trace. Stop the evaluation without terminating the
+  compiler process.
+
+**Ordinary calls.** A function named `panic` follows ordinary lookup and
+evaluation rules. For example, the following initializer yields 7.
+
+```huc
+fn panic() -> i32 { return 7; }
+let answer: i32 = @panic();
+```
+
+If a different definition calls a foreign function on the executed path,
+that call gets [err-eval-body](diagnostics.md#err-eval-body). The name
+`panic` cannot intercept a fatal runtime error.
 
 **End pointers.** For an addressable array of length `N`, evaluate
 `&a[i]` by selecting the array and then evaluating the index, once each.
@@ -2212,6 +2336,11 @@ its argument is bound. A right side that reads the old value of its
 destination with no `old` meets a slot that holds no live value. The
 evaluator reports that read, also for a field, an element, and a pointee,
 where a runtime build has no check.
+
+In `dst = as<Base>(source);` for an Advanced destination, destroy the old
+`dst` if active before evaluating the conversion and cleaning up the
+derived parts. In `dst = (old as<Base>(source));` evaluate the conversion
+before selecting `dst`. The same order applies to nested conversions.
 
 An `old` operand that moves an untracked Advanced field leaves ordinary
 cleanup due. If the evaluator reaches that cleanup with the field empty,
@@ -2431,6 +2560,13 @@ features that must disappear before HUC0 is printed.
 A staged source has extension `.huc1`. It may import HUC1 or HUC0 modules.
 HUC0 cannot import HUC1. In HUC1 code, `#` means insertion, not preprocessing.
 
+The HUC0 keywords `union`, `enum`, `switch`, `case`, `label` and
+`goto` are reserved in HUC1 too. `default` remains an identifier. Use `enum_as`
+with the same type and value operands as in HUC0 specification section 5.5.
+The [intrinsics](../huc0/huc0-specification.md#34-core-intrinsic-names)
+`bit_as`, `size_of`, `align_of` and `offset_of` take a type in
+angle brackets. The type may depend on the current specialization.
+
 The root and imports form one translation unit. Each source is processed once,
 with its own lexical environment and isolated compiler state. An import merges
 the dependency's completed state into the importer; later values win without
@@ -2450,8 +2586,10 @@ type identity, not permission to spell its name.
 
 `if1`, `for1`, `while1`, `let1`, and `import1` are indivisible keywords. The
 suffix means compiler control flow, storage, or access, not genericity.
-Functions and types use only `fn` and `struct`; an angle header declares a
-family, including empty `<>`. Forms such as `fn0`, `fn1`, `fn2`, `struct1`,
+Use `fn` for functions, `struct` for structures, `union` for native
+unions and `enum` for closed enums. An angle header on a function
+or structure declares a family,
+including empty `<>`. Forms such as `fn0`, `fn1`, `fn2`, `struct1`,
 `struct2`, `let2`, `if2`, and `import2` in those grammatical positions receive
 an unsupported-phase diagnostic. There are no compatibility aliases or `var`.
 `in` remains an identifier; `for1`, like `for`, has a three-part header.
@@ -2637,10 +2775,11 @@ type too, so HUC0 still has no `auto` and every count is a literal.
 - **`mut` on a value type.** It would make two types of every type, and
   deduction would need rules to strip it.
 
-### 5.3 The six type queries
+### 5.3 Layout and property queries
 
-All six take one complete runtime object type and no value arguments. They
-cannot be overloaded or used as function values. `type_of`, which takes an
+These queries take one complete runtime object type and no value
+arguments. Only `offset_of` takes a field path. None can be overloaded
+or used as a function value. `type_of`, which takes an
 expression and gives a type, is in section 5.14. `void`, `never`, phase-only
 types, and types with recursive inline layout are invalid operands.
 
@@ -2648,6 +2787,7 @@ types, and types with recursive inline layout are invalid operands.
 |---|---|
 | `size_of<T>()` | Target representation size, as `usize` |
 | `align_of<T>()` | Target alignment, as `usize` |
+| `offset_of<T>(.field)` | Byte offset of an inline field from the start of `T`, as `usize` (section 5.8.3) |
 | `is_basic<T>()` | Whether the type is Basic; arrays follow their elements |
 | `is_relocatable<T>()` | False exactly for non-relocatable types, including propagation |
 | `is_copyable<T>()` | Whether `copy` is supported |
@@ -2661,6 +2801,11 @@ they do not declare traits or generate operations. Raw pointers are complete
 regardless of pointee completion. A pointer to a non-relocatable type is still
 relocatable. A byte array is still relocatable even if it carries a live
 non-relocatable payload; that payload remains the programmer's responsibility.
+
+For a complete [native union](#584-native-unions) all four queries
+return `true`. Its default is empty. These answers describe the
+union itself. They grant no right to duplicate an Advanced member
+or transfer an address-dependent payload.
 
 `is_copyable<T>()` and `is_default_initializable<T>()` ask about a **whole
 value** of `T`. Both return false for an abstract structure, even a Basic one
@@ -2680,7 +2825,8 @@ For a type that is not abstract, `is_copyable` is false for `[nocopy]` and for
 an Advanced structure with no `copy` declaration, written or added
 (section 5.15). HUC1 adds none to a structure with a written `drop`, so
 such a structure can be copied only when it declares a `copy` itself.
-Default initialization is supported for scalars and pointers, structures
+Default initialization is supported for closed enums with a named
+zero, all other scalars and pointers, structures
 with a zero-argument init, written or added, and arrays whose elements
 support it. `[noinit]` on a binding does not change the answer for the
 binding's type. A `[noinit]` field can change the answer for the structure
@@ -2694,9 +2840,11 @@ even if its answer appears inferable early. For an argument-dependent type,
 use its supplied completeness context, not a later compiler state. A query
 remaining in runtime code can wait for a HUC type's completion. A foreign type
 must already be complete in the applicable C context (C staging section 1).
-Before printing, HUC1 replaces each `is_*` query with
-`true` or `false`; it is not a HUC0 operation. `size_of` and `align_of` can
-remain ordinary expressions in HUC0. See
+Before printing, HUC1 replaces each `is_*` query with `true` or
+`false`. Keep `size_of`, `align_of` and `offset_of` in ordinary
+expressions, substituting the concrete type and preserving the
+[field path](#field-offsets) where present. When staging needs the
+answer, evaluate the query using the selected target. See the
 [completion rules](declarations-and-preparation.md#2-incomplete-and-complete-types).
 
 A generic body is checked for each specialization (section 1.5). This
@@ -3066,8 +3214,8 @@ Floating-point evaluation always uses strict target rules, even when the runtime
 backend permits relaxed math. Results can therefore differ in that mode.
 Volatile intrinsics and foreign calls are rejected in compiler execution.
 
-Ordinary `if`, `for`, and `while` use their ordinary syntax in an executing
-compiler function. An ordinary `for` uses plain `let` in its header; that
+An executing compiler function uses ordinary `if`, `switch`, `goto`,
+`for` and `while`. An ordinary `for` uses plain `let` in its header. That
 storage belongs to the compiler call, not the runtime program. `for1` instead
 uses `let1` and prepares a deferred body once per iteration.
 
@@ -3083,6 +3231,317 @@ and manual element lifetime management. The
 [declaration rules](declarations-and-preparation.md) define lexical lookup,
 forward families, `impl` preparation, and the provisional restrictions on
 capturing block-local `let1` values.
+
+#### 5.8.1 Closed enums and switches
+
+Use the [HUC0 enum rules](../huc0/huc0-specification.md#411-closed-enums)
+in authored and generated declarations. Resolve the representation and
+its ranges for the selected target, including the signedness of `c8`.
+Resolve qualified references in declaration order. Compute offsets
+exactly and check range and uniqueness. Only a qualified reference alone
+introduces an alias. An alias leaves automatic numbering unchanged.
+
+```huc
+enum Kind : u8 {
+    end,
+    name = 1,
+    number = Kind::name + 1,
+    word = Kind::name,
+}
+
+fn width(k: Kind) -> usize {
+    switch (k) {
+        case Kind::end { return 0; }
+        case Kind::word { return 1; }
+        case Kind::number { return 8; }
+    }
+}
+
+let1 bytes: usize = width(Kind::name);     // 1
+let1 digits: usize = width(Kind::number);  // 8
+```
+
+The enum keeps its type in overload selection, type queries and phase
+arguments. It is Basic, relocatable and copyable. Existing families
+can take enum types and values. The enum itself has no family form.
+
+Check all arms in each prepared body before folding ordinary control
+flow. Apply [HUC0 switch coverage](../huc0/huc0-specification.md#731-switch-statements)
+after conversion. Another `case Kind::name` would duplicate `Kind::word`.
+Omitting `Kind::number` without adding `else` would leave 2 uncovered.
+The evaluator saves the selector once, finishes its temporary cleanup
+and executes only the chosen body. Each `old` operand inside that arm
+runs with its own full expression. A call such as `width(Kind::name)`
+in a `let1` initializer needs no runtime dispatch. The ordinary `width`
+definition still has a program-mode body.
+
+After substitution, check the exact representation type of `enum_as`.
+`enum_as<Kind>(2u8)` yields `Kind::number`. If a binder supplies `3u8`,
+diagnose `enum_as<Kind>(3u8)` at the request, even in an untaken ordinary
+`if`. For a computed input, diagnose an unnamed value when required
+[constant evaluation](#585-constant-initializers) or compiler
+execution reaches the conversion. Leave a runtime-dependent
+conversion explicit in the printed program.
+
+Print a materialized value with the original qualified enumerator name.
+The value of `Kind::word` prints as `Kind::name`. In the declaration,
+retain `word = Kind::name`. Printing `word = 1` would cause a duplicate
+when HUC0 checks the output. Preserve the order of all enumerators.
+
+#### 5.8.2 Labels after preparation
+
+After phase selection and insertion, collect all labels in every block
+of the prepared function or method. Reject duplicate names within a
+block and shadowing of any enclosing label before resolving jumps.
+Apply the [HUC0 jump rules](../huc0/huc0-specification.md#732-labels-and-goto)
+to the resulting declarations, including inserted `[noinit]` bindings.
+A discarded `if1` branch contributes no labels or jumps. Check both arms
+of an ordinary `if`, even when its condition is constant.
+
+```huc
+import1 compiler;
+
+fn twice() -> void {
+    for1 (let1 mut i: usize = 0; i < 2; i += 1) {
+        #compiler::local("{ goto done; label done: {} }");
+    }
+}
+```
+
+The braces in the inserted text make two sibling scopes. Neither
+`for1` nor `#` supplies a runtime scope. Removing those braces puts two
+declarations of `done` in one block. Adding `label done: {}` after the
+`for1` instead makes each inner declaration shadow the outer one.
+Report both source locations and the insertion origins, including
+the iteration that produced each conflict.
+
+Keep the original block in a `compiler::around` insertion. A label in
+the block can conflict with a label in the wrapper. Two nested wrappers
+must choose distinct names for overlapping label scopes. Preserve those
+scopes and the `label` spelling when printing HUC0.
+
+Check tracked state to convergence over every incoming edge before
+diagnosing uses. During compiler execution a backward jump repeats
+ordinary operations and cleanup under the evaluation limits of
+section 4. It never re-executes an insertion or a phase loop.
+
+**Named loop exits.** Resolve the name after `break` or `continue`
+in the prepared function using the
+[ordinary loop rules](../huc0/huc0-specification.md#733-labeled-loop-exits).
+The label must directly prefix an enclosing ordinary `for` or `while`.
+An inserted exit may name an enclosing loop in the surrounding source.
+An exit in the original block of an `around` insertion may name a
+loop supplied by the wrapper. An erased phase loop provides no target.
+Compiler-only statements at module or type scope have no labels and
+keep their unnamed exits.
+
+```huc
+import1 compiler;
+
+fn scan(stop_at: i32) -> i32 {
+    let mut visits: i32 = 0;
+    let mut completed: i32 = 0;
+    label rows: for (let mut r: i32 = 0; r < 2; r += 1) {
+        for (let mut c: i32 = 0; c < 2; c += 1) {
+            for1 (let1 mut i: usize = 0; i < 2; i += 1) {
+                #compiler::local(
+                    "visits += 1; if (visits == stop_at) { break rows; }");
+            }
+        }
+        completed += 1;
+    }
+    return completed;
+}
+
+let1 first: i32 = scan(1);     // 0
+let1 second: i32 = scan(5);    // 1
+let1 all: i32 = scan(0);       // 2
+```
+
+The phase loop disappears before label lookup. It leaves two tests
+per column, four per row. Each `break rows;` exits both ordinary loops
+before the row is counted. Printing `break;` would exit only the
+column loop and make all three calls return 2.
+
+Both compiler execution and runtime execution clean up the same scopes.
+On `continue`, keep the selected loop's header binding and run only
+that loop's updates before retesting. On `break`, leave the selected
+loop and skip its updates. Print the name on each exit and keep the
+label on its loop. Report the source and insertion origins of an
+invalid generated exit. See the
+[shared diagnostics](diagnostics.md#shared-diagnostics).
+
+#### 5.8.3 Bit reinterpretation and field offsets
+
+```huc
+let1 one: f32 = 1.0;
+let1 bits: u32 = bit_as<u32>(one);         // 0x3f800000
+let1 order: u8[4] = bit_as<u8[4]>(0x01020304u32);
+let1 payload: f32 = bit_as<f32>(0x7fc12345u32);
+let kept: f32 = payload;
+```
+
+**Reinterpreting bits.** After substitution check the
+[operand and result types](../huc0/huc0-specification.md#551-reinterpreting-bits-with-bit_as)
+and their target sizes in every prepared expression. A size mismatch
+is an error even on an untaken ordinary branch. When execution reaches
+`bit_as`, evaluate the operand once. Use the target representation,
+including array order. Above, `order[0]` is 4 on a little-endian target
+and 1 on a big-endian target. An executed read of unwritten bits gives
+[err-eval-unwritten](diagnostics.md#err-eval-unwritten).
+The operation grants no access to arbitrary objects through byte
+pointers (section 4.1).
+
+Keep all bits through a pure reinterpretation, including signed zero
+and NaN payloads. If a floating literal cannot reproduce the exact
+value, print the bits as a typed `u32` or `u64` and apply `bit_as`.
+Only an infinity or a NaN needs this form. Every finite value has an
+exact literal, with a leading minus when it is negative. Negative zero
+prints as `-0.0f32` or `-0.0f64`.
+The `let1` bindings disappear. The last declaration prints as
+`let kept: f32 = bit_as<f32>(0x7fc12345u32);`.
+Preserve a runtime operand, including any `old`, in its original
+full expression. The materialization limits of section 1.9 still apply.
+
+##### Field offsets
+
+`offset_of<T>(.field)` uses the
+[HUC0 field path and layout rules](../huc0/huc0-specification.md#674-target-layout-queries).
+As with `size_of` and `align_of`, the use of the result determines
+what HUC1 prints. Consider the `Packet` and `Header` declarations
+in that section.
+
+```huc
+let length_offset: usize = offset_of<Packet>(.header.length);
+let mut prefix: u8[offset_of<Packet>(.header.length)];
+let [align(align_of<Packet>())] mut storage: u8[size_of<Packet>()];
+```
+
+For a target with four-byte `u32` alignment, the declarations
+print as follows.
+
+```huc
+let length_offset: usize = offset_of<Packet>(.header.length);
+let mut prefix: u8[8];
+let [align(4)] mut storage: u8[12];
+```
+
+The ordinary initializer keeps the field path so the standalone
+translator can check it against `Packet`. Counts and integer
+attributes need their values during preparation and print as
+literals (section 5.2). If a layout change affects those values,
+regenerate the output. A result computed in `let1` or by `@` and
+then used in runtime code follows the
+[ordinary printing rules for compiler values](#5126-printing).
+
+Resolve `T` at the query. For a query in ordinary code, the path
+may wait for a declared HUC structure to complete (section 5.3).
+In the [`Frame` example](../huc0/huc0-specification.md#674-target-layout-queries)
+keep both `offset_of<Frame>(.count)` calls. Check the field when
+`Frame` completes. An ordinary read of `self.count` in the same
+method would require an earlier field declaration.
+
+Preparation and compiler execution need the layout at the point
+of evaluation. Changing `count_offset` to a `let1` in that example
+would be an error. The same applies to an `if1` condition needing
+the offset there. A C record must already be complete in the
+[supplied C context](c-integration-staging.md#1-inputs-and-staging).
+
+#### 5.8.4 Native unions
+
+Apply the [runtime rules](../huc0/huc0-specification.md#412-native-unions)
+after substitution and insertion. A union can be a generic argument.
+It has no family form of its own. When the member list depends on
+phase arguments, build the union declaration as text and publish it
+as [module code](#32-code-values-and--insertion). Add no methods,
+implicit tag or member checks to the emitted union. A library can
+generate an enclosing structure with a tag and checked accessors.
+Apply the
+[ordinary structure rules](#515-declarations-that-huc1-adds-to-a-structure)
+to that wrapper.
+
+**Preparation.** Check target alignment and addresses even on
+an untaken ordinary path. A union member contributes zero to an
+[`offset_of` path](#field-offsets). Preserve the query in ordinary
+code even when taking the field's address is forbidden. Apply
+the [overlap warnings](../huc0/huc0-specification.md#84-warnings-and-checking-builds)
+to concrete member paths. Report the read, the operation ending
+the old lifetime and their insertion origins.
+
+**Compiler execution.** Start with no live member on default
+initialization. Track each selection by declaration, including
+inside arrays and nested unions. Equal offsets and types do not
+identify the same member. Preserve the path in pointers and
+track the parts written during each lifetime. Forming an address
+or changing a binding flag leaves the selection intact.
+
+For a Basic store, evaluate the right side before selecting members
+from the outside in. A store through an already live array preserves
+its other elements. Switching away and back starts a new lifetime.
+Follow the [copy and handover table](../huc0/huc0-specification.md#412-native-unions)
+even when no bytes move. The evaluator applies these checks with
+warnings enabled or disabled.
+
+| Executed operation | Diagnostic |
+|---|---|
+| Read an inactive member or store through an unbuilt HUC structure or array of structures | [err-eval-inactive](diagnostics.md#err-eval-inactive) |
+| Read an unwritten part of a live member | [err-eval-unwritten](diagnostics.md#err-eval-unwritten) |
+| Destroy an inactive member | [err-eval-empty-drop](diagnostics.md#err-eval-empty-drop) |
+| Transfer an owner with a live non-relocatable payload | [err-eval-payload](diagnostics.md#err-eval-payload) |
+| Leave a compiler allocation unreleased at the top-level evaluation boundary | [err-eval-leak](diagnostics.md#err-eval-leak) |
+
+The [materialization limits](#19-the--evaluation-island-operator)
+on compiler-only aggregates still apply.
+
+#### 5.8.5 Constant initializers
+
+Check each selected runtime global against the
+[HUC0 constant rules](../huc0/huc0-specification.md#223-constant-initializers)
+after substitution and insertion. Preserve operand types. A phase
+argument of `257u16` in `as<u8>(257u16)` gives 1. A fixed runtime
+global still requires a read even when its initializer is a literal.
+
+Check names, types and [literals](#581-closed-enums-and-switches)
+even on untaken ordinary paths. Reject any undefined operation
+reached during required constant evaluation, including signed
+overflow. This rule also applies when evaluating the condition
+of `?:` or the left operand of `&&` or `||` in constant form.
+Elsewhere in a runtime initializer, an undefined operation of
+constant form gets the
+[startup warning](../huc0/diagnostics.md#constant-initializers).
+Preserve the request or insertion site. For a computed invalid
+conversion the context determines the diagnostic.
+
+| Context | Action |
+|---|---|
+| Required constant evaluation | Reject a reached invalid cast with its value and target type, as in standalone HUC0 |
+| Compiler execution | Report `err-eval-enum` or [err-eval-overflow](diagnostics.md#err-eval-overflow) only when execution reaches the operation |
+| Ordinary runtime code | Retain the conversion and its precondition. Apply the [startup warning](../huc0/diagnostics.md#constant-initializers) in runtime initializers. Add no implicit test |
+
+**Addresses.** Given the `table` declaration in
+HUC0 specification section 2.2.3, a generic variable can supply the
+index.
+
+```huc
+let cell<I: usize> {
+    let cell: mut u32* = &table[I].value;
+}
+```
+
+For `cell<3>` print `&table[3usize].value` as the concrete
+initializer. Keep the symbol, index and field path so HUC0 can
+check bounds and permissions and emit the target relocation.
+Report `cell<4>` at the index with the request site. The direct
+end pointer `&table[4]` remains valid.
+
+Never substitute a host address. Converting a symbolic address
+to `usize` leaves its bits unresolved. Preserve operations such as
+`adjacent` that depend on final placement for runtime initialization.
+A self-link uses the concrete global being emitted. Its type must
+be known without reading its value. Evaluating the address of runtime
+storage in compiler execution gives
+[err-eval-runtime](diagnostics.md#err-eval-runtime). Printing a
+reference to that storage reads no object.
 
 ### 5.9 Driver boundary
 
@@ -3478,10 +3937,10 @@ alone, and it builds the base part:
 
 ```huc
 struct Labeled<T: auto> : Box<T> {
-    let label: c8*;
+    let caption: c8*;
 
-    fn init(&mut self, mut value: T, label: c8*)
-        : Box<T>(value), label = label {
+    fn init(&mut self, mut value: T, caption: c8*)
+        : Box<T>(value), caption = caption {
     }
 }
 ```
@@ -3546,8 +4005,13 @@ that too, because it accepts whatever a binding accepts
   outside an array of exactly that type; and calling a method on a virtual
   derived object, or using or destroying it whole, after only a base was
   built over its base part.
-- A call that reaches an abstract method during `init` or `drop` panics, as at
-  run time. A reached `panic` is a diagnostic (section 4.1).
+- A direct call to an abstract method from its own structure's `init` or
+  `drop` is a compile-time error
+  ([err-abstract-call](../huc0/diagnostics.md#err-abstract-call)).
+  Indirect dispatch to the abstract slot during construction or destruction
+  causes a fatal runtime error. During compiler execution, report
+  [err-eval-panic](diagnostics.md#err-eval-panic) only if execution reaches
+  that slot (section 4.1).
 
 #### Printing
 
@@ -3556,7 +4020,9 @@ that too, because it accepts whatever a binding accepts
 - Base entries, calls that name their structure, the pointer cast
   `as<Base*>(pointer)`, virtual calls, and `as<Base>(value)` print as written,
   with concrete names. HUC0 applies the same exact-place rule, so a call that
-  HUC1 bound directly stays direct.
+  HUC1 bound directly stays direct. Keep a conversion in its original
+  full expression, including any enclosing `old`. Moving an unmarked
+  conversion into an earlier local can reverse the order of destructors.
 
 #### Left for later
 
@@ -3866,7 +4332,7 @@ fn run(value: i32) -> i32 {
   |---|---|
   | An expression of runtime code that has a type, such as a variable | Unchanged |
   | A literal that the source wrote with no type | Unchanged. HUC0 matches it as HUC1 did |
-  | A compiler value that is a number | With its suffix: a `u8` value prints as `7u8`, not as `7` and not as `7i32` |
+  | A compiler value that is a number | With its suffix, such as `7u8`. Use `bit_as` for a floating pattern that a literal cannot preserve (section 5.8.3) |
   | A function value whose type is the type of its name: an exact implementation, a slot, or an ordinary function | `as<F>(name)`, with the type of the value as `F` |
   | A plain function value whose type differs from the type of its name | `ptr_as<F>(name)`, as everywhere |
   | A null function value or a null data pointer | `as<T>(null)`, with its type as `T` (HUC0 specification section 4.11.11 and HUC0 specification section 4.10.6) |
@@ -3890,6 +4356,11 @@ fn run(value: i32) -> i32 {
   widens the `f32`, which gives `0.10000000149011612`. A printed `Only(0.1)`
   would let HUC0 read `0.1` as an `f64`, which is another number, and nothing
   would report it. `Only(0.1f32)` keeps the value and its conversion.
+  Use a complete floating token, including a point or exponent for a
+  decimal value, before appending a suffix. For example, the `f32` value
+  of `16777217.0f32` may print as `16777216.0f32`. It widens to 16777216,
+  while the unsuffixed `16777217.0` in an `f64` destination gives 16777217.
+  `16777216f32` is an invalid token (HUC0 specification section 3.2).
 - **A runtime `take`** stays a `take` in its original result position. Do not
   introduce a temporary that moves extraction ahead of destination cleanup. An
   explicit temporary written by the user keeps its order.
@@ -4413,8 +4884,8 @@ fn total<P: auto>(items: P, count: usize) -> f64 {
   (section 5.13). For a writable
   local `count: i32`, `type_of(count)` is `i32`.
 
-It takes an expression, so it uses parentheses. The six type queries take a
-type, so they use an angle list (section 5.3).
+It takes an expression, so it uses parentheses. The layout and property
+queries take a type in angle brackets (section 5.3).
 
 The printer writes the type. `type_of` does not reach HUC0.
 
@@ -4503,6 +4974,10 @@ deal with every field by itself. Both of these must hold:
 | Has a declaration initializer | It uses that initializer |
 | Is marked `[noinit]` | It leaves the field alone, because the field asks for no value. Such a field is Basic here: an Advanced one stops both inits |
 | Is mutable and can be default-initialized where it stands | It default-initializes the field |
+
+For a mutable enum field with no initializer, the last row applies
+only if zero has a name. The same test applies through arrays. An
+explicit initializer or `[noinit]` uses its own row.
 
 Any other field stops the default init, because it needs a value from an
 argument:

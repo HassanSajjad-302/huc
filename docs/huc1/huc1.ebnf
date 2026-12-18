@@ -7,7 +7,9 @@
    here are shared with standalone HUC0 and are defined in ../huc0/huc0.ebnf:
    module-decl, runtime-import, qualified-module-name, symbol-path, name,
    c-block, builtin-type, end-statement, assignment-op, binary-op,
-   literal, and the lexical tokens.
+   literal, enumerator-0, label-prefix-0, goto-statement-0, case-value-0,
+   break-statement-0, continue-statement-0, field-path-0, and the
+   lexical tokens.
 
    During indexing, a deferred-body is scanned only to find its matching outer
    brace. The scanner accounts for nested braces, literals, and comments; it
@@ -64,8 +66,28 @@ module-item-1     = [ "pub" ], ( runtime-declaration-1
 runtime-declaration-1
                   = function-decl-1
                   | struct-decl-1
+                  | union-decl-1
+                  | enum-decl-1
                   | global-let-decl-1
                   | type-alias-decl-1 ;
+
+union-decl-1      = "union", [ attribute-list-1 ], identifier,
+                    ( ";" | "{", union-field-1, { union-field-1 },
+                      "}", [ ";" ] ) ;
+union-field-1     = "let", "mut", identifier, ":", type-1, ";" ;
+
+(* A union forward has no attributes. A definition permits align.
+   A union member has no attributes or initializer. HUC0 specification
+   section 4.1.2 gives the layout and lifetime rules. *)
+
+enum-decl-1       = "enum", identifier, ":", type-1, "{",
+                    enumerator-0, { ",", enumerator-0 }, [ "," ],
+                    "}", [ ";" ] ;
+
+(* The representation resolves to a built-in integer type or c8. The
+   enumerator syntax, including explicit aliases and checked offsets,
+   is shared with HUC0. An enum is an ordinary declaration and can
+   be a type argument of an existing family. *)
 
 function-decl-1   = function-signature-1, ( block-1 | ";" ) ;
 function-signature-1
@@ -297,6 +319,8 @@ selected-type-body
 selected-function-or-block-body
                   = block-1 ;
 
+(* These preparation statements in a module or type body have no
+   statement labels. Their loop exits remain unnamed. *)
 compiler-statement-1
                   = compiler-block-1
                   | let1-decl
@@ -413,21 +437,43 @@ parameter-1       = [ attribute-list-1 ], [ "mut" ], identifier, ":", type-1 ;
    first-class function. HUC0 has neither expression bindings nor these queries. *)
 
 block-1           = "{", { statement-1 }, "}" ;
-statement-1       = block-1
-                  | local-let-decl-1
-                  | let1-decl
+statement-1       = let1-decl
                   | generic-let-decl
                   | phase-control-item
                   | phase-expression-item
                   | insertion-item
+                  | [ label-prefix-0 ], ordinary-statement-1 ;
+ordinary-statement-1
+                  = block-1
+                  | local-let-decl-1
                   | if-statement-1
                   | while-statement-1
                   | for-statement-1
+                  | switch-statement-1
+                  | goto-statement-0
                   | return-statement-1
-                  | "break", ";"
-                  | "continue", ";"
+                  | break-statement-0
+                  | continue-statement-0
                   | end-statement
                   | expression-statement-1 ;
+
+(* In a prepared function the name selects an enclosing ordinary
+   loop after insertion. A for1 or while1 supplies no such target.
+   See HUC1 specification section 5.8.2. *)
+
+switch-statement-1
+                  = "switch", "(", expression-1, ")", "{",
+                    case-clause-1, { case-clause-1 },
+                    [ "else", [ attribute-list-1 ], block-1 ], "}" ;
+case-clause-1     = "case", [ attribute-list-1 ], case-value-0,
+                    { ",", case-value-0 }, [ "," ], block-1 ;
+
+(* The optional label applies once to an ordinary statement. Phase and
+   insertion items cannot take a label. In particular, a standalone
+   @ item cannot take a label even if it also parses as an expression
+   statement. To label generated output, put it in an ordinary labeled
+   block. Check labels, jumps and switch arms in the prepared body before
+   folding ordinary control flow. *)
 
 local-let-binding-1
                   = "let", [ attribute-list-1 ], [ "mut" ], identifier,
@@ -508,7 +554,13 @@ primary-expression-1
 array-literal-1   = "[", expression-1, { ",", expression-1 }, [ "," ], "]" ;
 
 type-intrinsic-call-1
-                  = ( "as" | "ptr_as" | "size_of" | "align_of" | "is_basic"
-                    | "is_relocatable" | "is_copyable"
+                  = ( "as" | "ptr_as" | "enum_as" | "bit_as"
+                    | "size_of" | "align_of"
+                    | "is_basic" | "is_relocatable" | "is_copyable"
                     | "is_default_initializable" ),
-                    "<", type-1, ">", argument-list-1 ;
+                    "<", type-1, ">", argument-list-1
+                  | "offset_of", "<", type-1, ">", "(",
+                    field-path-0, [ "," ], ")" ;
+
+(* Resolve the type operand after substitution. The dotted field
+   path has the same syntax at both stages. *)

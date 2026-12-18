@@ -142,10 +142,13 @@ section 4.9.5).
 Basic types are:
 
 - scalar arithmetic and boolean types;
+- closed enums, including those without a named zero (specification section 4.1.1);
 - raw pointers;
 - function values, plain and `[virtual]` (specification section 4.11). A
   function value is copied like a raw pointer. It owns nothing, and
   destroying it does nothing;
+- [native unions](huc0-specification.md#412-native-unions), even when
+  a member is an Advanced type;
 - arrays of Basic elements;
 - structures whose fields are all Basic, which declare neither a `copy` method
   nor `drop`, and which are marked neither `[nocopy]` nor `[norelocate]`.
@@ -283,7 +286,8 @@ as an ordinary `let` initializer would, using that field's storage. Entries:
 3. initialize each field before the constructor body executes.
 
 Every fixed field requires a declaration initializer or a constructor entry.
-An omitted mutable scalar becomes zero, an omitted mutable pointer
+An omitted mutable scalar becomes zero. An enum therefore needs a
+named zero when default-initialized. An omitted mutable pointer
 becomes null, and an omitted mutable structure is default-initialized. Arrays
 default-initialize their elements in increasing index order. `[noinit]` on a
 mutable field skips all of this, for any type. The program then builds the
@@ -454,6 +458,7 @@ let [noinit] mut settings: Settings;         // no startup step
 | Data | How it gets its value | Before that |
 |---|---|---|
 | A scalar, a C type, or an array of these | A store | It is unwritten. A read is undefined behavior. A whole-value copy may carry it along |
+| A [native union](huc0-specification.md#412-native-unions) or array of them | A store or construction selects a member | Empty is valid. Only the live member contributes lifetime requirements |
 | A HUC structure, or an array of them | `init_at`, or an assignment that builds | It is not there. Using it, cleaning it up, or copying the enclosing value is undefined behavior |
 
 - A field's cleanup is reached when the enclosing value is destroyed. A
@@ -547,6 +552,20 @@ current = replacement;
 current = replacement;
 ```
 
+### 5.1 Copying a union
+
+A [native union](huc0-specification.md#412-native-unions) starts
+empty. Its Basic copy preserves a live Basic member. An empty
+source or a live Advanced member gives an empty destination.
+This also holds for union fields inside fieldwise copies. The
+source stays intact until a subsequent store or handover ends it.
+
+For the specification's `Value`, `value.data = value.data;`
+when `text` is live discards the resource and leaves the tag set.
+The next `drop_at` through that tag would be invalid. Transfer
+`value` as a whole. To duplicate it, a wrapper must construct a
+fresh payload and set the matching tag.
+
 ## 6. Custom logical copying with a `copy` method
 
 An Advanced structure is not implicitly copied. It may support explicit logical
@@ -570,8 +589,8 @@ Rules:
 - `copy source` calls it when `source` is an Advanced structure;
 - declaring it makes the structure Advanced even when every field is Basic;
 - mark the type `[nocopy]` when it must not be copyable (section 6.5);
-- it cannot return a recoverable error, although allocation failure or panic
-  may terminate the process.
+- it cannot return a recoverable error. Allocation failure may terminate
+  the process, and a fatal runtime error always does.
 
 An “independent logical duplicate” means that the original and its copy can
 each be destroyed without invalidating the other. To achieve this, the `copy`
@@ -1227,8 +1246,9 @@ discarded extracted result is cleaned up at the end of its full expression.
 
 `take` does not track fields or preserve every enclosing-object invariant.
 The type's `T()` must be a suitable replacement; if not, use direct extraction
-and `init_at` with an explicit value. If the constructor panics, the
-program terminates without rollback. See HUC0 specification section 6.6.1 and
+and `init_at` with an explicit value. A fatal runtime error in the
+constructor terminates the process without rollback. See
+HUC0 specification section 6.6.1 and
 [the standalone example](examples/take-and-extraction.huc0).
 
 ### 7.4 Native handle example
@@ -1383,8 +1403,35 @@ fn submit_if(ready: bool) -> void {
 
 The same rule covers loops. `submit(job)` inside a `while` body is rejected
 if `job` was declared outside the loop and a path can reach the next
-iteration without reinitializing it. A `break` or `return` ends that path
-instead of returning to the loop head.
+iteration without reinitializing it. A `break` targeting this loop or
+a `return` ends that path. For a
+[named exit](huc0-specification.md#733-labeled-loop-exits), carry the
+state directly to the selected loop's updates, condition or exit.
+An outer `continue` can therefore reach another use of a moved owner
+even though it leaves the inner loop.
+
+**Jumps.** A label combines the state arriving by fallthrough with
+the states on all jumps to it. Iterate until every state is stable,
+including in a cycle with several entries.
+
+```huc
+let mut job: Job = next_job();
+label send: submit(job);
+if (again()) { goto send; }
+```
+
+If `submit` consumes the Advanced `Job`, `job` arrives Active the
+first time and Inactive on the back edge. Its use at `submit` fails
+with [err-inactive-root](diagnostics.md#err-inactive-root). Rebuild
+`job` before the jump or put the label on the declaration to run
+`next_job()` again.
+
+**Switches.** Check every written arm even for a constant selector.
+Only paths reaching the next statement take part in its join. In an
+[exhaustive switch](huc0-specification.md#731-switch-statements),
+each arm may initialize the same fixed `[noinit]` local once.
+An arm that leaves by `return` can leave the local unbuilt. An empty
+`else` reaches the join and can leave the local MaybeActive.
 
 The analysis follows HUC's left-to-right evaluation order within a call as
 well, with the receiver before the arguments. This makes these calls
@@ -1537,6 +1584,7 @@ the right side follows the same rules as a declaration.
 | `T(arguments)` | The arguments, left to right. Then the `init`, in the slot |
 | `make(arguments)` | Evaluate the callee, receiver, and arguments. The slot receives the result under section 8.2 |
 | `copy source` | The source place. Then the copy, into the slot |
+| `as<Base>(source)` | Evaluate the source, destroy the derived parts from the most derived down to but excluding `Base`, then relocate the base part into the destination |
 | Existing eligible Advanced place | The place. Then the relocation into the slot |
 | Array literal | Each element in turn: its arguments, then the element in its slot |
 | `condition ? yes : no` | The condition. Then the selected arm, by these rules |
@@ -1546,6 +1594,27 @@ A nested operation and an outer one are not two cases:
 `current = identity(copy other)` destroys `current`, copies `other`, and
 then runs `identity`. Legal changes made by the destination's destructor
 are visible to the whole right side.
+
+**When a base conversion runs.** Suppose `current` is a live, mutable
+`Parent` and `incoming` is a mutable `Child` derived from `Parent`.
+Both types have a `drop` method. The order of those calls is observable.
+
+```huc
+*slot(&current) = as<Parent>(incoming);
+```
+
+1. Call `slot` once to select `current`.
+2. Destroy the old `Parent` in `current`.
+3. Run the child's `drop` and clean up its own fields. Its base is
+   still live during this step.
+4. Relocate the base into `current`. The whole source is now inactive.
+   The new owner will destroy the transferred `Parent` once.
+
+Writing `*slot(&current) = (old as<Parent>(incoming));` performs the
+conversion before calling `slot`. Passing the unmarked conversion
+through a function, as in `*slot(&current) = relay(as<Parent>(incoming));`,
+keeps it after destination cleanup. See
+[converting a value up](huc0-specification.md#4108-converting-a-value-up).
 
 **`old` marks what must run first.** `(old e)` gives the value that `e` has
 before the rest of its statement runs (specification section 5.1). `old`
@@ -1783,8 +1852,29 @@ inside `drop`, but it does not suppress subsequent automatic field cleanup.
 Leaving that field inactive when `drop` returns is undefined behavior. Refill
 it with `init_at`, or use `take` when its default replacement is suitable.
 
-There is no exception unwinding in HUC0. A terminating panic need not execute
-pending `drop` operations.
+HUC0 has no exception unwinding. A
+[fatal runtime error](huc0-specification.md#65-destruction-order)
+terminates the process and may skip pending `drop` operations.
+
+**Cleanup on a jump.** A `goto` ends the bindings it leaves, including
+any declaration crossed backward in the same block. Destroy live
+values in reverse declaration order, leaving the innermost scope first.
+A delayed initializer leaves the declaration in its original position.
+
+```huc
+{
+    let [noinit] file: File;
+    let guard: Guard = Guard();
+    if (!ready()) { goto done; }
+    file = open(path);
+}
+label done: return 0;
+```
+
+The jump destroys only `guard`. Normal exit destroys `guard` before
+`file` even though the file was built last. A `goto` leaving the scope
+of an active `[result]` local destroys it too. See
+[labels and jumps](huc0-specification.md#732-labels-and-goto).
 
 ### 9.1 When temporary values are destroyed
 
@@ -1824,6 +1914,9 @@ Some boundaries are not semicolons:
 - A condition's temporaries are destroyed after its result is computed,
   before the selected `if` branch or loop body starts. A loop cleans them up
   on every condition evaluation, including the final false one.
+- A `switch` saves its selector value and finishes cleaning up selector
+  temporaries before the selected arm starts. Arm locals are cleaned up
+  on the edge that leaves the arm.
 - A `for` initializer cleans up its temporaries before the first condition.
   Each expression in its comma-separated update list cleans up its own
   temporaries before the next update or condition; this is not a comma operator.
@@ -1834,11 +1927,17 @@ Some boundaries are not semicolons:
 
 A value declared in a `for` initializer is not a temporary. It stays alive
 across iterations and is cleaned up when the loop exits, if still active.
-Body locals are cleaned up each iteration before the updates run, including
-on `continue`. `break` and `return` skip the updates but still clean up active
-body and header locals. A false first condition still cleans up the header
-value. These are the ordinary scope and relocation rules, not a second
-lifetime model for loops.
+Body cleanup precedes the updates on normal completion and on a
+`continue` targeting this loop. Every exit that leaves the loop
+skips its updates and cleans up active body and header locals,
+except for a result returned by name. A false first condition also
+cleans up the header value.
+
+In the [grid search](huc0-specification.md#733-labeled-loop-exits),
+`continue rows;` first leaves the inner body, the inner header and
+the outer body, in that order. Only then does the outer update run.
+`break rows;` also leaves the outer header. `goto rows;` leaves the
+same scopes as `break rows;` and then runs the outer initializer again.
 
 Individual arguments, nested calls, and short-circuit operands do not end
 the caller's full expression. Their unconsumed temporaries stay alive until
@@ -1973,6 +2072,12 @@ casting it reads the bytes. `size_of<T>()` and `align_of<T>()` provide target
 layout constants in expressions. Array counts and alignment arguments require
 literals. So a buffer spells values that are suitable for its target.
 
+[`bit_as`](huc0-specification.md#551-reinterpreting-bits-with-bit_as)
+reads the entire numeric representation. For a `u8[4]` buffer all four
+bytes must be written before `bit_as<u32>(buffer)`. Copying the buffer
+as a Basic array can still carry unwritten bytes. Reinterpreting the
+bits creates no live payload in the buffer.
+
 The byte array is Basic. A copy or handover of a Basic aggregate carries only
 the bytes. Relocating or handing over an enclosing Advanced value transfers
 its live payloads at the same offsets, without scanning slots or clearing the
@@ -1992,9 +2097,10 @@ Whole-aggregate representation copies and relocations can carry unwritten
 bytes without reading them as scalar values. Reading an unwritten scalar is
 still invalid. Neither array cleanup nor the compiler supplies payload drops.
 
-An inline optional uses one aligned byte region plus a flag; its empty state
-needs no default or sentinel payload. Separate regions plus a tag can hold a
-sum type, at the cost of space for every alternative. This adds no union type.
+An inline optional can use one aligned byte region and a flag.
+A [native union](huc0-specification.md#412-native-unions) can share
+the region among typed members. In either case the owner must
+supply any tag and must release or extract its live resources.
 See [the byte-storage contract](huc0-specification.md#675-byte-arrays-as-object-storage)
 and the concrete container operations in section 12.
 
@@ -2377,10 +2483,10 @@ fn open_file(path: text::View) -> File {
 - **In the scope of a result local, every `return` returns that local.**
   To return another value there, assign it to the local first.
 - **The mark is in the body.** No signature and no call changes.
-- A call returning a relocatable HUC structure, array, C structure, or C
-  union reserves its destination for the duration of the call. Until return
-  the function can use its result
-  or a pointer derived from it. An independent alias does not grant access.
+- A call returning a relocatable array, structure or union, native
+  or imported, reserves its destination for the duration of the call.
+  Until return the function can use its result or a pointer derived
+  from it. An independent alias does not grant access.
   Nobody may access that result during the remaining cleanup.
 - A later cleanup may still change a live **non-relocatable** result. An
   unmarked Basic local also stays live for its ordinary scope, but its return
@@ -2687,6 +2793,8 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `T[N]`, `[e0, e1, ...]` | Fixed array / `std::array<T, N>` | HUC arrays are regular by-value types; category follows the element type and there is no pointer decay |
 | Aligned `[noinit]` byte array | Uninitialized aligned byte buffer | Payload lifetimes are manual; only enclosing Advanced relocation transfers them |
 | `size_of<T>()`, `align_of<T>()` | `sizeof(T)`, `alignof(T)` | Target layout constants; no value evaluation or construction |
+| `offset_of<T>(.field)` | `offsetof(T, field)` for a standard-layout class | The layout supplies a byte offset even when packing forbids taking the field's address |
+| `bit_as<T>(value)` | `std::bit_cast<T>(value)` | Preserves the bits of a fully written numeric value or array with the same target size |
 | Unconsumed temporary | Usually destroyed at full-expression end | HUC specifies condition, initializer, and return boundaries and has no reference-based lifetime extension |
 | Checked use of an Inactive or MaybeActive local | No corresponding C++ destructive-move state | HUC rejects named uses on uncertain paths; raw-pointer aliases remain unchecked |
 | `(c ? a : b).size()` for writable Advanced locals | Same-type C++ lvalue arms can yield an lvalue | HUC transfers the selected value into a temporary; use `(c ? &a : &b)->size()` to observe |
@@ -2761,7 +2869,9 @@ The compiler must reject:
   overflow;
 - array literal count/type mismatches, or copying an uncopyable Advanced array;
 - using the `void` result of `init_at` as a value;
-- invalid type operands or value arguments for `size_of` or `align_of`;
+- invalid type operands or value arguments for layout queries, or
+  an invalid field path in `offset_of`;
+- an ineligible source or destination or unequal sizes in `bit_as`;
 - a base that is not complete, or not marked `[base]` or `[virtual]`; a
   second base; `[virtual]` on a structure that has a base, or beside
   `[base]`; `pack` on a structure that is a base or has one;
@@ -2887,12 +2997,14 @@ assuming LLVM provides HUC value lifetimes:
     value, and sets the hidden pointer of a virtual structure. For a Basic
     local whose state is MaybeActive it does so on every path.
 
-The middle-end makes construction, copy, relocation, activation, deactivation,
-and cleanup explicit before LLVM emission. Loads, stores, and memory-transfer
-operations are permitted only when they preserve the complete HUC operation,
-including active state. LLVM attributes must not assert stronger lifetime,
-alias, or initialization guarantees than HUC provides. This keeps the value
-model independent of LLVM and usable by alternative backends.
+The middle-end makes construction, copy, relocation, activation, deactivation
+and cleanup explicit before lowering. Every memory operation must preserve
+the complete HUC operation, including active state. The backend may rely
+only on lifetime, access and initialization guarantees that follow from
+HUC's rules or a separate proof. For example, reserving
+[result storage](abi.md#53-storage-for-an-indirect-result) permits the
+compiler to transfer its bytes without giving the program permission to
+read an unwritten field.
 
 ## 17. Design references
 

@@ -39,7 +39,8 @@ The examples are independent of each other. In them, `File`, `Text`,
 | `*dst = take *src;` | Check whether destroying the destination can invalidate the source | [5.4](#54-different-addresses-do-not-make-an-advanced-take-safe) |
 | Raw storage or a whole-value transfer | Check size, alignment, and the lifetimes of the contained objects | [6](#6-copying-relocating-and-handing-over-a-whole-value) |
 | Replacing a base part | Use assignment to preserve the derived object | [7](#7-a-base-pointer-is-not-the-whole-object) |
-| Globals, end pointers, `[noalias]`, casts, or C callbacks | Check the order, pointer, and calling rules for that operation | [8](#8-other-boundaries) |
+| A `goto`, a label or a `switch` in generated code | Check which bindings a jump ends and whether a hot cycle has two entries | [8](#8-jumps-and-switches) |
+| Globals, end pointers, `[noalias]`, casts, or C callbacks | Check the order, pointer, and calling rules for that operation | [9](#9-other-boundaries) |
 
 ## 2. An assignment destroys the old value first
 
@@ -366,18 +367,17 @@ held 1 at the `return`:
 For a relocatable `[result]` local, finish the work before the `return`
 ([warn-result-cleanup](diagnostics.md#warn-result-cleanup),
 HUC0 specification section 7.8). The
-[ABI document](abi.md#7-what-a-program-can-observe) has this example as
+[ABI reference](abi.md#83-cleanup-after-return-binding) has this example as
 code.
 
 ### 3.4 The destination of a call is reserved
 
-While a call runs that returns a relocatable structure or array, the
-place that will receive the result is reserved. A C structure or union
-counts as a structure here. The place may be reached only through the
-result: the `[result]` local of the called function, the value that its
-`return` builds, and pointers that come from them. Every other access is
-UB. That includes a read, and it includes `init_at` into storage that
-looks empty.
+A call returning a relocatable structure, union or array reserves
+its destination. This includes imported C records. During the call,
+use only the callee's `[result]` local, the value its `return`
+builds or pointers derived from them to access the result.
+Access through an independent alias is UB, even a read or an
+`init_at` into apparently empty storage.
 
 Below, `fill` writes a field of a `Table`. `shared` is a global `Table`,
 and `len` is a writable integer field. `publish` saves the pointer that
@@ -596,6 +596,13 @@ A plain move out of `next` would leave an empty field for that `drop`.
 - **So build the missing part first**
   (HUC0 specification sections 4.9.8 and 6.2).
 
+A [native union](huc0-specification.md#412-native-unions) may be
+empty. Inactive members need no construction. A bare union
+copy preserves a live Basic member and gives an empty destination
+for a live Advanced member. In the `Value` example, pass the owner
+to transfer its text. Copying the `data` field alone can leave a
+tag claiming a text is present where there is none.
+
 ### 6.2 Inline bytes can hold an object that the type does not show
 
 A byte array can be the storage of objects that the program builds in it
@@ -671,7 +678,286 @@ a virtual derived structure (HUC0 specification section 4.10.7):
 - **A cast down is not checked.** `ptr_as<mut Derived*>(base)` may be
   used only when the object is in fact a `Derived`.
 
-## 8. Other boundaries
+## 8. Jumps and switches
+
+When generating [`goto`](huc0-specification.md#732-labels-and-goto)
+and [`switch`](huc0-specification.md#731-switch-statements), decide
+which bindings must survive each jump and where a loop should begin.
+The shape of the loop can affect the work done on each visit.
+
+### 8.1 A jump ends the bindings it leaves
+
+- **Give each label its own braced block in a large graph.** The locals
+  of a block then end on every jump out of it.
+- **Check the bindings in scope at the target.** Each must already be
+  in scope at the jump. A jump can skip an entire nested block, locals
+  included. It cannot skip a `let` whose binding is in scope at the
+  target, even with `[noinit]`. Declare shared locals before the first
+  label and use `[noinit]` if they will be built later.
+- **Moving a declaration outward moves its cleanup too.** A lock can
+  stay held or a file stay open until the end of the outer scope.
+  Check what waits for its release.
+- **A backward jump across a declaration ends the binding.** HUC
+  destroys the value only if it is still active. A moved or dropped
+  value has no cleanup left. When execution reaches the declaration
+  again, a `[noinit]` local starts Inactive. Put the label after the
+  declaration to keep the binding.
+- **A moved value is gone on the back edge.** If the labeled statement
+  moves an Advanced local away, the jump back makes that use an
+  **Error**. Build the value again before the jump.
+
+```huc
+label retry:
+let file: File = open(path);    // destroyed and built again on each jump
+if (again()) { goto retry; }
+```
+
+**Name the loop you mean.** For a
+[loop labeled `rows`](huc0-specification.md#733-labeled-loop-exits),
+`continue rows;` from a nested loop skips the rest of the row and
+runs the outer updates. `break rows;` finishes the search. A
+`goto rows;` would start the outer loop again, including its
+initializer. A named exit keeps its destination when another loop
+is inserted around it.
+
+**A loop with its test at the bottom.** HUC0 has no `do`/`while`. Put
+the body in a nested block and the test after it. A `continue` of the
+source loop becomes a jump to the test. The body's locals are cleaned
+up before the test runs.
+
+```huc
+for (;;) {
+    {
+        let line: Text = read_line();
+        if (skip(&line)) { goto test; }    // the source's `continue`
+        process(&line);
+    }                                      // `line` ends here
+    label test: if (!more()) { break; }
+}
+```
+
+### 8.2 Prefer one entry for a hot loop
+
+A machine alternates between two actions. The caller chooses the first
+one. Printed with jumps, the cycle has two entries.
+
+```huc
+fn run(start_right: bool) -> i32 {
+    if (start_right) { goto right_side; }
+    label left_side: if (!left()) { return 1; }
+    label right_side: if (!right()) { return 2; }
+    goto left_side;
+}
+```
+
+A generator can print this graph in three ways. The counts below come
+from **C models compiled with Clang 20.1.8**. No HUC0 compiler was
+used, and the models contain no owner and no destructor. Each cell
+counts the static instructions of a whole function on
+x86-64 / AArch64 / RISC-V 64. It measures neither elapsed time nor
+the instructions executed for a particular input.
+
+| C function | What the generator prints | `-O0` | `-O2` |
+|---|---|---|---|
+| `jumps` | Two entry points with direct jumps | 24 / 27 / 29 | 15 / 13 / 13 |
+| `state` | One loop with an explicit state variable | 29 / 31 / 32 | 19 / 18 / 19 |
+| `duplicate` | Repeat one call site to get a structured loop | 26 / 31 / 33 | 15 / 13 / 13 |
+
+At `-O2` the optimizer kept the state variable in `state`. The other
+two forms have equal counts on all three targets. A generator can
+trade duplicated source for fewer instructions. Direct jumps let it
+express the graph once.
+
+The exact counts depend on the types. With `_Bool` for `b` and for the
+results of `left` and `right`, the `-O2` counts are **15 / 13 / 13**
+for `jumps`, **18 / 17 / 19** for `state` and **19 / 13 / 13** for
+`duplicate`. On x86-64 both copies of the call to `left` remain. A
+generator cannot count on them being merged.
+
+**Equal counts can hide different work.** Suppose `left` takes a
+product that stays the same across calls, `k * k * k`. The form
+`saved` is `jumps` with the product stored in a local before the first
+test. `L` is the number of calls to `left` in one invocation.
+
+| Form | Static instructions at `-O2` | Multiplies before the first branch | Multiplies per visit to `left` | Total multiplies |
+|---|---|---|---|---|
+| `jumps`, two entries | 19 / 17 / 18 | 0 | 2 | `2 * L` |
+| `duplicate`, one loop entry | 19 / 17 / 18 | 2 | 0 | 2 |
+| `saved`, two entries with an explicit local | 19 / 17 / 18 | 2 | 0 | 2 |
+
+For ten calls to `left`, that is twenty multiplies against two. If
+`right` stops the machine before any call to `left`, `jumps` executes
+none. Unsigned operands gave the same counts and placement.
+
+The two entries lead to different blocks, so the cycle has no single
+first block. The optimizer's
+[loop analysis](https://llvm.org/docs/LoopTerminology.html#loopinfo)
+finds a loop only in `duplicate`. Passes that rely on it can miss the
+chance to move unchanging work out of the other cycle. This is a
+property of the graph. A `goto` back to a single loop header need not
+have that effect.
+
+- **Prefer a single entry for a hot loop** where the generator can
+  arrange one.
+- **In a two-entry cycle, compute an unchanging value once before the
+  cycle,** as `saved` does. Do so only where the early computation is
+  valid on a path that skips the action. Moving a signed product that
+  can overflow, a load through a guarded pointer or a call with effects
+  ahead of its guard can change behavior.
+
+### 8.3 Use `switch` for coverage and single evaluation
+
+| C function | What the generator prints | `-O0` | `-O2` |
+|---|---|---|---|
+| `cases` | Eight consecutive case values and a default | 42 / 67 / 49 | 17 / 31 / 19 |
+| `chain` | Eight equality tests and the same default | 49 / 66 / 68 | 17 / 31 / 19 |
+
+At `-O0` the compiler's intermediate code (LLVM IR) had one multiway
+branch, a `switch`, in `cases` and eight tests in `chain`. At `-O2`
+both functions had one `switch` in the IR. Clang lowered both to a
+jump table on x86-64 and RISC-V 64 and to a tree of comparisons on
+AArch64. On each target the optimized instruction counts were equal.
+
+- **Print a `switch` to get the coverage check and one evaluation of
+  the selector.** With a chain of tests, save the selector in a local
+  to evaluate it once. The chain supplies no coverage check.
+- **Do not count on a jump table.** The backend chooses how to
+  dispatch. Even full coverage does not promise a table, or the absence
+  of a range test in the machine code.
+- **Leave out `else` when each enum value needs explicit handling.**
+  Adding a distinct value then gives a missing-case error. An alias
+  such as `Kind::word` is already covered by `case Kind::name`.
+- **Check an incoming integer before `enum_as`.** An `else` arm cannot
+  catch a value that is no member of the enum. Producing that value
+  was already UB (HUC0 specification section 5.5).
+
+### 8.4 Reproducing the counts
+
+Save the first model as `model.c`. The helper bodies must be in another
+translation unit, so that the compiler cannot replace the calls with
+their results.
+
+```c
+extern int left(void), right(void);
+
+int jumps(int b) {
+    if (b) goto right_side;
+left_side:
+    if (!left()) return 1;
+right_side:
+    if (!right()) return 2;
+    goto left_side;
+}
+
+int state(int b) {
+    for (;;) {
+        if (b) {
+            if (!right()) return 2;
+        } else {
+            if (!left()) return 1;
+        }
+        b = !b;
+    }
+}
+
+int duplicate(int b) {
+    if (!b && !left()) return 1;
+    while (right()) {
+        if (!left()) return 1;
+    }
+    return 2;
+}
+
+extern int f0(void), f1(void), f2(void), f3(void);
+extern int f4(void), f5(void), f6(void), f7(void);
+
+int cases(unsigned x) {
+    switch (x) {
+    case 0: return f0();
+    case 1: return f1();
+    case 2: return f2();
+    case 3: return f3();
+    case 4: return f4();
+    case 5: return f5();
+    case 6: return f6();
+    case 7: return f7();
+    default: return -1;
+    }
+}
+
+int chain(unsigned x) {
+    if (x == 0) return f0();
+    if (x == 1) return f1();
+    if (x == 2) return f2();
+    if (x == 3) return f3();
+    if (x == 4) return f4();
+    if (x == 5) return f5();
+    if (x == 6) return f6();
+    if (x == 7) return f7();
+    return -1;
+}
+```
+
+Use the [target flags](abi-comparison.md#131-compilers-and-flags) and
+the [counting convention](abi-comparison.md#32-counting-instructions).
+For example, compile the x86-64 model with Clang 20.1.8.
+
+```sh
+clang-20 --target=x86_64-linux-gnu -std=c17 -O2 -S model.c \
+    -fno-asynchronous-unwind-tables -fno-stack-protector -o model.s
+```
+
+Repeat at `-O0` and for `--target=aarch64-linux-gnu` and
+`--target=riscv64-linux-gnu -march=rv64gc`. Count instruction lines from
+each function label to its `.Lfunc_end`. Exclude comments, directives,
+labels, data and jump tables. Count a pseudo-instruction as printed.
+To compare dispatch, add `-emit-llvm` and change the output to
+`model.ll`. Compare the `switch` and conditional branches in the IR
+with the comparisons and indirect jumps in `model.s`.
+
+For the second table, compile this file in the same way at `-O2`. Use
+values of `k` for which both signed products fit in `long`.
+
+```c
+extern int left(long), right(void);
+
+int jumps(int b, long k) {
+    if (b) goto right_side;
+left_side:
+    if (!left(k * k * k)) return 1;
+right_side:
+    if (!right()) return 2;
+    goto left_side;
+}
+
+int duplicate(int b, long k) {
+    if (!b && !left(k * k * k)) return 1;
+    while (right()) {
+        if (!left(k * k * k)) return 1;
+    }
+    return 2;
+}
+```
+
+For `saved`, copy `jumps`, insert `long cube = k * k * k;` before the
+first `if` and call `left(cube)`. In the assembly, find both multiplies
+relative to the branch back to the left action. A static count alone
+misses the difference. To see the loop analysis, add `-emit-llvm` to
+write `cycle.ll` and run this command.
+
+```sh
+opt-20 -passes='print<loops>' -disable-output cycle.ll
+```
+
+**Checking behavior.** Record which of `left` and `right` ran, and make
+a chosen call return zero. With both starting sides and stops 1
+through 64, the three forms of the first model gave the same trace and
+result. With `k` from −9 through 9 as well, the three forms of the
+second model agreed on all 2,432 traces, results and arguments to
+`left`. `cases` and `chain` agreed for inputs 0 through 255 and for
+the largest `unsigned`. These runs used x86-64 at `-O0` and `-O2`.
+
+## 9. Other boundaries
 
 - **Globals are built in order.** An initializer that names a later
   global is an error. A read of a later global through a function
@@ -681,6 +967,12 @@ a virtual derived structure (HUC0 specification section 4.10.7):
   that was declared later. [warn-global-order](diagnostics.md#warn-global-order)
   can show a chain of direct calls. Put what others depend on first
   (HUC0 specification section 2.2.2).
+- **Keep an address distinct from a load.** In the
+  [global table](huc0-specification.md#223-constant-initializers),
+  `&table[3].value` is a symbol plus a field and element offset.
+  `&row->value` reads a stored pointer, even if `row` is fixed.
+  Only the first form can initialize a global in a library without
+  `main`. An ordinary global may use its own address for a self-link.
 - **Use `&a[N]` for the end of an array of `N` elements.** It gives
   the same pointer as `&a[0] + N`. Forming `&a[N].field`, reading
   `a[N]`, or storing there still needs an element and is UB. For a
@@ -710,11 +1002,20 @@ a virtual derived structure (HUC0 specification section 4.10.7):
   compatible with the object it accesses. A base pointer can reach a
   live base part. The specification also permits byte access through
   `u8*` and `c8*` (HUC0 specification sections 5.3 and 5.5).
+- **Use [`bit_as`](huc0-specification.md#551-reinterpreting-bits-with-bit_as)
+  to inspect a numeric representation.** For `x: f32`,
+  `bit_as<u32>(x) >> 31` gives its sign bit, even for negative zero.
+  Reading `*ptr_as<u32*>(&x)` through the incompatible pointer is UB.
+  When converting an array of bytes, write every byte first and check
+  the target byte order against the wire format.
+- **Use [`offset_of`](huc0-specification.md#674-target-layout-queries)
+  for a field's position.** Knowing the byte offset of a packed field
+  gives no alignment guarantee. Access an under-aligned field by name.
 - **C code must leave the usual way.** A `longjmp` across a HUC0 frame is
   UB. So is a return from a C function that C declares as not returning
   (HUC0 specification section 9).
 
-## 9. What a compiler can tell you
+## 10. What a compiler can tell you
 
 - **Required error.** Reading a directly named root whose tracked state
   is Inactive or MaybeActive is a compile-time error. In an Advanced

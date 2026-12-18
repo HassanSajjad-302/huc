@@ -48,8 +48,8 @@ work.
 
 The words **must**, **must not**, **shall**, **shall not**, and **undefined
 behavior** state language requirements. “May” gives the implementation a
-choice. When a rule requires a diagnostic, the implementation must
-reject the program and report the relevant source location. A warning
+choice. When a rule requires a compile-time diagnostic, the implementation
+must reject the program and report the relevant source location. A warning
 is advisory. “Should” gives a recommendation, including which warnings
 to enable by default (section 8.4). The
 [diagnostic reference](diagnostics.md) gives names and sample messages.
@@ -149,8 +149,9 @@ only in C text (section 9). A directive outside a C block is an error.
   canonical name.
 - A top-level declaration is private to its file unless it is marked `pub`.
   Other files may name only `pub` declarations of their visible modules. This
-  covers functions, structures, type aliases, and `let`. C blocks take no `pub`
-  (section 9). Structure members stay public (section 4.6).
+  covers functions, structures, unions, enums, type aliases and `let`.
+  C blocks take no `pub` (section 9). Structure and union members
+  and enumerators are public through their type.
 - Resolve source imports with the configured module-to-file search paths.
   Process each imported source once per translation unit, in depth-first import
   order. A later import of an already processed module, from another file,
@@ -278,28 +279,36 @@ and command-line spelling remain open in [C integration](c-integration.md).
 
 ### 2.2 Declaration order
 
-Every name must be declared before use, including functions, globals,
-types, and members. There is no argument-dependent lookup. Layout checks may
-wait for type completion, but name lookup does not wait for future
-declarations. An inline method sees members declared above it. Code after
-the structure body sees all members that body declares. A method added only
-by an `impl` is visible from its header onward.
+Ordinary lookup requires a declaration before use for functions,
+globals, types and members. An inline method sees the members declared
+above it. Code after the structure body sees all members that body
+declares. A method added only by an `impl` is visible from its header
+onward. There is no argument-dependent lookup.
+
+An enum initializer may refer only to earlier members of the same enum
+(section 4.1.1). Labels have their own namespace and are visible
+throughout their block, including before the declaration (section 7.3.2).
+
+Layout checks can wait for a HUC structure or union to become complete.
+Only the [field path of `offset_of`](#674-target-layout-queries)
+defers member lookup with the layout. The type name must already be
+visible at the query. Ordinary field access keeps its declaration order.
 
 A `c::` name must likewise have an earlier declaration in a C block, or one
 supplied by this module's imports. HUC code sees a C entity as C code at that
 position would. A function needs only an earlier declaration, but a C structure
 is complete only when its definition is above the use (section 9).
 
-Structure and function forwards permit mutual recursion. Definitions must
-follow in the same file; an undefined structure may remain opaque. Forward
-declarations carry no attributes except function `callconv` and `export`;
-visibility and signatures must agree. Sections 2.2.1 and 4.6.2 give the
-complete rules.
+Structure, union and function forwards permit mutual recursion.
+Definitions must follow in the same file. A structure or union may
+remain opaque. Forward declarations carry no attributes except
+function `callconv` and `export`. Visibility, declaration kind and
+signatures must agree (sections 2.2.1, 4.1.2 and 4.6.2).
 
-A global follows the rules of a local: it may have any type and any
-initializer that a local may have. Globals are initialized in declaration
-order before `main` and destroyed in reverse order after `main` returns.
-Section 2.2.2 gives the rules.
+A global follows the type and initialization rules of a local,
+with the [self-link exception](#223-constant-initializers).
+Globals initialize in declaration order before `main` and are
+destroyed in reverse order after it returns (section 2.2.2).
 
 #### 2.2.1 Function forward declarations
 
@@ -328,8 +337,8 @@ every declaration. Callers need `callconv` before the definition; a
 
 #### 2.2.2 Globals
 
-**A global follows the rules of a local.** A module-level `let` may have any
-type and any initializer that a local may have.
+A module-level `let` accepts the types and initializers of a
+local. Its name can also supply its own constant address.
 
 ```huc
 let commands: Command[2] = [
@@ -344,15 +353,17 @@ let cache: Cache = Cache(&logger);
 ```
 
 - **Type.** Any complete type that a local may have. This includes arrays,
-  structures, Advanced types, and types that cannot be relocated. A global
+  structures, unions, Advanced types and non-relocatable types. A global
   is built in place, and the address of its storage never changes.
 - **Initializer.** Any expression that may initialize a local of that type:
   a literal, an array literal, a constructor call, or any other call.
 - **No initializer.** A mutable global is default-initialized, as a mutable
-  local is (section 7.2). A fixed global needs an initializer. A mutable
+  local is (section 7.2). An enum needs a named zero for this to work.
+  A fixed global needs an initializer. A mutable
   global marked `[noinit]` is not initialized at all; see below.
-- **Names.** An initializer may use only names declared above it. So it can
-  name earlier globals, and never later ones.
+- **Names.** Use only names declared earlier, with one exception.
+  A global may name its own storage to form a
+  [constant address](#223-constant-initializers).
 
 `pub`, `mut`, and attributes such as `align` keep their meaning. The rule to
 remember: **declare what you depend on first. It is initialized first and
@@ -397,46 +408,44 @@ early. That read is undefined behavior. The compiler should issue
 chain of direct calls. It adds no runtime check and preserves declaration
 order. The rule is the same for every global, also for one
 with a constant initializer such as `limit`. The bytes `42` may already be in
-the program's data, but that is a detail of the build. A global may be used
-only from its place in the order onward.
+the program's data, but that is a detail of the build. Forming a
+constant address of storage grants no right to access the object early.
 
 **Temporaries.** Each global's initializer is one full expression
 (section 6.5.1). Its remaining temporaries are destroyed after that global
 is initialized and before the next global's initializer begins. They are
 not kept until the end of startup.
 
-**A constant initializer costs nothing.** A global with a constant
-initializer is stored as data in the program. It needs no code at startup,
-at every optimization level. The test looks at everything the initialization
-would run, at every depth. An initializer is constant when each step is one
-of these:
+**Constant initializers.** A global with a constant initializer
+is data at every optimization level. It needs no startup code.
+Check names and types throughout. The following rules identify
+steps of constant form, including in nested aggregates. A step can
+have constant form even when evaluating it would be undefined.
 
-- a literal, `null`, or a string literal;
-- the address of a global or of a function, and a function's name used as
-  a value, with the forms that section 4.11.14 lists;
-- a result that this specification calls a constant, such as
-  `size_of<T>()` (section 6.7.4);
-- an arithmetic, bit, comparison, or logic operator applied to constants;
-- `(old e)` where `e` is a constant (section 5.1);
-- an array literal whose elements are constant;
-- a constructor call that selects a fieldwise init (section 4.6), in a
-  Basic structure, when every argument is constant, and when everything
-  that the `init` fills in by itself is constant by this same test: the
-  base part, and each field that has no parameter;
-- default initialization that writes only zero and null.
+- Literals, `null`, qualified enumerators and layout queries are
+  constant, as are other results explicitly specified as constant.
+- Use the constant forms for [function values](#41114-globals)
+  and the rules for [conversions, addresses and choices](#223-constant-initializers).
+- Arithmetic, bit, comparison and logical operators qualify when
+  their evaluated operands qualify and no unresolved address bits
+  are needed (section 2.2.3).
+- `(old e)` qualifies if `e` does. An array literal qualifies if
+  every element does.
+- A fieldwise init qualifies for a Basic structure when every
+  argument, base initialization and omitted field initialization
+  is constant.
+- A default that supplies only zero, false, null or
+  [empty union storage](#412-native-unions) qualifies.
 
 Default initialization of a structure is the call `T()` (section 4.6). So
 the entry for a fieldwise init also covers a global, a field, a base part,
 and an array element that has no initializer.
 
-Three things are never constant, wherever they stand:
-
-- a call of a function, and a constructor call that selects any other
-  `init`: an ordinary one, or one in a structure that is not Basic;
-- a read of a global's value, also through its address: `&limit` is
-  constant, and `*(&limit)` is not;
-- a default initialization that runs any other `init`, because that
-  `init` runs even when nothing names it.
+A reached ordinary function call, a read of a global's stored value
+or a constructor outside the fieldwise rule requires runtime
+initialization. This includes a constructor called by a default.
+For an ordinary global `limit`, `&limit` can be constant while
+`*(&limit)` requires a read.
 
 ```huc
 struct Outer {
@@ -448,7 +457,7 @@ struct Outer {
 let value: Outer = Outer();     // a runtime initializer
 ```
 
-**The test reads the attribute, and never a body.** An ordinary `init` is
+**Constructor calls.** An ordinary `init` is
 never constant. That holds also when it only stores each parameter into
 the field of the same name and has an empty body, as the long form of a
 fieldwise init does (section 4.6). So a reader finds the answer in one
@@ -458,17 +467,17 @@ word.
   and the values must be constant, as the entry above says. So no value
   that needs cleanup becomes data by this rule.
 - **A `[noinit]` field with no parameter is no step.** Nothing is stored.
-- **The test reads only text above the global.** A fieldwise init stands
-  in the structure body, and a structure is complete before a global of
-  its type is declared.
+- **Use the declarations visible at the initializer.** A layout
+  query can count as a constant step while its result and field
+  path wait for type completion (section 6.7.4).
 
-Everything that fails the test is a **runtime initializer**. This is a rule
-of the language, and it does not depend on what an optimizer can fold. A
+A valid initializer outside this set is a **runtime initializer**.
+Its classification is independent of optimization. A
 compiler may still turn a runtime initializer into data, but only when no
 visible effect is lost and none changes its place in the order. A program
 whose globals all have constant initializers and Basic types has no startup
-step and no shutdown step. The split changes only the cost. It does not
-change the order, or the rule about a global used too early.
+step and no shutdown step. Both kinds of initializer obey the same
+order and the same rule about a global used too early.
 
 The `commands` table above is constant when `Command` is a Basic structure
 and `Command(name, run)` selects a fieldwise init: it holds only addresses
@@ -575,6 +584,173 @@ the C runtime.
   not Basic. An empty container could then be data. The test would have to
   follow every entry at every depth.
 
+#### 2.2.3 Constant initializers
+
+Use the [global test](#222-globals) at every optimization level.
+A value known at translation can be stored directly. A symbolic
+address can also be data when the target can encode its symbol
+and byte offset in the destination slot. The linker or loader
+resolves the relocation. If the target cannot encode it, the
+initializer needs startup.
+
+**Required constant evaluation.** A global initializer is constant if
+every step that runs has constant form. The compiler must then
+compute its value. *Required constant evaluation* is the evaluation
+that the compiler must do at translation. It covers the whole of a
+constant initializer. In any global initializer it also covers the
+condition or left operand of a reached `?:`, `&&` or `||` when that
+operand has constant form. If it reaches an operation with undefined
+behavior, report an error at that operation, even with `main`.
+This includes signed overflow, integer division by zero, invalid
+shifts, invalid conversions and out-of-bounds indices. Unsigned
+arithmetic still wraps and floating division by zero follows
+[section 5.2](#52-arithmetic).
+
+**Choices.** Check names, types, literals and uses of `old` throughout.
+For each reached `?:`, `&&` or `||`, apply required constant evaluation
+to the condition or left operand if it has constant form. Do this
+before selecting a path, even if another part of the initializer
+needs startup. Evaluate only the selected operands. Thus
+`true ? 3 : read_index()` needs no startup, but `read_index` must
+still be declared. A runtime choice requires startup. Neither arm of
+`?:` nor the right operand of `&&` or `||` then requires constant
+evaluation.
+
+```huc
+let pick: u8 = (as<u8>(256.0) == 0) ? next_byte() : 1; // error at the cast
+let skip: u8 = true ? 1 : as<u8>(256.0);               // constant 1
+```
+
+**Runtime initializers.** In a runtime initializer only those
+conditions and left operands get required constant evaluation.
+Every other step follows the runtime rules, even a step of constant
+form.
+
+```huc
+let small: u8 = as<u8>(256.0);                  // error
+let pair: u8[2] = [as<u8>(256.0), next_byte()]; // runtime initializer
+```
+
+The ordinary call to `next_byte` makes the whole array require startup.
+The conversion in `pair` has undefined behavior there. The compiler
+should [warn at such an operation](diagnostics.md#constant-initializers)
+in either element order. The same holds for any other step of
+constant form that is undefined, such as `2147483647i32 + 1i32`.
+No runtime check is required.
+
+**Conversions.** Apply the [cast rules](#55-casts)
+at target widths and rounding. The following forms preserve a
+constant operand, subject to the address rules below.
+
+| Form | Result |
+|---|---|
+| Numeric `as<T>` | The target value, for example `as<u8>(257)` gives 1 |
+| `as<R>(e)` for an enum with representation `R` | The representation value |
+| `enum_as<E>(c)` | The named value of `E` with representation `c` |
+| Permitted `as` and `ptr_as` conversions between raw pointers | The same address with the resulting type and permissions |
+| `ptr_as` between a data pointer and `usize` | The address, possibly still symbolic |
+| [`bit_as`](#551-reinterpreting-bits-with-bit_as) | The same bits in target order when those bits are available |
+
+For a failed conversion report the value and destination type at
+the cast. This includes `as<u8>(256.0)` and `enum_as<Kind>(1u8 + 2u8)`
+for [`Kind`](#411-closed-enums).
+
+**Symbolic addresses.** Consider each initializer separately.
+
+```huc
+let mut x: u32;
+let mut y: u32;
+let address: usize = ptr_as<usize>(&x);
+let next: usize = ptr_as<usize>(&x) + 8usize;
+let page: usize = ptr_as<usize>(&x) >> 12;
+let mixed: usize = ptr_as<usize>(&x) ^ ptr_as<usize>(&y);
+let before_end: bool = &x < (&x + 1);
+let adjacent: bool = (&x + 1) == &y;
+```
+
+- On x86-64 Linux, `address` and `next` use `x` with byte offsets
+  0 and 8. Preserve this form across address-preserving casts,
+  round trips through `usize` and addition or subtraction of known
+  offsets. [Pointer arithmetic](#53-pointer-operations) uses the
+  element stride and stays within its bounds.
+- `page` and `mixed` need the final address bits. They require
+  startup, as do masking, narrowing or `bit_as` when they need
+  unresolved bits. A numeric address such as
+  `ptr_as<mut u32*>(0x40000000usize)` is already known. The cast
+  grants no permission to access that storage.
+- A valid comparison is constant when object identity and offsets
+  determine its result. `before_end` is true. `adjacent` depends
+  on final placement and requires startup. Ordering unrelated
+  objects with `&x < &y` is undefined, whatever the placement. So
+  the comparison has constant form, and required constant evaluation
+  rejects it. At runtime it is undefined behavior.
+
+**Addresses within a global.** Form the address without fetching
+a stored value. The [addressability rules](#44-pointer-layering)
+apply at every step.
+
+```huc
+struct Entry {
+    let mut tag: u8;
+    let mut value: u32;
+    fn [fieldwise] init(&mut self);
+}
+
+let mut table: Entry[4];
+let row: mut Entry* = &table[3];
+let value: mut u32* = &table[3].value;
+let end: mut Entry* = &table[4];
+```
+
+With an eight-byte `Entry` and `value` at byte four, the three
+pointers refer to `table` at offsets 24, 28 and 32. They require
+no startup on a target that can encode those relocations.
+
+1. Start with the address of an ordinary global, a visible C
+   object with static storage duration or a constant pointer
+   such as a string literal's address. The global may be mutable
+   or require its own startup and cleanup. An address rooted in
+   C thread-local storage depends on the executing thread and
+   always requires runtime evaluation.
+2. Add each inline field's target offset, including inherited
+   fields and imported fields laid out by Clang. For each array
+   dimension, multiply the known integer index by the element
+   stride including padding. Accept `1 + 2` and fitting C enum
+   constants. An index needing a relocation requires startup.
+3. Allow casts, indexing, pointer arithmetic, `*` and `->` along
+   a constant address path requiring no load. For example,
+   `&(&table[0] + 3)->value` and `&table[3].value` agree.
+   `&row->value` reads `row`, so it requires startup. The same
+   holds for an index read from an ordinary fixed global.
+4. Check bounds at each step before combining offsets. Compute
+   offsets exactly and preserve the pointer's type, permissions,
+   origin and bounds. If required constant evaluation reaches
+   an invalid index, point to that index in the diagnostic.
+
+Only a final direct index can use the
+[end-pointer allowance](#474-indexing-and-addresses).
+For `grid: u32[4][2]`, `&grid[1][4]` is valid. `&grid[2][0]` and
+`&table[4].value` are invalid. Taking an address starts no lifetime.
+
+**Self-links.** Once its type and storage are known, a global
+can name its own storage in its initializer to form a constant
+address. The name gives no access to the value being built.
+
+```huc
+struct Node {
+    let next: mut Node*;
+    fn [fieldwise] init(&mut self, next: mut Node*);
+}
+
+let mut sentinel: Node = Node(&sentinel);
+let mut ring: Node[2] = [Node(&ring[1]), Node(&ring[0])];
+```
+
+Reserve the symbol before emitting its initializer. Both links in
+`ring` target the original array even after a copy. Reject
+`let n: i32 = n;`. A read through an alias before initialization
+still has undefined behavior. A later global remains out of scope.
+
 ## 3. Lexical structure
 
 Source text is UTF-8. The bootstrap compiler accepts ASCII identifiers:
@@ -604,6 +780,11 @@ or the extent of a line comment is not a formatting-only change. The
 
 `impl` and `self` are reserved keywords. `this` remains reserved for a
 migration diagnostic; it is not a runtime expression.
+
+`union`, `enum`, `switch`, `case`, `label` and `goto` are reserved.
+A switch uses `else` for the remaining values. `default` remains an
+ordinary identifier. The rule allowing a keyword as a member name
+after `.`, `->` or `::` still applies, for example in `c::label()`.
 
 `if1`, `for1`, `while1`, `let1`, `import1`, and `specialize` are reserved
 words with no HUC0 production. Using them is a diagnostic.
@@ -644,10 +825,34 @@ A multi-digit integer beginning with `0`, without another base prefix, is
 octal: `0100` and `0o100` both mean 64; `089` is an error. This does not change
 decimal floating-point literals such as `0.89`.
 
-Integer suffixes select a type, for example `12u32` or `0xffu8`. Unsuffixed
+Integer suffixes select a type, as in `12u32` or `0xffu8`. Unsuffixed
 numeric literals take their type from context (section 5.2.1). Without context,
 integers default to the first of `i32`, `i64`, or `u64` that holds the value,
-and floating literals default to `f64`. Suffixed literals are already typed.
+and floating literals default to `f64`.
+
+**Floating literals.** The significand has at least one digit in its base
+and at most one point. Digits may appear on either side of the point or
+on both. An exponent, when present, follows the significand and consists
+of a marker, an optional sign and one or more decimal digits.
+
+- A decimal floating literal has a point, an exponent introduced by `e`
+  or `E`, or both. The exponent scales the significand by a power of ten.
+- A hexadecimal floating literal begins with `0x` or `0X` and requires an
+  exponent introduced by `p` or `P`. The exponent scales the significand
+  by a power of two.
+
+The optional lowercase suffix `f32` or `f64` fixes the type before
+contextual inference. The part before the suffix must already be a
+complete floating literal. In a hexadecimal integer, `f` is a digit.
+
+| Spelling | Interpretation |
+|---|---|
+| `.5f32`, `1.f32`, `0.1f32` | Decimal `f32` |
+| `1e3f64`, `1e1_0f64` | Decimal `f64` with an exponent |
+| `0x1.8p+1f32`, `0x1p3f64` | Hexadecimal floating literals with values 3 and 8 |
+| `0xff32`, `0x1f32` | Hexadecimal integers with values 65330 and 7986 |
+| `1f32`, `1.0F32`, `1e+f32`, `0x1.8f32` | [err-invalid-number](diagnostics.md#err-invalid-number) |
+| `1.0_f32`, `1e1_0_f64` | [err-digit-separator](diagnostics.md#err-digit-separator) |
 
 A numeric literal may contain a single `_` between adjacent digits valid for
 that digit sequence's base. Separators are optional and do not change the
@@ -678,9 +883,9 @@ always follows its last byte, so it is a valid C string.
 
 ### 3.3 List punctuation
 
-Comma-separated parameter, argument, constructor-initializer, and loop-update
-lists permit one optional comma after the last item. The rule is the same on
-one line or several lines:
+Comma-separated lists of parameters, arguments, constructor initializers,
+loop updates, enumerators and case values permit one optional comma
+after the last item. The rule is the same on one line or several lines.
 
 ```huc
 fn add(left: i32, right: i32,) -> i32 {
@@ -692,10 +897,12 @@ let second: i32 = add(1, 2,);
 ```
 
 An empty list has no comma: use `()`, not `(,)`. A trailing comma does not
-create another argument or an omitted item. Conditions, grouped expressions,
-subscripts, and the single type operands in casts and type queries
-are not comma-separated lists. Semicolons remain required where the grammar
-uses them; line breaks do not replace them.
+create another argument or an omitted item. The field path of `offset_of`
+stands where an argument would, so it permits the same final comma, as in
+`offset_of<Packet>(.header.length,)` (section 6.7.4). Conditions, grouped
+expressions, subscripts, and the single type operands in casts and type
+queries are not comma-separated lists. Line breaks never replace a
+required semicolon.
 
 ### 3.4 Core intrinsic names
 
@@ -706,8 +913,12 @@ function values. Semantic analysis checks their operands and argument counts.
 `as<T>` and `ptr_as<Target>` retain their explicit type operands. `ptr_as`
 converts between raw-pointer types or between a raw pointer and `usize`, and
 between plain function types or between one and `usize` (section 4.11.11).
-`size_of<T>()` and `align_of<T>()` are target-layout queries with one type
-operand and no value operands.
+`enum_as<E>(value)` takes a closed enum type and exactly one value of
+its representation type (section 5.5).
+`bit_as<T>(value)` reinterprets the bits of one value (section 5.5.1).
+The layout queries `size_of<T>()`, `align_of<T>()` and
+`offset_of<T>(.field)` take one type and no value operands.
+Only `offset_of` takes a field path (section 6.7.4).
 These names cannot be overloaded or used as function values. The names that
 can be function values are in section 4.11.2.
 
@@ -814,8 +1025,9 @@ Moving those calls into `fail` would report a line inside `fail`.
 
 ## 4. Type system
 
-HUC checks types at compile time. Structure types are nominal: two separate
-structure declarations define different types even if their fields match.
+HUC checks types at compile time. Structures, native unions and
+closed enums are nominal.
+Separate definitions give distinct types even when their layouts match.
 The core types are:
 
 ```text
@@ -859,10 +1071,11 @@ Advanced assignment cleans up a still-live old destination first, and then
 builds its right side in place. Only an operand marked `old` runs before
 that cleanup (section 6.3). Basic and Advanced are not source keywords.
 
-Built-in scalars and raw pointers are Basic. A structure is Basic when every
-field is Basic, it declares neither a `copy` method nor `drop`, and it is
-marked neither `[nocopy]` nor `[norelocate]`. Otherwise it is Advanced. A
-base part counts as a field (section 4.10.11).
+Built-in scalars, closed enums, raw pointers and
+[native unions](#412-native-unions) are Basic. A structure is
+Basic when every field is Basic, it declares neither a `copy` method
+nor `drop`, and it carries neither `[nocopy]` nor `[norelocate]`.
+Otherwise it is Advanced. A base part counts as a field (section 4.10.11).
 Having `init()` alone does not make it Advanced. `T*` remains Basic
 regardless of the pointee's category. An array `T[N]` has the category of `T`
 (section 4.7). A byte array is Basic even when it provides manually managed
@@ -885,12 +1098,207 @@ struct [nocopy] Buffer {
 }
 ```
 
-The compiler derives copying for Basic types field by field. Declaring a
+Basic structures copy field by field. For a union field apply the
+[member copy rule](#412-native-unions). Declaring a
 `copy` method makes the type Advanced, so the ordinary copy of a Basic
 value cannot bypass custom logical-copy behavior.
 
 An Advanced value may be duplicated only by the explicit `copy` expression,
 when its type supports copying (section 6.6).
+
+#### 4.1.1 Closed enums
+
+An `enum` declares a distinct Basic scalar type. Its only valid values
+are those named in the declaration. It is copyable and relocatable.
+Write the representation after the colon. It must be a built-in integer
+type or `c8`. The enum has that type's size, alignment and signedness.
+For `c8` use the target's C `char` signedness.
+
+```huc
+enum Kind : u8 {
+    end,
+    name = 1,
+    number = Kind::name + 1,
+    word = Kind::name,
+}
+```
+
+The body must contain at least one enumerator. Names must be unique.
+Each enumerator is a constant. Qualify it with the enum's name, even
+inside the declaration and in a `case` list. The usual module visibility
+rules apply to the enum. Its own name is available in its initializer
+list for references to earlier enumerators.
+
+Process the entries in declaration order.
+
+| Form | Rule | In `Kind` |
+|---|---|---|
+| No initializer | Start at zero. Otherwise add one to the last non-alias value. | `end` is 0 |
+| Literal | Use an integer literal with an optional leading minus. A `c8` enum also accepts a character literal. | `name` is 1 |
+| Earlier enumerator followed by `+` or `-` and an integer literal | Compute a new value from the referenced value and the offset. | `number` is 2 |
+| Earlier enumerator alone | Declare an alias. Leave the numbering sequence unchanged. | `word` names the same value as `name` |
+
+Each reference must name the enclosing enum and an earlier enumerator
+of that enum. Reject an unqualified name, a self-reference, a forward
+reference or a member of another enum. An alias may name another
+alias. Follow the chain to the original declaration of the value.
+An offset may also use an alias as its starting value.
+
+Compute a new value exactly at compile time. Check the representation's
+range before checking uniqueness. Overflow and duplicate values are
+compile-time errors. Numbering never wraps or skips a used number.
+An explicit literal or computed value sets the starting point for the
+next implicit successor. Adding `symbol` after `word` above would give
+it 3, just as if `word` were absent.
+
+| Rejected fragment in `enum Kind : u8` | Reason |
+|---|---|
+| `name = 1, word = 1` or `name = 1, word = 0x01` | Duplicate value. Write `word = Kind::name` to declare an alias. |
+| `name = 1, word = Kind::name + 0` | An offset must introduce a new value. |
+| `name = 1, word = name` or `name = 1, number = name + 1` | Both references require `Kind::name`. |
+| `name = 1, end = 0, next` | The implicit successor collides with `name`. |
+| `top = 255, next = Kind::top + 1` | The result 256 exceeds `u8`. |
+| `end, top = 255, first = Kind::end, next` | The alias leaves the sequence at 255. The implicit successor is out of range. |
+
+Default initialization requires a named zero. This applies to locals,
+globals, omitted mutable fields and array elements. Otherwise supply a
+value explicitly or use `[noinit]` where permitted (section 4.9.8).
+
+The six comparison operators `==`, `!=`, `<`, `<=`, `>` and `>=` accept
+two values of the same enum. They compare the representation values.
+There is no implicit conversion between enums or between an enum and
+an integer. Outside the initializer forms above, convert explicitly to
+the representation before arithmetic or bit operations (section 5.5).
+[Switch coverage](#731-switch-statements) counts each distinct value once.
+
+An enum has no base or lifecycle methods. An `impl` may define ordinary
+methods and static functions (section 4.6.3). Imported C enums keep
+their integer mapping (section 9).
+
+#### 4.1.2 Native unions
+
+A native union is Basic. Its **unmanaged members** share one
+storage region. At most one member is live. The program tracks
+which one and must release or transfer its resources before
+replacement or the end of the union's lifetime. A union has no
+hidden tag, runtime member test or automatic payload cleanup.
+
+Here `Text` is a relocatable Advanced owner. `Value` supplies the
+tag and destroys the text exactly once when present.
+
+```huc
+union Payload {
+    let mut code: i32;
+    let mut text: Text;
+}
+
+struct [nocopy] Value {
+    let has_text: bool;
+    let mut data: Payload;
+
+    fn init(&mut self, code: i32) : has_text = false {
+        self.data.code = code;
+    }
+
+    fn init(&mut self, mut text: Text) : has_text = true {
+        init_at(&self.data.text, text);
+    }
+
+    fn drop(&mut self) -> void {
+        if (self.has_text) {
+            drop_at(&self.data.text);
+        }
+    }
+}
+```
+
+**Declaration and layout.** Declare one or more uniquely named
+`let mut` members with complete object layouts. Each member starts
+at byte zero. The union's alignment is the greatest member
+alignment, raised by any valid `[align(N)]`. Round the largest
+member size up to that alignment. Reject target layout overflow.
+
+- A definition accepts only `align`. Members take no attributes
+  or initializers. A union has no bases, methods, lifecycle
+  declarations, `impl`, bit-fields or packing of its own.
+- `union Payload;` follows the
+  [forward rules](#462-incomplete-and-complete-types). It takes
+  no attributes and only a union may complete it.
+- In a [packed structure](#495-alignment-and-packing), an
+  under-aligned union field and its parts have no usable address.
+  A scalar access by name is permitted. `init_at` requires an
+  address, so `text` cannot be built in such a field.
+  [`offset_of`](#674-target-layout-queries) still works.
+
+**Empty storage.** `let mut u: Payload;` is ready for a member
+store. It writes no bytes. This constant default applies to array
+elements, mutable globals and mutable fields without entries or
+declaration initializers. Neither declaration order nor zeroed
+storage selects a member. Only an empty native union can be
+supplied as initial program data.
+[Imported C unions](c-integration.md#41-type-mapping-rules)
+retain their own rules.
+
+An Active binding may hold an empty union.
+[`[noinit]`](#498-skipping-initialization) and
+[`.[active]`](#77-the-active-flag-of-a-local) govern access to
+the binding. Neither selects a member nor ends a lifetime. For
+`let [noinit] mut u: Payload;` a store to `u.code` first requires
+an Active binding. Setting `u.[active] = true;` allows the store
+but supplies no value to read.
+
+**Member lifetimes.** Reading or destroying an inactive member
+has undefined behavior. Taking an address leaves the live member
+unchanged. An addressable member of writable storage can supply
+a pointer for `init_at` even when that member is inactive.
+
+- A store such as `u.code = 42;` starts a scalar member. A store
+  can also start a C object or an array of scalars or C objects,
+  including through one field or element. Only parts written in
+  the current lifetime may be read.
+- A HUC structure or an array of HUC structures must be built as
+  a whole. Use `init_at`, or an assignment that builds under
+  [section 4.9.8](#498-skipping-initialization). For a member
+  `record` whose type `Item` is a Basic structure and not virtual,
+  `u.record = Item();` starts the member. A store through a field
+  or element of an unbuilt one has undefined behavior.
+- A Basic assignment evaluates the right side before the store.
+  At the store, select members along a nested path from the
+  outside in. Keep already selected members live. A newly started
+  array of unions has empty elements except as selected by that
+  store. Starting a member runs no implicit default initialization.
+- Switching members ends the entire old member without cleanup.
+  [`init_at`](#671-construction-in-supplied-storage) ends it after
+  pointer evaluation and before the ordinary initializer.
+  `u.text = make_text();` requires a live `text` for cleanup.
+- Extracting `u.text` or calling `drop_at(&u.text)` leaves `u` empty.
+  Update the tag accordingly. `take u.text` requires and runs
+  `Text()` to refill the member.
+
+**Copy and handover.** Apply the table recursively inside structures,
+arrays and nested unions. A Basic copy leaves its source intact.
+Handover and relocation end the source lifetime without cleanup,
+even when no bytes move.
+
+| Live source member | Basic copy or handover | Relocation or handover of an enclosing Advanced owner |
+|---|---|---|
+| None | Empty | Empty |
+| Basic | Same member, live with its copied value | Same member, live |
+| Relocatable Advanced | Empty | Same member, ownership transferred once |
+| Non-relocatable Advanced | Empty | Undefined behavior |
+
+The [whole-value rules](#498-skipping-initialization) apply only to
+the live member. Unwritten bytes stay unwritten. A
+[byte buffer](#675-byte-arrays-as-object-storage) inside a member
+still copies only its bytes.
+
+For example, after `u.code = 42; let v: Payload = u;`, `v.code`
+remains 42 even if `u` changes members. With `text` live instead,
+the same copy leaves `v` empty. Passing or returning a bare
+`Payload` cannot transfer its `Text`, even with `[result]`.
+Transfer the enclosing `Value` or extract the live member. An
+owner must implement a valid copy or forbid copying. Use
+`[norelocate]` for address-dependent payloads.
 
 ### 4.2 Raw pointers: `T*`
 
@@ -952,8 +1360,10 @@ let mut writable: Widget = Widget(9);
 let writable_observer: mut Widget* = &writable;
 ```
 
-`&` accepts addressable locals, parameters, fields, elements, and dereferenced
-data storage, including raw-pointer slots. `&pointer` addresses the pointer
+`&` accepts addressable locals, parameters, fields, union members,
+elements and dereferenced data storage, including raw-pointer slots.
+Forming a [constant address](#223-constant-initializers) obeys the
+same permissions and addressability checks. `&pointer` addresses the pointer
 slot, not its pointee. If an integer address is needed, write
 `ptr_as<usize>(&place)` (section 5.5). This still evaluates the place once
 and applies the normal address-taking checks before casting the pointer.
@@ -966,11 +1376,11 @@ transfer, set the active flag of the local first (section 7.7), or use a
 byte array. Neither obtaining nor casting an address creates a live
 value, extends storage lifetime, or changes automatic cleanup state.
 
-Each `mut` keeps its own meaning inside a structure. A fixed structure
-prevents assignment to its fields and mutation of values stored inline in
-them. A `mut T*` field still allows mutation of the separate
-object it points to. A read-only method may therefore mutate that pointee but
-may not replace the address stored in the field.
+Each `mut` keeps its own meaning inside a structure or union.
+A fixed aggregate prevents mutation of its inline fields or members.
+A `mut T*` field still allows mutation of the separate object it
+points to. A read-only method may mutate that pointee but may
+not replace the address stored in the field.
 
 ### 4.5 Nullability
 
@@ -1025,19 +1435,23 @@ be assigned in the body. The one exception is a field marked `[noinit]`
 that has no entry: nothing establishes it, and the program builds it
 (section 4.9.8).
 
-An omitted mutable scalar initializes to zero, a mutable raw pointer
-to null, and a mutable structure through its zero-argument constructor. Fixed
-fields without declaration initializers must be initialized by each constructor.
+An omitted mutable scalar initializes to zero, which must be named for
+an enum. A mutable raw pointer defaults to null and a mutable structure
+uses its zero-argument constructor. A default-initialized union
+field starts empty. Each constructor must initialize fixed fields without
+declaration initializers.
 A mutable array default-initializes its elements in increasing index order.
 The `[noinit]` attribute skips this default for a mutable field, of any
 type (section 4.9.8).
 
 **Initialization terms.** Default initialization is initialization when no
 value is supplied. Zero initialization is the scalar default: zero for a
-number or character, false for `bool`, and null for a pointer or a function
-value. An explicit
-`= 0` is ordinary initialization from a value. A structure's default
-initialization invokes `T()`; an array applies the defaults to each element.
+number or character, the named zero for an enum, false for `bool`, and
+null for a pointer or a function value. An enum without a named zero
+has no default (section 4.1.1). An explicit `= 0` is ordinary
+initialization from a value. A structure's default
+initialization invokes `T()`. A union starts empty and an array
+applies each element's default.
 Fixed fields and locals require explicit initialization. A global follows
 the rules of a local (section 2.2.2). A fixed local marked `[noinit]` is the
 one exception: a later assignment gives it its value, once (section 7.2). A
@@ -1107,11 +1521,10 @@ These are not two overloads. A structure declares one of them.
 - **Each parameter names a field.** After the receiver, each parameter has
   the name of a field that this structure declares itself. The parameters
   stand in the order of those fields. A field may be left out.
-- **The field is declared above the init.** Names follow declaration
-  order, and name lookup does not wait for a later declaration
-  (section 2.2). So a parameter matches only a field that stands above
-  the init, as an entry of an ordinary init names only such a field. A
-  field below the init is a field without a parameter.
+- **The field is declared above the init.** A parameter matches only
+  a field already declared at the init, just as an ordinary init entry
+  names only such a field (section 2.2). A field below the init is a
+  field without a parameter.
 - **Only the names are matched there.** A check that needs a complete
   type waits until the structure is complete, as for any `init`
   (section 4.6.2).
@@ -1164,9 +1577,9 @@ parameter in between:
 
 | The argument | What a call does |
 |---|---|
-| A direct structure or array result | Uses the field as destination under section 6.2; a relocatable call result is handed over |
+| A direct structure, union or array result | Uses the field as destination under section 6.2; a relocatable call result is handed over |
 | An existing Advanced place, such as a local | Relocates it into the field, once |
-| An existing Basic structure or array | Copies it into the field, once |
+| An existing Basic structure, union or array | Copies it into the field, once |
 | A scalar, a pointer, or a function value | Converts it to the type of the parameter, and then to the type of the field, and stores it in the field |
 
 - **A direct constructor in an aligned field sees the field's address.**
@@ -1186,7 +1599,7 @@ parameter in between:
   In an assignment the destination field may still hold the old value
   when the marked argument runs. When the call binds that argument,
   the hidden local is an existing value. An Advanced value is
-  relocated into the field, a Basic structure or array is copied, and any
+  relocated into the field, a Basic aggregate is copied, and any
   other value is converted and stored. So a marked argument cannot have a
   non-relocatable type. `old` changes when the argument runs, and not how
   it is checked: with the `Counter` below, `Counter(old 200)` is valid, and
@@ -1280,7 +1693,8 @@ through a pointer then finds the object's real type (section 4.10.10).
 
 #### 4.6.2 Incomplete and complete types
 
-A structure has one identity from its first declaration. It is incomplete until
+A structure or [union](#412-native-unions) has one identity from its
+first declaration. It is incomplete until
 its body has been processed and all types held inline are complete. Pointer
 fields do not require complete pointees. Method bodies, including later `impl`
 bodies, do not determine completion.
@@ -1302,24 +1716,27 @@ struct Node {
 Before completion, pointers, pointer chains, aliases, and function declarations
 taking or returning the type are allowed. A containing inline field or array
 waits for its element type to complete. A type containing itself inline,
-directly or through arrays or other structures, never completes and is an error.
+directly or through arrays, structures or unions, never completes
+and is an error.
 
-Names still follow declaration order. Facts needing a complete type can be
-checked later: layout, construction, copying, relocation, destruction, pointer
-arithmetic, `size_of`, and `align_of`. They are errors if the required type
-never completes. An inline method can therefore construct or copy its own type.
+Checks that need a complete type can wait. These include layout,
+construction, copying, relocation, destruction, pointer arithmetic and
+the [layout queries](#674-target-layout-queries). They fail if the
+required type never completes. An inline method can therefore construct
+or copy its own type. Names follow section 2.2, including the exception
+for a pending `offset_of` field path.
 A pointer's size and alignment do not depend on the pointee's completeness.
 
-A structure forward declaration may repeat. It has no attributes and no base
-clause, and every declaration of the type has the same visibility. Its
-definition, if any, is in the same file. An undefined structure remains opaque
-and can be used only where an incomplete type suffices, such as behind a
-pointer.
+A structure or union forward declaration may repeat. It has no
+attributes or base clause. All declarations agree on kind and
+visibility. The definition, if any, must follow in the same file
+and namespace. An undefined type remains opaque and can be used
+only where an incomplete type suffices, such as behind a pointer.
 
 #### 4.6.3 Methods and `impl`
 
-Methods can be defined inline or in later `impl` blocks in the same file and
-namespace as the structure's definition:
+Structure methods can be defined inline or in later `impl` blocks in
+the same file and namespace as the structure's definition.
 
 ```huc
 struct Parser {
@@ -1340,9 +1757,12 @@ impl Parser {
 }
 ```
 
-An `impl` targets a directly named HUC structure, not an alias or foreign type.
-It takes no `pub`: all members are public. Several blocks may target the same
-structure, sharing one member namespace with its inline members. A field and
+An `impl` targets a directly named HUC structure or closed enum in
+the same file and namespace. Aliases and foreign types are ineligible.
+An enum `impl` may define only ordinary methods and static functions.
+Their names must be distinct from the enumerators. An `impl` takes no
+`pub`. All its members are public. Several blocks may target the same
+type, sharing one member namespace with its existing members. A field and
 a method of one structure cannot share a name. So `object.name(arguments)` is
 never ambiguous between a method call and a call of a function value held in
 a field (section 4.11.4).
@@ -1512,9 +1932,15 @@ be addressable, aligned, and Active where tracked (sections 4.4,
 For a matrix, `&grid[row][cols]` can form the end of a valid row.
 `&grid[rows][0]` would first require a row at the outer end.
 Indexing outside the applicable bounds or dereferencing the end pointer
-is undefined behavior. There is no required runtime check. A constant
-out-of-range index should get
-[warn-array-bounds](diagnostics.md#warn-array-bounds).
+is undefined behavior at runtime. There is no required runtime check.
+Outside required constant evaluation a constant out-of-range index
+should get [warn-array-bounds](diagnostics.md#warn-array-bounds).
+Omit it for a global initializer's untaken operand when the choice
+is known at translation.
+
+A [constant address](#223-constant-initializers) must satisfy
+these indexing rules at each dimension. An invalid index reached
+during required constant evaluation is an error.
 
 #### 4.7.5 Array literals
 
@@ -1571,10 +1997,12 @@ storage. In a direct-result position, that storage is the destination.
 #### 4.7.6 Default construction
 
 Default-initializing `T[N]` default-initializes each element in increasing
-index order. It is valid when the element type can be default-initialized. An
-omitted mutable array uses it, and wherever the spec requires `T()`, an array
-type meets that requirement through it. No source spelling such as
-`File[2]()` is added.
+index order. It is valid when the element type can be default-initialized.
+For an enum element type, zero must have a name (section 4.1.1).
+Each native union element starts empty (section 4.1.2). These
+defaults apply to omitted mutable arrays and wherever a default
+value is required. There is no array constructor spelling such as
+`File[2]()`.
 
 #### 4.7.7 Destruction and `copy`
 
@@ -1643,10 +2071,11 @@ while [likely] (more) { ... }
 for [unroll(4)] (let mut i: usize = 0; i < n; i += 1) { ... }
 ```
 
-These keywords take a list: `struct`, `fn`, and `let` for declarations, and
-`if`, `else`, `while`, and `for` for statements. A constructor takes it after
-`fn`: `fn [inline] init(...)`. A C declaration is C text, so it takes no HUC
-attribute list; Clang supplies its C attributes (section 9).
+The declaration keywords `struct`, `union`, `fn` and `let` take a
+list on eligible declarations. A union member takes none. In control
+flow, `if`, `else`, `case`, `while` and `for` take one. A constructor
+takes its list after `fn`, as in `fn [inline] init(...)`. Clang supplies
+the attributes for C declarations in C blocks (section 9).
 
 A parameter has no keyword, so its list comes before the parameter:
 
@@ -1678,9 +2107,9 @@ Each attribute defines the kind of each argument:
   defines, such as `gpu_kernel` in `callconv(gpu_kernel)`. It is not looked up
   as a variable or type.
 
-An integer argument may have any integer type. Its value is checked against
-the attribute's range, in HUC, before anything reaches LLVM. A value outside
-the range is a diagnostic:
+An integer argument may have any integer type. The compiler checks its
+value against the attribute's range before lowering. An out-of-range
+value is a compile-time error.
 
 | Attribute | Valid values |
 |---|---|
@@ -1708,37 +2137,38 @@ the range is a diagnostic:
 
 #### 4.9.4 Built-in attributes
 
-| Attribute | Applies to | Meaning | LLVM mapping |
-|---|---|---|---|
-| `noinit` | `let` with no initializer: a local, or a mutable field or global | Skip the initialization; the value is built later (section 4.9.8) | Omit the default stores and the call to `init` |
-| `result` | A local in a value-returning function | Return this local by name (section 7.8) | Fixed place for a non-relocatable type; otherwise the implementation chooses |
-| `nocopy` | `struct` | Forbid `copy`; the type is Advanced (section 6.6) | None |
-| `norelocate` | `struct` | Forbid relocation; the type is Advanced (section 6.13) | None |
-| `fieldwise` | `init` in a structure body | Each parameter initializes the field of the same name. The line has no entries and no body (section 4.6) | None |
-| `fieldwise` | `copy` declaration in a structure body | The `copy` goes field by field. The line has no body (section 6.6) | None |
-| `base` | `struct` | Other structures can derive from it (section 4.10.1) | None |
-| `virtual` | `struct` with no base | Start a virtual hierarchy: a hidden pointer, and virtual methods (section 4.10.1) | A pointer at offset 0, and one read-only table for each structure |
-| `virtual`, `abstract`, `override` | Method of a virtual structure | Add a virtual method, add one with no body, or replace an inherited one (section 4.10.4) | A table entry |
-| `virtual` | `drop` of a virtual `[base]` structure | Make destruction through a pointer dynamic (section 4.10.10) | A table entry for the whole-object cleanup |
-| `align(N)` | `struct`, `let` | Raise alignment to `N` (section 4.9.5) | Type layout; `align` on globals, allocas, and fields |
-| `pack(N)` | `struct` | Cap field alignment at `N`, like C's `#pragma pack(N)` (section 4.9.5) | Explicit field offsets in a packed struct type |
-| `bits(N)` | Field | Store an integer field in `N` bits, like C's `: N` (section 4.9.6) | Shifts and masks on the bytes of its run of bit-fields |
-| `inline` | `fn` | Inline every direct call (section 4.9.7) | `alwaysinline` |
-| `noinline` | `fn` | Never inline | `noinline` |
-| `cold` | `fn` | Rarely called | `cold` |
-| `likely`, `unlikely` | `if`, `else`, `while`, `for` | Branch probability | `llvm.expect` or branch weights |
-| `unroll(N)` | `while`, `for` | Unroll the loop `N` times | `llvm.loop.unroll.count` |
-| `noalias` | Pointer parameter | Memory reached through the pointer is not reached through other pointers during the call (section 4.9.7) | `noalias` |
-| `callconv(option)` | `fn` | Calling convention: `c` or `gpu_kernel` (section 4.9.7) | The target's C ABI; `ptx_kernel` or `amdgpu_kernel` |
-| `callconv(c)` | Function type | The type of a C function pointer (section 4.11.13) | An indirect call with the target's C ABI |
-| `virtual` | Function type | A value holds a virtual method's slot, not a code address (section 4.11.10) | A 32-bit table offset |
-| `export` | `fn` with `callconv(c)` | Give the function its declared name as a C name (section 4.9.7) | External linkage under the C symbol |
-| `launch_bounds(N)`, `launch_bounds(N, M)`, `launch_bounds(N, M, K)` | `fn` with `callconv(gpu_kernel)` | As in CUDA's `__launch_bounds__` (section 4.9.7) | NVPTX `maxntid`, `minctasm`, `maxclusterrank`; AMDGPU `amdgpu-flat-work-group-size` of `1,N` |
+| Attribute | Applies to | Meaning |
+|---|---|---|
+| `noinit` | A local, mutable field or mutable global with no initializer | Skip initialization (section 4.9.8) |
+| `result` | A local in a value-returning function | Return the local by name. A non-relocatable local occupies the caller's final destination (section 7.8) |
+| `nocopy` | `struct` | Forbid `copy` and make the type Advanced (section 6.6) |
+| `norelocate` | `struct` | Forbid relocation and make the type Advanced (section 6.13) |
+| `fieldwise` | `init` in a structure body | Each parameter initializes the field of the same name. The declaration has no entries and no body (section 4.6) |
+| `fieldwise` | `copy` declaration in a structure body | Copy each field. The declaration has no body (section 6.6) |
+| `base` | `struct` | Allow other structures to derive from it (section 4.10.1) |
+| `virtual` | `struct` with no base | Start a virtual hierarchy with one hidden pointer (section 4.10.1) |
+| `virtual`, `abstract`, `override` | Method of a virtual structure | Add a virtual method, declare one without a body, or replace an inherited one (section 4.10.4) |
+| `virtual` | `drop` of a virtual `[base]` structure | Dispatch whole-object destruction through a base pointer (section 4.10.10) |
+| `align(N)` | `struct`, `union`, `let` except union members | Raise alignment to `N` (section 4.9.5) |
+| `pack(N)` | `struct` | Cap field alignment at `N` (section 4.9.5) |
+| `bits(N)` | Field | Store an integer field in `N` bits (section 4.9.6) |
+| `inline` | `fn` | Inline every direct call or diagnose failure (section 4.9.7) |
+| `noinline` | `fn` | Never inline |
+| `cold` | `fn` | Hint that calls are rare |
+| `likely`, `unlikely` | `if`, `else`, `case`, `while`, `for` | Hint which branch is more likely |
+| `unroll(N)` | `while`, `for` | Request an unroll factor of `N` |
+| `noalias` | Pointer parameter | Restrict independent access to modified memory reached through the parameter (section 4.9.7) |
+| `callconv(option)` | `fn` | Select the target C convention or a GPU kernel entry point (section 4.9.7) |
+| `callconv(c)` | Function type | Call through a C function pointer using the target's C ABI (section 4.11.13) |
+| `virtual` | Function type | Represent a virtual method slot (section 4.11.10) |
+| `export` | `fn` with `callconv(c)` | Make the function available externally under its declared C name (section 4.9.7) |
+| `launch_bounds(N)`, `launch_bounds(N, M)`, `launch_bounds(N, M, K)` | `fn` with `callconv(gpu_kernel)` | Limit threads per block, request blocks per multiprocessor and limit blocks per cluster (section 4.9.7) |
 
 `if [likely] (c)` means `c` is expected to be true, and `if [unlikely] (c)`
 means it is expected to be false. A hint on the other branch is written on
 `else`: `else [likely] { ... }`. For `while` and `for`, the hint applies to the
-loop condition.
+loop condition. In a `switch`, a hint follows `case` or `else` and applies
+to the entire arm (section 7.3.1). The `switch` itself takes no list.
 
 A function without `callconv` uses HUC's own convention. `callconv(c)` gives a
 function the target's C ABI, so that C can call it through a function pointer.
@@ -1754,7 +2184,7 @@ are part of the type (section 4.11.3).
 **`align(N)`.** `N` must not be smaller than the natural alignment; `align`
 never lowers alignment.
 
-- On a `struct`, it changes the type. Every value of the type is aligned to
+- On a `struct` or `union`, it changes the type. Every value is aligned to
   `N`, wherever it is stored, and the type's size is rounded up to a multiple
   of `N`. `align_of` and `size_of` report the new values.
 - On a `let` global or local, it changes only that variable's storage. The
@@ -1776,8 +2206,8 @@ A type's *explicit alignment* is the largest of:
 
 - the `align` value on the type itself;
 - the `align` value on any of its fields;
-- the explicit alignment of the type of any inline field, including the
-  element type of an array.
+- the explicit alignment of any inline field or union member type,
+  including through arrays.
 
 Pointer fields do not count, because the pointee is not stored inline. If a
 field's own `align` value or its type's explicit alignment is larger than `N`,
@@ -1807,9 +2237,10 @@ A field is *under-aligned* when its alignment after the cap is smaller than its
 type's alignment. Alignment is a fact of the target (section 6.7.4), so a
 field can be under-aligned on one target and not on another. Reading and
 writing an under-aligned field by name is allowed; the compiler emits
-unaligned loads and stores. Forming its address is a diagnostic. That
-includes `&` on the field or on anything inside it, and calling a method on
-it. Copy the value into a local first.
+unaligned loads and stores. Its byte offset is available through
+[`offset_of`](#674-target-layout-queries). Forming its address is a
+diagnostic. That includes `&` on the field or on anything inside it,
+and calling a method on it. Copy the value into a local first.
 
 The compiler would also need the field's address to run a constructor or a
 destructor on it, so two more rules apply:
@@ -1894,8 +2325,9 @@ struct Flags {
   matches what GCC and Clang do. Compound assignment computes in the field's
   type, then stores the low `N` bits. Constructors and default initialization
   use the same store rule.
-- **No address.** `&flags->mode` is a diagnostic, even when `N` equals the
-  type's full width. Copy the value into a local, pass the local's address, and
+- **No address or byte offset.** Both `&flags->mode` and
+  `offset_of<Flags>(.mode)` are errors, even when `N` equals the type's
+  full width. Copy the value into a local, pass the local's address, and
   write the result back. The compiler never inserts that copy silently.
 - **Not atomic.** A *run* is a sequence of adjacent bit-fields with no plain
   field or `[bits(0)] _` between them. An access touches only the bytes that
@@ -1941,14 +2373,14 @@ made only of `inline` functions and a declaration with no body. A call through
 a function value is not a direct call, so this rule does not cover it
 (section 4.11.2).
 
-**`noalias`.** Applies to a pointer parameter. While the call runs, memory that
-is read or written through this parameter, or through a pointer derived from
-it, is not also accessed through a pointer that was not derived from it. The
-rule covers only memory that is modified during the call, by any means; memory
-that nothing modifies may be read through any pointer. Breaking the rule is
-undefined behavior. This is LLVM's `noalias` rule, and it is close to C's
-`restrict`. The promise belongs to the function and not to its type, so a
-caller through a function value must keep it too (section 4.11.3).
+**`noalias`.** Applies to a pointer parameter. Consider a location
+modified by any means during the call. If the function reads or writes
+that location through this parameter or a pointer derived from it, all
+accesses to the location during the call must use that parameter or a
+pointer derived from it. Breaking this rule is undefined behavior. Any
+pointer may read memory that remains unmodified. The promise belongs to
+the function, so a caller through a function value must keep it too
+(section 4.11.3).
 
 **`callconv(c)`.** The function uses the target's C ABI. C can call it through
 a matching function pointer, and HUC code calls it directly. It applies to a
@@ -1964,10 +2396,10 @@ unique in the whole program and must not be a C keyword. Without `export`, a
 `callconv(c)` function has no C name (C integration section 6.4).
 
 **`callconv(gpu_kernel)`.** A function without `callconv` uses HUC's own calling
-convention. `gpu_kernel` marks a GPU entry point. It lowers to `ptx_kernel` on
-NVPTX and `amdgpu_kernel` on AMDGPU, and it is a diagnostic on any other
-target. A `gpu_kernel` function returns `void` and cannot be called directly
-from HUC code; it is started through the GPU library's launch call.
+convention. `gpu_kernel` selects the target's kernel entry convention on
+NVPTX or AMDGPU. Other targets require a diagnostic. A `gpu_kernel`
+function returns `void`. Start it through the GPU library's launch call.
+A direct call from HUC code is an error.
 
 **`launch_bounds`.** Its arguments follow CUDA's `__launch_bounds__` and are of
 two kinds:
@@ -1982,7 +2414,7 @@ two kinds:
 
 Thread-block clusters exist only on NVIDIA Hopper (`sm_90`) and later. On a
 target without clusters, no launch can exceed `K`, so a positive `K` has no
-effect. LLVM's `maxclusterrank` is emitted only for targets with clusters.
+effect.
 
 #### 4.9.8 Skipping initialization
 
@@ -2052,18 +2484,19 @@ none, and the program builds the value itself. The address of the place may
 be taken at once, where the place has one. A bit-field and an under-aligned
 field still have none (section 4.9.5).
 
-**What counts as a value.** Two kinds of data differ:
+**What counts as a value.** Apply these rules to inline storage.
 
 | Type | How a value comes to be there | Copying or relocating the enclosing value |
 |---|---|---|
 | A scalar, a C type, or an array of these | A store. Nothing has to be built | Allowed. Unwritten data travels along |
+| A native union or an array of them | A member store or construction can start a member. Empty storage is valid | Follow the [union copy and handover rules](#412-native-unions) for each live member |
 | A HUC structure, Basic or Advanced | It must be built, by `init_at` or by an assignment that builds | Undefined behavior while it is not built |
 | An array of HUC structures | Every element must be built. This holds for nested arrays too | Undefined behavior while an element is not built |
 
 - **A scalar gets its value from a store.** Scalars are integers, floating
-  types, `bool`, `c8`, raw pointers, and function values. `*p = 42` and
-  `init_at(p, 42)` do the same thing. C code that writes through the
-  pointer does it too.
+  types, `bool`, `c8`, closed enums, raw pointers, and function values.
+  `*p = 42` and `init_at(p, 42)` do the same thing. C code that writes
+  through the pointer does it too.
 - **A C type has no constructor in C either** (section 9). So a C function
   that fills in a structure has done all there is to do.
 - **Without a store, scalar data is unwritten.** That holds at the
@@ -2114,8 +2547,9 @@ These are the rules that hold after a value was moved out of a field or a
 global. A `[noinit]` place simply starts in that state.
 
 **Copying the enclosing value.** A copy can build a destination. It cannot
-supply a source that is not there. So copying or relocating a value is
-undefined behavior while it holds a HUC structure that was not built. That
+supply an unbuilt source. Copying or relocating a value with an
+unbuilt HUC structure is undefined behavior. In a union only the
+live member contributes to this requirement (section 4.1.2). That
 covers the ordinary copy of a Basic value, a `copy` expression, and a
 relocation. This is the rule for an inactive slot (section 6.4), and here
 it covers a Basic structure too. The same precondition applies at a call
@@ -2926,10 +3360,10 @@ required for Basic and Advanced values alike:
 - An abstract structure has no whole values, so it cannot be the target
   (section 4.10.4).
 
-**Why a cast.** An Advanced conversion runs the derived `drop`, which is user
-code, and it ends a part of an object. An ordinary transfer never runs user
-code (section 1.2), so this operation is written out. The cast costs nothing
-at run time.
+**Why a cast.** The compiler knows the base layout statically, so the
+conversion needs no runtime type test. Converting an Advanced value ends
+the lifetime of the derived parts and can run arbitrary user code in
+their destructors. An ordinary transfer runs no user code (section 1.2).
 
 **A Basic value** is copied, as always. Only the base part is copied, and the
 copy is exactly an `Account`: its hidden pointer points to `Account`'s table.
@@ -2997,14 +3431,15 @@ The source follows the usual rules for a transfer (section 6.4):
 
 More rules:
 
-- Unlike a plain relocation, the conversion can run user code: the derived
-  `drop`.
 - A `[norelocate]` structure cannot be converted, because the base part is
   relocated (section 6.13).
 - A converted value is not a direct result. `return as<Handle>(Log(3));`
-  builds the `Log` in a temporary before it converts it. In an assignment, the
-  conversion finishes before the old destination is destroyed
-  (section 6.3).
+  builds the `Log` in a temporary before converting it.
+- In an Advanced assignment, the conversion runs during the build, after
+  any cleanup due at the destination (section 6.3). This applies both
+  to a conversion that supplies the result directly and to one nested
+  inside another expression. A conversion inside an `old` operand follows
+  section 5.1.
 - When the source is an inexact place, section 4.10.7 applies first: the
   compiler sees an object of exactly the declared type.
 - When the derived structure supports copying, `as<Base>(copy derived)` copies
@@ -3084,9 +3519,11 @@ fields. A store and a relocation run no code of the program.
   fields of the derived structure already hold their values. A virtual
   call there reaches the method of the base.
 
-If the method is abstract in that structure, there is nothing to call. A direct
-call to it from that structure's own `init` or `drop` is a compile-time error.
-Reaching it indirectly, through another method, is a `panic`.
+If the method is abstract in that structure, a direct call to it from the
+structure's own `init` or `drop` is a compile-time error
+([err-abstract-call](diagnostics.md#err-abstract-call)). If indirect
+dispatch reaches that abstract method during construction or destruction,
+the result is a [fatal runtime error](#65-destruction-order).
 
 **Inits in a hierarchy.**
 
@@ -4110,6 +4547,10 @@ Basic and compound assignment keep their ordinary evaluation rules: the
 right side is evaluated before the value is stored. An operand marked
 `old` runs before all of this, as the end of this section says.
 
+The selector of a `switch` is a separate full expression. An `old`
+operand in an arm belongs to the full expression containing it and
+runs only if execution reaches that expression (section 7.3.1).
+
 For example, `combine(first(), second())` finishes evaluating and binding
 `first()` before evaluating `second()`. Passing the same Advanced local by
 value twice is therefore ill-formed. The first binding relocates the local,
@@ -4293,7 +4734,7 @@ In each round the cursor is relocated into the receiver first. Then
 
 - Unsigned integer arithmetic wraps modulo \(2^N\).
 - Signed integer overflow is undefined behavior.
-- Division by zero is undefined behavior.
+- A zero divisor in integer `/` or `%` gives undefined behavior.
 - A shift by a negative amount or by an amount not less than the left operand
   width is undefined behavior.
 - Floating-point behavior follows the selected target's IEEE-754 support unless
@@ -4301,6 +4742,21 @@ In each round the cursor is relocated into the receiver first. Then
   operation is rounded to its own type using round-to-nearest, ties-to-even,
   with gradual underflow: the backend must not fuse operations,
   for example into a multiply-add, or reassociate them.
+- Floating division by zero is defined. A nonzero finite number
+  divided by zero gives positive infinity when the signs agree and
+  negative infinity when they differ. For example, `1.0 / -0.0` gives
+  negative infinity. Zero divided by zero gives a NaN.
+- A copy of a floating value preserves every bit, whether it is a
+  binding, an assignment, an argument or a result. For a floating
+  operand `x`, unary `+x` also preserves every bit and unary `-x`
+  flips only the sign bit. These rules include signed zeros,
+  infinities and NaNs. Negating a NaN preserves its quiet or
+  signaling state and its payload.
+- When binary `+`, `-`, `*`, `/` or a conversion between `f32` and
+  `f64` produces a NaN, which NaN it produces is unspecified. The
+  sign and payload can vary with the target and optimization level.
+  A constant initializer and a runtime expression can also differ.
+  Use `bit_as` to build a NaN with chosen bits (section 5.5.1).
 
 The default floating-point contract assumes this fixed environment. Dynamic
 rounding modes, observable floating-point exception flags, and enabled
@@ -4311,6 +4767,13 @@ responsibility; no runtime check is required.
 An implementation must diagnose an unsupported target/mode combination rather
 than silently use excess precision, flush subnormals to zero, or relax the
 specified operations.
+
+During [required constant evaluation](#223-constant-initializers)
+signed overflow, a zero integer divisor and an invalid shift are
+errors. For example, `1i32 / 0i32` fails in a constant initializer.
+The separate checks for
+[literal-only expressions](#521-contextual-numeric-literals)
+apply during typing, even in a skipped operand.
 
 #### 5.2.1 Contextual numeric literals
 
@@ -4333,8 +4796,8 @@ unsuffixed literals.
    to the destination by the ordinary rules: lossless promotion, or an error.
 3. **Default.** When nothing fixes the type, the defaults apply: the first of
    `i32`, `i64`, or `u64` that holds an integer literal, and `f64` for a
-   floating literal. This covers operands of `as<T>`, array indices, and pointer
-   offsets.
+   floating literal. This covers numeric operands of `as<T>`, `enum_as<E>`
+   and `bit_as<T>`, array indices, and pointer offsets.
 
 `old` does not change these rules. The operand in `(old e)` is typed as it
 is in `(e)`, and the argument in `f(old e)` as it is in `f(e)`
@@ -4359,11 +4822,13 @@ let sum: u64 = as<u64>(byte) + 1; // 256
   floating literal only takes a floating type. `let x: f32 = 1;` and
   `x * 2` with `x: f32` are errors; write `1.0` and `2.0`. This keeps overload
   resolution unambiguous between integer and floating parameters.
-- **The value must fit.** After inference, each literal must be representable
-  in its type, or it is a compile error. `let x: u8 = 300;` is rejected. A
-  floating literal rounds to the nearest value of its type, as a suffixed
-  literal does today.
-- **Literal-only arithmetic is exact.** The largest literal-only subexpression
+- **The value must fit.** An integer literal on its own must fit its
+  type. For example, `let x: u8 = 300;` is rejected.
+  Round each floating literal's exact value directly to its suffixed or
+  inferred type using round-to-nearest, ties-to-even. Accept every finite
+  rounded result, including a subnormal or zero. If rounding would produce
+  infinity, report [err-literal-range](diagnostics.md#err-literal-range).
+- **Literal-only integer arithmetic is exact.** The largest such subexpression
   is evaluated as a whole at compile time, and only its result is checked
   against the inferred type. Integer `+`, `-`, `*`, `/`, `%`, and unary `-` are
   computed exactly, with no width limit; `/` and `%` truncate toward zero as at
@@ -4373,10 +4838,32 @@ let sum: u64 = as<u64>(byte) + 1; // 256
   is valid because `-128` is computed exactly before the fit check. The bit
   operators `~`, `&`, `|`, `^`, `<<`, and `>>` depend on a width, so they
   operate on the bits of the inferred type, and their operands must fit it.
-  Division by zero, a negative shift amount, or a shift amount not less than the
-  type's width is a compile error. Floating literal arithmetic is evaluated in
-  the inferred floating type under the strict rules of section 5.2, even when a
-  compilation mode permits relaxed math.
+  A zero divisor in literal-only integer arithmetic is a compile error.
+  A literal-only shift amount must be nonnegative and smaller than
+  the left operand's width.
+- **Floating arithmetic follows rounding of the operands.** Evaluate
+  literal-only floating arithmetic in the inferred type under the strict
+  rules of section 5.2, even when a compilation mode permits relaxed math.
+  Both literals in `0x1.fffffep127f32 * 2.0f32` are finite. The multiplication
+  produces positive infinity in the default floating-point environment.
+
+| Floating literal | Result of rounding to `f32` |
+|---|---|
+| `1e-50f32`, `0x1p-150f32` | Zero. The second is exactly halfway between zero and the least positive subnormal |
+| `0x1p-149f32` | The least positive subnormal |
+| `0x1.fffffe8p127f32` | The largest finite value |
+| `0x1.ffffffp127f32`, `1e200f32` | Would round to infinity, so both are errors |
+
+A suffix can change the value even when the destination is wider.
+
+```huc
+let wide: f64 = 16777217.0;      // Exactly 16777217 in f64.
+let early: f64 = 16777217.0f32;  // Rounds to 16777216 in f32, then widens.
+```
+
+The reverse conversion in `let narrow: f32 = 0.1f64;` would narrow a
+typed value and requires an explicit cast
+([err-type-mismatch](diagnostics.md#err-type-mismatch)).
 
 **Mixed typed operands.**
 
@@ -4449,13 +4936,84 @@ HUC provides explicit casts:
 
 ```huc
 as<T>(value) // checked by static conversion rules
+bit_as<T>(value) // same representation, interpreted as T
+enum_as<E>(value) // representation to a closed enum, with a membership precondition
 ptr_as<T*>(pointer_or_address) // raw pointer or usize address reinterpretation
 ptr_as<usize>(pointer) // raw data pointer to target-sized integer address
 ptr_as<F>(function_value) // plain function value under another function type
 ```
 
-`as<Base>(value)` converts a whole value of a derived structure to a value of
-one of its bases. No binding does this by itself. For an Advanced value the
+During [required constant evaluation](#223-constant-initializers),
+reject a reached conversion that would have undefined behavior.
+The following runtime preconditions apply even when a conversion
+would require no machine instructions.
+
+**Numeric conversions.** For an integer or floating type `T`,
+`as<T>(value)` evaluates its numeric operand once. Type the operand
+before the conversion (section 5.2.1). In these rules `c8` is an
+integer with the signedness of the target's C `char`.
+
+- **Integer to integer.** For an \(N\)-bit destination, reduce the
+  value modulo \(2^N\) to get a number from zero through \(2^N - 1\).
+  If the destination is signed and that number is at least \(2^{N-1}\),
+  subtract \(2^N\). Narrowing keeps the low \(N\) bits. This conversion
+  is defined even when the original value is outside the destination range.
+- **Floating to integer.** Truncate toward zero. The resulting integer
+  must fit the destination. A nonfinite operand or a truncated result
+  outside the destination range gives undefined behavior. No runtime
+  check is required.
+- **Integer or floating to floating.** If the operand already has the
+  destination type, `as<T>` preserves every bit, including those of a
+  NaN. Otherwise convert directly to the destination format under the
+  rules of section 5.2.
+
+| Expression | Result |
+|---|---|
+| `as<u8>(257)` | 1 |
+| `as<i8>(255u8)` | −1 |
+| `as<u8>(-1)` | 255 |
+| `as<i32>(-3.9)` | −3 |
+| `as<u8>(-0.75)` | 0 |
+| `as<u8>(255.99)` | 255 |
+| `as<u8>(256.0)` | Undefined behavior at runtime. Error during required constant evaluation |
+
+**Closed enums.** For an enum `E` with representation `R`, `as<R>(e)`
+gives the representation of `e`. The target must be exactly `R`.
+Convert that result again to reach another type, as in
+`as<u32>(as<u8>(k))` for a value `k` of a `u8` enum. To convert in
+the other direction, write `enum_as<E>(raw)`. `as<E>(raw)` is a
+compile-time error. Evaluate the operand of `enum_as` once. Its type
+must be exactly `R`, using the ordinary literal defaults
+(section 5.2.1). An `old` operand and a single trailing comma follow
+the ordinary argument rules.
+
+The value must name a member of `E`. Reject an unnamed literal at
+compile time. Reject a computed unnamed value if required constant
+evaluation reaches the conversion (section 2.2.3). There is no runtime
+membership check. Producing an unnamed value dynamically or reading it as an
+enum is undefined behavior.
+
+For `Kind` in [section 4.1.1](#411-closed-enums), `enum_as<Kind>(2u8)`
+gives `Kind::number`. Reject `enum_as<Kind>(3u8)` because 3 has no name
+and `enum_as<Kind>(2)` because the unsuffixed operand defaults to `i32`.
+Validate incoming bytes before conversion. An `else` on a switch over
+an already invalid enum would be too late.
+
+```huc
+fn accept(raw: u8) -> bool {
+    if (raw == as<u8>(Kind::end) ||
+        raw == as<u8>(Kind::name) ||
+        raw == as<u8>(Kind::number)) {
+        handle(enum_as<Kind>(raw));
+        return true;
+    }
+    return false;
+}
+```
+
+**Structure and pointer casts.** `as<Base>(value)` converts a whole
+value of a derived structure to a value of one of its bases. No binding
+does this by itself. For an Advanced value the
 cast uses up the source and cleans up its derived part first
 (section 4.10.8). `ptr_as` also converts a base pointer to a derived pointer,
 unchecked (section 4.10.6).
@@ -4495,8 +5053,60 @@ in pointers (section 4.11.12). The integer carries no mutation permission or
 lifetime metadata. Writing actually fixed storage remains undefined behavior,
 even after casting to a writable pointer. Byte access does not construct a
 value, destroy a replaced resource, or cancel automatic cleanup. Numeric
-narrowing is explicit. Representation reinterpretation of values (`bit_as`)
-is deferred pending a separate design.
+narrowing is explicit.
+
+#### 5.5.1 Reinterpreting bits with `bit_as`
+
+`bit_as<T>(value)` evaluates its single operand once and gives a value
+of type `T` with exactly the same bits. For example, `as<u32>(1.0f32)`
+gives 1 and `bit_as<u32>(1.0f32)` gives `0x3f800000u32`.
+
+```huc
+fn sign_bit(x: f32) -> u32 {
+    return bit_as<u32>(x) >> 31;
+}
+
+let bits: u32 = bit_as<u32>(1.0f32);
+let bytes: u8[4] = bit_as<u8[4]>(0x01020304u32);
+```
+
+- **Types.** Resolve aliases and the usual C type mappings. Both
+  types must be integers (including `isize` and `usize`), `c8`, `f32`,
+  `f64` or fixed arrays of these, including nested arrays. Require
+  equal sizes on the selected target, no padding and a valid value
+  for every bit pattern. Reject `bool`, closed enums, pointers,
+  function values, structures and unions, also as array elements.
+- **Operand.** Type the expression independently of `T` and the
+  surrounding destination (section 5.2.1). `bit_as<u32>(1.0)` is an
+  error because `1.0` defaults to `f64`. Use `1.0f32` for a four-byte
+  operand. An `old` operand and a single trailing comma follow the
+  ordinary argument rules, as in `bit_as<u32>(old x,)`.
+- **Representation.** Preserve every bit, including the sign of zero
+  and NaN payloads. A pure round trip
+  `bit_as<u32>(bit_as<f32>(0x7fc12345u32))` gives `0x7fc12345u32`.
+  Match bytes in target memory order. Above, `bytes[0]` is 4 on a
+  little-endian target and 1 on a big-endian target. A nested array
+  uses the element order and strides in section 4.7.
+- **Written data.** Every source bit must be written. Reinterpreting a
+  partly written array is undefined behavior even though a whole-array
+  copy can carry unwritten data (section 4.9.8). The operation creates
+  no alias, grants no access through a pointer and transfers no
+  ownership.
+
+Both globals above are constant. A constant operand whose bits
+are available at translation gives a constant result. If `bit_as`
+needs individual bits of a symbolic address it requires startup
+(section 2.2.3). The result cannot replace a required literal token.
+
+For `x: f32` built by `bit_as<f32>(0x7fc12345u32)`, the following
+results illustrate the distinction in section 5.2.
+
+| Expression | Result |
+|---|---|
+| `bit_as<u32>(+x)` | `0x7fc12345u32` |
+| `bit_as<u32>(-x)` | `0xffc12345u32` |
+| `bit_as<u32>(as<f32>(x))` | `0x7fc12345u32` |
+| `bit_as<u32>(x + 1.0f32)` | The bits of a NaN. No particular sign or payload is required |
 
 ## 6. Value transfer, copying, and destruction
 
@@ -4620,10 +5230,11 @@ true, and that rule does not apply.
 At handover the value and its parts must satisfy the lifetime rules for a
 whole Basic copy or Advanced relocation, even if no bytes move. An aggregate
 may carry unwritten scalar data in its representation. Reading an unwritten
-scalar as an argument or result is undefined behavior. Every field or element
-of HUC structure type must hold a live object (section 4.9.8).
-An Advanced owner must not hand over live non-relocatable payloads in
-inline byte storage (section 6.7.5).
+scalar as an argument or result is undefined behavior. Every
+inline HUC structure on a live path must be built (section 4.9.8).
+Apply [union handover](#412-native-unions) at each native union.
+An Advanced owner must not hand over a live non-relocatable
+payload in a union or inline byte storage (section 6.7.5).
 
 Passing an existing Basic value copies it and leaves the source live.
 For a mutable local `file` of relocatable Advanced type, `consume(file);`
@@ -4634,7 +5245,7 @@ may also construct a new object with `init_at` while the vacated storage
 remains valid. This leaves the local's tracked state unchanged (section 6.7.3).
 
 **Exclusive result storage.** During a call returning a relocatable
-non-scalar (a HUC structure, array, C structure or union), its destination
+non-scalar (an array, structure or union, native or imported), its destination
 may be accessed only through the result being built or pointers derived
 from it. This includes parts of a marked local or of the value being built
 by the return expression. Independent access to that storage during the
@@ -4647,6 +5258,25 @@ is undefined behavior. When the call finishes, an independent pointer to
 the caller's destination may access the new object. In Basic assignment
 the call's destination is a temporary. Scalar results reserve no caller
 storage. No runtime check is required.
+
+This reservation concerns the result's own storage, including padding.
+It does not extend to a separate allocation reached through a field.
+The rule holds with or without a `[result]` local.
+
+The reservation begins at call entry, even on a path where the callee
+builds no result. The destination must then be valid, writable storage
+of sufficient size and alignment for the whole value. At entry, the
+storage must permit a non-atomic read and write-back of the same bytes,
+including padding, without a trap, observable side effect or data race.
+
+The implementation must meet these requirements for storage it chooses.
+If the program supplies the destination through a pointer, the storage
+must already meet them. See [section 6.7](#67-manually-managed-storage)
+for the pointer requirements of `init_at`. No actual read or write-back
+is required. The reservation does not initialize the object or permit
+a source-level read of an unwritten scalar. The
+[ABI reference](abi.md#53-storage-for-an-indirect-result) shows what one
+implementation derives from these rules.
 
 For example, suppose `fill` writes a field of a relocatable Advanced
 `Table`, and `squares` and `spare` are distinct live, mutable tables:
@@ -4726,6 +5356,7 @@ form through a pointer:
 | `T(args)` | The arguments, left to right. Then the `init`, on the destination |
 | A call returning `T` | Evaluate the callee, receiver, and arguments; then apply section 6.2 to its result |
 | `copy source` | The source place. Then the copy, into the destination |
+| `as<Base>(source)` | Evaluate the source, destroy the derived parts from the most derived down to but excluding `Base`, then relocate the base part into the destination |
 | An existing Advanced place | The place. Then the relocation into the destination |
 | `c ? a : b` | The condition. Then the selected arm, by its own row |
 | An array literal | Each element in turn: its arguments, then the element in its slot |
@@ -4740,6 +5371,13 @@ before the next one starts (section 4.7.5). If the `drop` of the old value
 legally writes to another live object, the whole right side reads the new
 state. The usual source eligibility, mutation permissions, copy
 availability, and section 6.12 checks remain.
+
+For example, `dst = choose() ? as<Base>(src) : Base(6);` destroys the
+old `dst` before it calls `choose()`. Only the selected arm runs. To
+evaluate the choice and its result before cleanup, write
+`dst = (old choose() ? as<Base>(src) : Base(6));`. Marking only the
+conversion in that arm would violate the rule against guarded `old`
+operands (section 5.1).
 
 **The destination while the right side runs.** From the drop to the end of
 the build, the old value is gone. The new value is live only as far as it
@@ -4888,7 +5526,15 @@ text = replacement;
   `text = Text(old text.view());` the view is taken first, but the
   characters are gone when the `init` reads them.
 
-Basic assignment is unchanged, including self-assignment and aliases. It
+A whole [native union](#412-native-unions) assignment copies its
+right side before overwriting the old storage without cleanup.
+This holds for aliases too. If `value.data.text` is live,
+`value.data = value.data;` produces an empty copy and overwrites
+the only live `Text`. The tag stays set. The later `drop_at` in
+`Value.drop` would destroy an inactive member. With `code` live
+instead, self-assignment preserves its value.
+
+Every Basic assignment follows the same order. It
 evaluates its right side before storing, and it has no cleanup. Compound
 assignments are unchanged. Advanced assignment has type `void` and cannot
 be overloaded. Named methods express specialized operations such as
@@ -4990,6 +5636,11 @@ writable. Through a pointer, pointee access matters, not the pointer binding's
 fixedness. A directly named containing local or parameter must still be Active
 under section 6.12. Evaluate the source place once.
 
+Extracting an Advanced member from a native union leaves a valid
+empty union (section 4.1.2). The enclosing owner's tag and cleanup
+remain the program's responsibility. An unselected union member
+is exempt from the following requirements on ordinary fields.
+
 HUC does not track partially inactive aggregates. A field move leaves its
 root's tracked state and normal field cleanup unchanged. Before cleanup reaches
 the old slot, construct a new live value there or arrange for cleanup to exclude
@@ -5066,7 +5717,10 @@ initialization:
 
 - on normal block exit;
 - on return, after binding the result and before control reaches the caller;
-- before `break` or `continue` leaves their scopes;
+- on a `break` or `continue`, for every scope left on the way to the
+  selected loop's destination (section 7.3.3);
+- on a `goto`, for every binding left, including bindings crossed
+  backward in the same block (section 7.3.2);
 - when an initialized destination is overwritten.
 
 A local keeps the place of its declaration in this order, whenever its
@@ -5090,8 +5744,12 @@ Globals are destroyed after `main` returns, in the reverse of their order of
 initialization. The locals and parameters of `main` are destroyed first
 (section 2.2.2).
 
-HUC has no exception unwinding. `panic` terminates the process after
-implementation-defined diagnostic output; it need not run pending destructors.
+**Fatal runtime errors.** Where a rule specifies a fatal runtime error,
+the implementation issues an implementation-defined diagnostic and
+terminates the process. It performs no source-level name lookup. The
+program cannot intercept the diagnostic or choose the exit status.
+HUC has no exception unwinding. Pending destructors need not run.
+Undefined behavior in general requires neither a diagnostic nor termination.
 
 #### 6.5.1 Temporary values
 
@@ -5111,6 +5769,7 @@ Its boundary is defined by the enclosing construct:
 | Local declaration initializer, including a `for` header binding | After the declared value is fully initialized, before the next statement or first loop condition |
 | `return expression;` | After binding the return value, before cleanup of the function's remaining locals and parameters |
 | `if`, `while`, or `for` condition | After computing and retaining the condition result, before entering the chosen branch/body or leaving the loop |
+| `switch` selector | After saving the scalar result and before entering the selected arm |
 | `for` initialization expression | After that expression finishes, before the first condition |
 | Each expression in a `for` update list | After that expression finishes, before the next update or condition |
 | Field initialization | After that field is initialized, before the next field initializer or the constructor body |
@@ -5459,8 +6118,8 @@ the handover rules of section 6.2 apply.
 4. Construct `T()` in the source slot. Its `init` sees the address of that
    slot.
 
-After step 4 both slots hold live values. If `T()` panics, the program
-terminates, and nothing is rolled back.
+After step 4 both slots hold live values. A fatal runtime error in `T()`
+terminates the process without rolling back the transfer (section 6.5).
 
 Other destinations differ only in step 2. `init_at(pointer, take src)`
 ends an old lifetime in its slot with no cleanup, as `init_at` always
@@ -5629,15 +6288,18 @@ Type checking and initialization follow the same rules as
 - an eligible Advanced source is relocated, with the usual `mut` and source
   cleanup rules; `copy source` explicitly requests copying into the slot;
 - a direct `T(arguments)` expression constructs in the supplied slot, so
-  `init` observes its final address. A function result uses the handover
-  or guaranteed-place rule of section 6.2;
+  `init` observes its final address. A function result follows section 6.2,
+  including the entry requirements when the supplied slot is reserved
+  for a relocatable non-scalar result;
 - an Advanced `take source` relocates its source straight into the slot, and
   then constructs `T()` in the source (section 6.6.1).
 
 The intrinsic evaluates the destination pointer once. From then on any old
 value in the slot is gone: its lifetime ends without cleanup, and no old
 `drop` or field cleanup runs. Enclosing objects, such as a containing
-structure or backing byte array, remain alive. The intrinsic then builds
+structure, union or backing byte array, remain alive. For a native
+union member, this ends the whole overlapping member even if the
+new one is smaller. The intrinsic then builds
 the value in the slot, by the rules of `let name: T = value;`, and returns
 `void`. The slot is live on normal completion. While the value is built,
 the slot follows the rules for the destination of an assignment
@@ -5761,8 +6423,8 @@ init_at(slot, File(new_handle)); // create a new File in that storage
 This explicit pair does what an Advanced assignment does: it destroys the
 old value, and then it builds the new one in the same storage
 (section 6.3). An `old` operand of the second statement runs after the
-`drop_at`, so it cannot read the old value there. HUC has no
-exception unwinding; a terminating panic need not perform pending cleanup.
+`drop_at`, so it cannot read the old value there. On a fatal runtime
+error, pending cleanup need not run (section 6.5).
 
 Incorrect runtime lifetime, alignment, and storage conditions are unchecked
 preconditions, not mandatory runtime tests. Static errors such as a read-only
@@ -5784,6 +6446,76 @@ layout attributes on `T` (section 4.9.5). Both queries take no runtime
 arguments, evaluate no values, and start or end no lifetimes. A pointer's size
 is its own representation size, not its pointee's size. Layout arithmetic for
 allocations must be checked for overflow before allocation or pointer use.
+
+**Field offsets.** `offset_of<T>(.field)` gives the byte offset of a
+named inline field from the start of `T`, as a constant `usize`.
+The query needs a complete layout. It constructs no object, takes no
+address and evaluates no expression. A structure without an `init`
+can still have a layout.
+
+```huc
+struct Header {
+    let kind: u8;
+    let length: u32;
+}
+
+struct Packet {
+    let flags: u8;
+    let header: Header;
+}
+
+let length_offset: usize = offset_of<Packet>(.header.length);
+```
+
+With four-byte alignment for `u32`, `header` begins at byte 4 of
+`Packet` and `length` begins at byte 4 of `Header`. The result is 8.
+Exchange the two fields in `Header` and the result becomes 4.
+`size_of<Packet>()` stays 12 and `align_of<Packet>()` stays 4.
+
+- Write one or more field names, each preceded by `.`. Resolve the
+  first field in `T` and each later field in the preceding field's
+  type. A local called `header` has no effect. A single trailing
+  comma is valid. Outside this query, `.field` cannot start an expression.
+- Resolve `T` at the query. If it names an incomplete HUC structure
+  or union, keep the entire path until completion (section 4.6.2).
+  Then look up each field in the completed layout. An undeclared
+  type name is an immediate error. A C record must already be
+  complete in the applicable C context.
+- `T` must be a HUC structure, a native union, or a supported C
+  structure or union. A union member adds zero to the path.
+  No member needs to be live and the query selects none.
+  Include padding, packing, base offsets and any hidden pointer in
+  the target layout. An inherited field uses ordinary member lookup.
+  The hidden pointer has no field name. For C use the layout recorded
+  by Clang in the applicable declaration context (section 9).
+- A field may be under-aligned. A pointer or array field may end the
+  path. Reject traversal through a pointer, indexing, bit-fields,
+  methods, calls, `.[active]` and an `old` operand. A keyword after a
+  dot is a field name, as in `offset_of<c::struct_Event>(.old)`
+  ([C fields](c-integration.md#36-tags-keywords-and-macro-defined-fields)).
+
+```huc
+struct Frame;
+let count_offset: usize = offset_of<Frame>(.count);
+
+struct Frame {
+    fn position(&self) -> usize {
+        return offset_of<Frame>(.count);
+    }
+
+    let count: u32;
+}
+```
+
+Both queries give zero. The forward declaration makes `Frame` visible
+to the global initializer. Both paths resolve when `Frame` completes.
+Reading `self.count` at the same point in `position` would be an
+error because ordinary member lookup occurs before `count` is declared.
+
+All three queries are constant initializers of type `usize`.
+An array count or an integer attribute argument requires a literal
+token. For example, `u8[8]` is valid here and
+`u8[offset_of<Packet>(.header.length)]` is an error.
 
 #### 6.7.5 Byte arrays as object storage
 
@@ -5832,8 +6564,8 @@ bytes, and not the payload objects.
 
 One aligned slot plus a presence flag supports an inline optional. Separate
 byte arrays plus a tag support sum types without overlapping alternatives.
-Overlapping unions remain separate design work. None of these rules suppress
-automatic cleanup for ordinary typed fields or array elements.
+For overlapping typed storage, use a [native union](#412-native-unions).
+Ordinary typed fields and array elements retain their automatic cleanup.
 
 #### 6.7.6 Allocated storage and container bookkeeping
 
@@ -5912,6 +6644,10 @@ named Advanced `x`, because the assignment destroys the old value first
 that, so the old destination is already Inactive and its destruction is
 skipped.
 
+Passing an existing native union by value makes a Basic copy. A
+fresh argument uses [Basic handover](#412-native-unions). Neither
+passes ownership of a live Advanced member to the callee.
+
 ### 6.10 Return values
 
 Returning an ordinary local copies a Basic value or relocates an eligible
@@ -5924,6 +6660,12 @@ not keep its source alive for the caller. For a visible escape such as
 `return &n;` with a by-value parameter `n`, the compiler should issue
 [warn-return-local-address](diagnostics.md#warn-return-local-address).
 Returning a pointer parameter itself does not expose its local slot.
+
+A bare union result follows the [union table](#412-native-unions).
+With an Advanced member live, both a Basic copy of an ordinary
+local and a `[result]` handover give the caller an empty union.
+Neither form runs member cleanup. Return the enclosing owner to
+transfer the resource.
 
 ### 6.11 Value and pointer conversions
 
@@ -6016,23 +6758,35 @@ that evaluate them.
 
 Loops use the same rule, including paths back to an earlier point:
 
-- The loop head combines entry state, after any `for` initializer, with the
-  state returning from the body and from each `continue`. In a `for`, both
-  returning paths run the update list, in order, before reaching the head.
+- The loop head combines entry state, after any `for` initializer, with
+  the state returning from the body and each `continue` targeting this
+  loop. In a `for`, these returning paths run the update list in order
+  before reaching the head.
 - The condition is checked at the head. Its resulting state feeds the body
   and the condition-false exit. A `for` without a condition has no
-  condition-false exit, but can still be left with `break` or `return`.
-- After the loop, the state combines the condition-false exit, if present,
-  with every `break` that leaves that loop.
+  condition-false exit. A `break`, an exit to an outer loop, a `goto`
+  or a `return` can still leave it.
+- After the loop, combine the condition-false exit, if present, with
+  every `break` targeting this loop. A named exit to an outer loop
+  contributes no state to an intervening loop's updates or exit.
+  Remove the bindings it leaves before joining at the selected
+  destination (section 7.3.3).
 
-The analysis repeats around loop back edges until the states stop changing,
-then checks uses against those states. A path ends at `return`, after its
-operand is evaluated, or at a call whose result type is `never`, including
-`panic`. `return name;` of a marked local is a use; on that exit the
-local is left out of cleanup (section 7.8). Code unreachable by this
-analysis is not subject to this
-relocation-state check; ordinary parsing, name resolution, and type
-checking still apply.
+For a `switch`, propagate the state after selector cleanup into every
+written arm, even for a constant selector. Merge at the following
+statement only the paths that reach it. There is no implicit unmatched
+edge. For a label, combine ordinary fallthrough with incoming `goto`
+edges after removing bindings that end on each edge. A transfer to
+another label contributes to that target's state.
+
+Repeat the analysis over the entire control-flow graph until the states
+stop changing, including cycles with multiple entries. Then check uses
+against those states. A path ends at `return`, after its
+operand is evaluated, or at a call whose result type is `never`.
+`return name;` of a marked local is a use. On that exit the local is left
+out of cleanup (section 7.8). Code unreachable by this analysis is exempt
+from this relocation-state check. Ordinary parsing, name resolution and
+type checking still apply.
 
 #### Uses and reinitialization
 
@@ -6238,6 +6992,9 @@ fn make_linked(value: i32) -> SelfLinked {
 - A structure with a non-relocatable base part or inline field is
   non-relocatable.
 - An array of a non-relocatable element type is non-relocatable.
+- Union members do not propagate this property. The union is
+  Basic. The [live payload rule](#412-native-unions) applies
+  when an enclosing Advanced owner transfers its storage.
 - Pointers do not propagate the property: `SelfLinked*` stays Basic, and an
   owner holding only a pointer to such an object stays relocatable.
 - The property applies to the whole type, even when an inline container
@@ -6337,9 +7094,9 @@ struct [norelocate, nocopy] Mutex {
 }
 ```
 
-**Byte storage and foreign code.** A byte array's type does not reveal its
-payloads. Relocating or handing over an Advanced owner that carries a live
-non-relocatable payload in those bytes is undefined behavior. An
+**Inline storage and foreign code.** Relocating or handing over an
+Advanced owner carrying a live non-relocatable payload in a byte
+array or [union](#412-native-unions) is undefined behavior. An
 inline owner of such payloads should itself be `[norelocate]`. An owner of
 allocated storage may move its handle but must not relocate the payloads.
 Foreign code that moves storage is the caller's responsibility, and C types
@@ -6362,7 +7119,28 @@ parameters consume. There is no C++-style lvalue reference, rvalue reference,
 reference collapsing, or perfect forwarding.
 
 A function whose result type is `never` does not return. Its body must not
-reach a `return` or its closing brace. `panic` has result type `never`.
+reach a `return` or its closing brace.
+
+`panic` is an ordinary identifier. A program may declare or import a
+function of that name. Its declaration determines its parameters and
+result type. HUC0 supplies no implicit declaration. For example, this
+library function prints the caller's message and calls C's `exit` with 7.
+
+```huc
+extern "C" {
+    #include <stdio.h>
+    #include <stdlib.h>
+}
+
+fn panic(message: c8*) -> never {
+    c::puts(message);
+    c::exit(7);
+}
+```
+
+In another module, `fn panic() -> i32 { return 7; }` returns normally.
+Neither declaration affects how the implementation handles a
+[fatal runtime error](#65-destruction-order).
 
 ### 7.2 Local declarations
 
@@ -6383,10 +7161,11 @@ omitted `: Type`, the old type-first declaration form, and destructuring
 declarations are not accepted.
 
 An omitted initializer on a mutable local performs default initialization
-(section 4.6); fixed locals require an initializer. Scalars receive zero,
-false, or null; structures invoke their zero-argument init, and arrays apply
-the element defaults in index order. No additional array-constructor
-spelling or repeat literal is provided. A global follows these rules too
+(section 4.6). Fixed locals require an initializer. Scalars receive zero,
+false or null. For an enum this requires a named zero (section 4.1.1).
+Structures invoke their zero-argument init, native unions start
+empty and arrays apply the element defaults in index order. There
+is no array constructor or repeat literal. A global follows these rules too
 (section 2.2.2). A local marked `[noinit]` is the exception to both rules,
 as the two parts below describe.
 
@@ -6466,9 +7245,10 @@ across the call (section 7.8).
 
 ### 7.3 Conditions and loops
 
-`if`, `for`, and `while` are ordinary control flow in a runtime function.
-`if`, `else`, `while`, and `for` may carry branch and loop hints, such as
-`if [unlikely] (err)` (section 4.9).
+Runtime functions support `if`, `for`, `while`,
+[`switch`](#731-switch-statements) and [`goto`](#732-labels-and-goto).
+[`break` and `continue`](#733-labeled-loop-exits) can name an enclosing loop.
+Branch and loop hints such as `if [unlikely] (err)` follow section 4.9.
 
 Conditions and loop headers require parentheses. Every `if`, `else`, `while`,
 and `for` body requires braces, even for one statement or an empty body.
@@ -6528,15 +7308,13 @@ entered anew each iteration; its declarations are not visible in the header.
 Ordinary binding and shadowing rules apply. The two `index` declarations
 above therefore do not conflict.
 
-On normal body exit or a `continue` targeting this loop, active body locals
-are destroyed before the updates run. `continue` keeps the header binding
-alive. A `break` targeting this loop skips the updates and leaves the loop;
-`return` also skips them. On a normal loop exit, including a false first
-condition, or on `break` or `return`, active header storage is cleaned up
-under the usual scope-exit rules, after any body locals. One header
-binding is left out there: a result local returned by name (section 7.8).
-Relocating a header
-value follows the same checked-use and cleanup rules as any other local.
+On normal body exit or a `continue` targeting this loop, destroy active
+body locals before running the updates. The header binding stays in
+scope. Any transfer leaving this loop skips its updates, including a
+`continue` to an outer loop. On loop exit, clean up active header
+storage after the body locals. This also applies if the first condition
+is false. A result local returned by name follows section 7.8. Relocating
+a header value follows the checked-use and cleanup rules for locals.
 
 Each update is a separate full expression: its unconsumed temporaries are
 destroyed before the next update starts (section 6.5.1). An `old` operand
@@ -6546,10 +7324,219 @@ updates; HUC does not gain a general comma operator. The initializer does
 not accept multiple declarations or an expression list, and the condition
 and updates do not accept declarations. There is no range-based loop form.
 
+#### 7.3.1 Switch statements
+
+`switch (selector)` selects one braced arm. At least one `case` is
+required. An optional `else` comes last. Write one or more constant
+case values separated by commas before each body. A trailing comma
+is allowed. There is no colon after the list and no fallthrough.
+
+```huc
+fn width(k: Kind) -> usize {
+    switch (k) {
+        case Kind::end {
+            return 0;
+        }
+        case Kind::word {
+            return 1;
+        }
+        case Kind::number {
+            return 8;
+        }
+    }
+}
+```
+
+Evaluate the selector exactly once as a full expression. Save its
+scalar value and finish its temporary cleanup before entering an arm.
+The matching case runs, or `else` runs if no case matches. Hints such
+as `case [likely] 1, 2 { ... }` and `else [unlikely] { ... }` apply
+to a whole arm. Listing more values in one arm does not strengthen
+its hint. Hints do not affect coverage or reachability.
+
+| Selector | Permitted case values | Complete coverage |
+|---|---|---|
+| Built-in integer or `c8` | Integer literals, optionally preceded by `-`, character literals and C enumeration constants. Each value must fit the selector's type | Every representable value |
+| `bool` | `true` and `false` | Both values |
+| Closed enum | Qualified enumerators of the selector's own enum | Every distinct named value |
+
+For an integer or `c8` selector, first determine the case value on the
+selected target (section 5.2.1). Apply a leading minus to an unsuffixed
+integer exactly. For a suffixed literal, check the magnitude against
+its own type first, then apply any minus in that type. A character
+literal has the value of its `c8`, with the sign of the target's C
+`char`. Use the value of a C enumeration constant supplied by Clang.
+
+Require the resulting value to fit the selector's type. Convert it
+without changing its value, then check for duplicates and coverage.
+
+| Case | Selector | Check |
+|---|---|---|
+| `case -128` | `i8` | The exact value −128 fits |
+| `case -128i8` | `i8` | Error. `128i8` fails before negation |
+| `case 256u8` | `u16` | Error. `256u8` fails before conversion |
+| `case -1u8` | `i32` | Negation in `u8` gives 255. A second `case 255` is a duplicate |
+| `case -1` | `u8` | Error. The exact value −1 is outside `u8` |
+| `case 'a'` | `u8` | The character value fits |
+
+A fixed global requires a read and cannot supply a case value. Reject
+duplicates after conversion, even within a single list. For the
+[`Kind` declaration](#411-closed-enums), `Kind::word` covers
+`Kind::name` as well. Listing both is an error. Adding a new distinct
+value would make `width` incomplete until another case or `else` is added.
+
+Require `else` unless the cases cover the entire type. For an integer
+selector, compare the count of distinct in-range values with the type's
+cardinality without overflowing the target width. An explicit `else {}`
+does nothing on the unmatched path.
+
+Each body introduces a scope. Normal completion cleans up that scope
+and leaves the switch. A switch supplies no loop target. From an arm,
+`break;` and `continue;` select the innermost enclosing loop. A named
+exit selects an enclosing loop by label (section 7.3.3). A `goto` may
+leave an arm under section 7.3.2.
+
+```huc
+fn decode(tag: u8, input: mut Input*) -> Record {
+    let [noinit, result] record: Record;
+    switch (tag) {
+        case 1, 2 {
+            record = decode_small(input);
+        }
+        case 3 {
+            record = decode_large(input);
+        }
+        else [unlikely] {
+            record = bad_record(tag);
+        }
+    }
+    return record;
+}
+```
+
+Every arm builds the same fixed local once. A non-relocatable `Record`
+is built in the caller's slot. A relocatable result follows the ordinary
+handover rule (section 7.8). Replacing the final arm with `else {}`
+leaves `record` MaybeActive at the return, an error under section 6.12.
+Omitting the arm entirely is a coverage error at the switch.
+
+#### 7.3.2 Labels and `goto`
+
+Write `label name:` immediately before an ordinary statement, including
+a block, declaration or loop. The target is the point just before that
+statement. A statement may have one label at most. For an empty target
+at the end of a block, write `label done: {}`. The colon belongs to the
+label. Line breaks and comments between tokens do not change the target.
+
+```huc
+fn run(start_right: bool) -> i32 {
+    if (start_right) { goto right_side; }
+    label left_side: if (!left()) { return 1; }
+    label right_side: if (!right()) { return 2; }
+    goto left_side;
+}
+```
+
+Here a cycle has two entries. Either action can end the cycle. The
+forward jump is valid because it skips no binding in scope at its target.
+
+**Lookup.** A label belongs to the block containing the statement it
+prefixes. It is visible throughout that block and its nested blocks in
+the same function or method. It has no value, address or runtime storage.
+Labels have their own namespace. A local variable may have the same
+name and can never supply a jump target.
+
+Collect all labels in each block before resolving any jumps. Reject
+duplicates within a block and any label that shadows one in an enclosing
+block, regardless of declaration order or use. Disjoint sibling blocks
+may reuse a name. Resolve `goto name;` in the current block or an
+enclosing block. A missing target is an error. A jump cannot enter a
+nested block, a sibling block, another case body or another function.
+In `label done: { ... }` the label belongs to the surrounding block.
+
+**Bindings and cleanup.** Compare declarations in scope at the jump
+with those in scope immediately before the target statement.
+
+1. Every binding at the target must already be in scope at the jump.
+   Count shadowed bindings, `[noinit]` and `[result]` locals and `for`
+   header bindings. A jump may skip an entire nested block whose
+   bindings are absent at the target. It cannot skip a `let` in the
+   target block, even if that declaration emits no initialization.
+2. End bindings present only at the jump, including those crossed
+   backward in the same block. Leave scopes from the inside out.
+   Destroy active values in reverse declaration order, even for delayed
+   initialization. Skip transferred or dropped roots and use the active
+   flag for a MaybeActive root (sections 6.5 and 6.12).
+3. Carry the remaining states to the label. Join them with ordinary
+   fallthrough and every other incoming jump. Check uses after the
+   states converge, including across cycles with several entries.
+
+```huc
+label retry:
+let file: File = open(path);
+if (again()) { goto retry; }
+use(&file);
+```
+
+The backward jump destroys `file` and runs its declaration again.
+A label immediately after the declaration would keep `file` alive.
+Similarly, a `goto` from inside a `for` to a label on that loop ends
+the header binding and runs the initializer again. A `continue`
+targeting that loop keeps the binding and runs the updates.
+Leaving a `[result]` local's scope
+by `goto` uses normal cleanup. Only `return` can hand a result to the
+caller. See [label diagnostics](diagnostics.md#labels-jumps-and-switches).
+
+#### 7.3.3 Labeled loop exits
+
+`break;` and `continue;` select the innermost enclosing `for` or
+`while`. To select a particular enclosing loop, put its label name
+after the keyword. Each exit takes at most one identifier and no
+result expression.
+
+```huc
+label rows: for (let mut r: usize = 0; r < height; r += 1) {
+    for (let mut c: usize = 0; c < width; c += 1) {
+        if (grid[r][c] == target) {
+            break rows;
+        }
+        if (grid[r][c] == skip_row) {
+            continue rows;
+        }
+    }
+}
+```
+
+Look up the name in the [label namespace](#732-labels-and-goto)
+of the current function or method. The label must directly prefix
+a loop whose body contains the exit. In `label a: { label b: for (;;) {} }`,
+an exit inside the loop can name `b`. Naming `a` is an error because
+it labels a block. A visible label on a preceding or following loop
+is also invalid. An ordinary variable cannot supply a label.
+
+Leave scopes from the inside out. Clean up active locals in reverse
+declaration order in each scope, including a switch arm and the
+headers of intervening loops (section 6.5). Skip all intervening
+updates and tests. The selected loop determines where control goes.
+
+| Statement in the inner body | Destination after cleanup |
+|---|---|
+| `continue rows;` | Keep `r`, run `r += 1` once and test the outer condition |
+| `break rows;` | End the binding of `r` and go on after the outer loop. Skip both update lists |
+| `goto rows;` | End the binding of `r`, then enter the statement again and initialize `r` to zero |
+
+A `continue` keeps the selected `for` header's current state and runs
+its updates from left to right, each as a separate full expression.
+With no updates, or for a `while`, it goes directly to the condition.
+A `break` leaves the selected loop without another update or test.
+An exit without an enclosing loop is an error. See the
+[loop diagnostics](diagnostics.md#labels-jumps-and-switches).
+
 ### 7.4 No implicit truthiness
 
 `bool` is required by boolean operators and conditions. Raw pointers
-have a built-in explicit contextual conversion to `bool`; integers do not.
+have a built-in explicit contextual conversion to `bool`. Integers and
+enums do not. A `switch` selector is matched by value (section 7.3.1).
 
 ### 7.5 Overload resolution
 
@@ -6846,6 +7833,11 @@ that it built with `drop_at`, and sets the flag back to false.
 set its flag, build a new value through `&x`, and use the local by name
 again (section 6.7.3).
 
+**A native union.** For a [native union](#412-native-unions) the
+flag controls the local binding alone. Setting it to true permits a
+member store. It supplies no member value. Clearing it leaves any
+live member and its cleanup obligation intact.
+
 ### 7.8 A local that is the function's result: `[result]`
 
 For a relocatable type, `[result]` permits the compiler to choose the
@@ -6945,13 +7937,17 @@ It must actually contain a live value: the flag cannot establish a lifetime.
   change it; a live result must still be there when the function ends.
 - **An exit without returning the marked local** cleans it up normally.
   The mark never keeps a loop iteration's unreturned owner alive.
+  This also applies to a `goto` out of the local's scope. A jump
+  within its scope preserves the return-by-name rule. At a return
+  immediately after a switch, the result must be Active on every
+  path that reaches the return.
 
 For a relocatable result, a guard whose destructor writes through a saved
 `&local.field` after the return is already too late. Make the change before
 returning. A pointer to a separate allocation held by the value follows that
 allocation's lifetime instead. The same destructor has different effects
 on an unmarked Basic local and on a non-relocatable result. See the
-[worked comparison](abi.md#7-what-a-program-can-observe) and, in the
+[worked example](abi.md#83-cleanup-after-return-binding) and, in the
 programming guidelines,
 [this case](guidelines.md#33-a-later-locals-cleanup-runs-after-the-return).
 
@@ -7035,10 +8031,28 @@ it without accessing the object can be valid. Report uncertainty as
 such, and give one warning for one hazard. A proven read of a
 finished new field or a proven repair needs no warning.
 
+**Overlapping union members.** When applying the first two warnings,
+treat members of the same union as overlapping, including inline
+parts beyond the replacement's size. Report the read and the operation
+that ends the old lifetime. With `u.code` live, the read in
+`init_at(&u.text, format(u.code))` comes too late. Save it with
+`init_at(&u.text, format(old u.code))`. In
+`u.text = format(u.code);` even `old` cannot supply a live `text`
+for destination cleanup.
+
+For whole-union self-assignment an implementation may warn at
+the store if it proves the same slot and a live Advanced member.
+Point to the construction. Prefer `warn-empty-cleanup` when the
+subsequent invalid cleanup is known. Neither read warning applies
+to the Basic copy itself.
+
 The following warnings retain their separate recommendations.
 
 - [warn-array-bounds](diagnostics.md#warn-array-bounds) covers constant
   indices outside the applicable bounds (section 4.7.4).
+- `warn-startup-undefined` covers a
+  [provably undefined operation](diagnostics.md#constant-initializers)
+  in a runtime initializer (section 2.2.3).
 - [warn-conditional-move](diagnostics.md#warn-conditional-move) covers a
   conditional that consumes an Advanced local or parameter only to
   observe or discard the selected value (section 5.1).
@@ -7103,13 +8117,22 @@ fn main() -> i32 {
   integer types map to HUC's exact-width types for the target, `char` maps to
   `c8`, and a pointer maps to `T*` or `mut T*`, following `const`. C types are
   Basic. An incomplete C type is opaque and usable only behind pointers.
+- **Unions.** A native union cannot occur in a `callconv(c)`
+  signature, including through an alias or a typed pointer.
+  Imported C unions keep the
+  [foreign rules](c-integration.md#41-type-mapping-rules).
+- **Enums.** Imported C enums keep their C integer mapping. A native
+  closed enum is forbidden in a `callconv(c)` signature, including
+  through an alias or a typed pointer, and as a variadic argument.
+  Pass the representation and validate incoming values before using
+  `enum_as` (section 5.5).
 - **Calls.** HUC calls external, `static inline`, and variadic C functions
   directly. A C construct that HUC cannot use directly, such as a function-like
   macro, goes through a small helper function written in a C block.
 - **Values at the boundary.** Only C-representable values cross by value:
-  scalars, pointers, and C types. A HUC structure does not, even when the
-  layout attributes of section 4.9 make its layout match a C structure. An
-  Advanced HUC value reaches C only by pointer, or through an export designed
+  C-compatible scalars, pointers and C types. HUC structures and native
+  unions cannot cross by value even if their layouts match C records.
+  An Advanced HUC value reaches C only by pointer, or through an export designed
   for it. Resources cross as raw pointers or handles; copying or passing a raw
   pointer does not itself establish or release any cleanup obligation.
 - **C calling HUC.** A function marked `callconv(c)` uses the C ABI. Its name
@@ -7144,9 +8167,17 @@ The translator is implemented in C++20 and emits LLVM IR, not C or C++.
 
 ## 10. Undefined behavior summary
 
-The following list is representative rather than exhaustive:
+These are examples of undefined behavior at runtime. If
+[required constant evaluation](#223-constant-initializers)
+reaches such an operation, the compiler must reject it.
 
 - invalid raw-pointer dereference or arithmetic;
+- reading or destroying an inactive union member, reading an
+  unwritten part, or storing through an unbuilt HUC structure
+  or array of structures within a union (section 4.1.2);
+- producing an unnamed value with a dynamic `enum_as` or reading an
+  unnamed representation as a closed enum (section 5.5);
+- reinterpreting unwritten bits with `bit_as` (section 5.5.1);
 - same-storage or overlapping sources in an Advanced assignment through a
   place that is not a tracked local, such as `*p = copy *p` and
   `*p = take *p`;
@@ -7173,7 +8204,9 @@ The following list is representative rather than exhaustive:
 - violation of an external function's contract;
 - indexing outside the bounds of section 4.7.4. Direct `&a[N]` forms
   the end pointer for `T[N]`. Reading or writing `a[N]` is undefined.
-- signed overflow, invalid shifts, and integer division by zero;
+- signed overflow, invalid shifts, or a zero divisor in integer `/` or `%`;
+- converting a nonfinite floating value to an integer or one whose
+  truncated value is outside the integer type's range (section 5.5);
 - data races;
 - accessing a value through an incompatible pointer type;
 - writing actually fixed storage through a cast pointer or integer-address round
@@ -7183,7 +8216,8 @@ The following list is representative rather than exhaustive:
 - relocating an enclosing object that carries a live payload of a
   `[norelocate]` type (section 6.13);
 - `drop` on a local that was already ended as a whole or still has an
-  inactive part (section 7.6). Rebuilding an ordinary field restores
+  inactive part (section 7.6). This excludes unselected union
+  members (section 4.1.2). Rebuilding an ordinary field restores
   it. Constructing only a base over the base part of a virtual derived
   object leaves the derived object incomplete (section 4.10.7).
 - a read, a cleanup, or an Advanced assignment that reaches a local whose
@@ -7222,8 +8256,12 @@ design, not the complete set of features that release 0.1 might leave
 unimplemented:
 
 - checked references or lifetime analysis;
+- `break` from a labeled non-loop block, open enums, enum flags,
+  enum bit-fields, and case ranges or fallthrough in `switch`;
+- selecting a native union member in static data, automatic tags
+  and reading an inactive union member;
+- per-thread HUC globals and forward declarations of globals;
 - fill/repeat array literals and dedicated multidimensional views;
-- representation reinterpretation with `bit_as`;
 - multiple inheritance, interfaces, run-time type information, and the other
   items of section 4.10.12;
 - exceptions and stack unwinding;
@@ -7301,6 +8339,8 @@ The closest C++ equivalents are conceptual, not the backend representation:
 | `T[N]` | A fixed array value, conceptually like `std::array<T, N>` |
 | Aligned `u8[N]` / `c8[N]` backing storage | Byte storage with manually managed payload lifetimes |
 | `size_of<T>()` / `align_of<T>()` | `sizeof(T)` / `alignof(T)` |
+| `offset_of<T>(.field)` | [`offsetof(T, field)`](https://eel.is/c++draft/support.types.layout) for a standard-layout class |
+| `bit_as<T>(value)` | [`std::bit_cast<T>(value)`](https://eel.is/c++draft/bit.cast) for the numeric representations in section 5.5.1 |
 | `source_file()` / `source_line()` | `__FILE__` / `__LINE__`, with a file name that holds no local path |
 | `struct [align(64)] S` / `let [align(64)] x: T` | `struct alignas(64) S` / `alignas(64) T x` |
 | `struct [pack(1)] S` | `#pragma pack(1)` around one structure |

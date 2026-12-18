@@ -36,13 +36,24 @@ The following syntax and behavior describe language rules, not library proposals
 - inline values and raw `T*` pointers;
 - unary `&` for taking the address of any addressable data slot;
 - `ptr_as` for explicit raw-pointer and integer-address casts;
+- [`bit_as<T>(value)`](huc1-specification.md#583-bit-reinterpretation-and-field-offsets)
+  for equal-sized numeric representations, including fixed arrays;
+- closed enums, explicit aliases, `enum_as` and exhaustive `switch`
+  statements, plus block-scoped labels, restricted `goto` and
+  [named loop exits](huc1-specification.md#582-labels-after-preparation);
+- [native unions](huc1-specification.md#584-native-unions) for
+  overlapping typed storage and
+  [constant initializers](huc1-specification.md#585-constant-initializers)
+  for global data and links;
 - `init_at` and `drop_at` for manually managed value lifetimes;
 - `take place` to copy Basic values or extract and refill Advanced slots;
 - fixed arrays `T[N]`, array literals, and aligned `[noinit]` byte storage;
 - `[noinit]` for a local, a field, or a global that is built later;
-- `size_of<T>()`, `align_of<T>()`, `is_basic<T>()`, `is_relocatable<T>()`,
-  `is_copyable<T>()`, and `is_default_initializable<T>()` for layout and
-  type queries;
+- `size_of<T>()`, `align_of<T>()` and
+  [`offset_of<T>(.field)`](huc1-specification.md#field-offsets)
+  for target layout in both languages;
+- `is_basic<T>()`, `is_relocatable<T>()`, `is_copyable<T>()` and
+  `is_default_initializable<T>()` for type properties;
 - ordinary `fn`, deferred `fn name<>()`, and parameterized `fn name<T: auto>`;
 - ordinary `struct`, deferred `struct Name<>`, and parameterized `struct Name<T: auto>`;
 - `if1`, `for1`, and `while1`;
@@ -1249,6 +1260,55 @@ struct PacketHeader {
 This is useful for protocol versions, embedded targets, optional debugging
 fields, and architecture-dependent layouts.
 
+#### 4.2.1 Checking a layout and reserving storage
+
+Use `let1` for target values and `compiler::error` for a layout
+requirement. Query the size of the entire array so the target
+layout must fit before the byte count is used.
+
+```huc
+module examples.storage;
+
+import1 compiler;
+
+struct Entry {
+    let mut tag: u8;
+    let mut value: u32;
+}
+
+let1 count: usize = 256;
+let1 bytes: usize = size_of<Entry[count]>();
+
+if1 (offset_of<Entry>(.value) != 4) {
+    @compiler::error("Entry.value must start at byte 4");
+}
+
+let [align(align_of<Entry>())] mut storage: u8[bytes];
+let byte_count: usize = bytes;
+let field_offset: usize = offset_of<Entry>(.value);
+```
+
+With an eight-byte `Entry`, alignment four and `value` at byte
+four, the last three declarations print as follows.
+
+```huc
+let [align(4)] mut storage: u8[2048];
+let byte_count: usize = 2048;
+let field_offset: usize = offset_of<Entry>(.value);
+```
+
+The buffer constructs no `Entry`. Keep `byte_count` only if a
+runtime object is needed, for example to take its address. The
+ordinary [layout query](huc1-specification.md#field-offsets)
+keeps its field path. For an indexed offset, add the containing
+field's offset, the index times the element stride and the
+element field's offset.
+
+A generator can also expand a sparse table into a full literal
+in element order. For a pointer into that table, preserve
+`&table[3].value` so the runtime translator can check the path
+and emit the [relocation](../huc0/huc0-specification.md#223-constant-initializers).
+
 ### 4.3 An opaque discarded branch
 
 ```huc
@@ -1497,6 +1557,17 @@ fn bounded_count<Count: usize>() -> usize {
 or through `@`, reports that message with the request and specialization
 chain. The failure does not cause another specialization to be tried. The
 same operation works in selected structure and variable-family bodies.
+
+#### 5.2.1 Selecting by type without evaluating an operand
+
+Suppose `kind<T: auto>()` has a specialization for `i32`, and
+`next()` returns `i32`. Inside a function,
+`kind<type_of(next())>()` selects that specialization from the
+declared result without calling `next`. Passing `next()` to an
+[ordinary overload](huc1-specification.md#57-ordinary-overloads)
+evaluates the argument. Explicit phase arguments and `@` inside
+[`type_of`](huc1-specification.md#514-type_of) still run during
+preparation.
 
 ### 5.3 Function partial specialization
 
@@ -2590,16 +2661,70 @@ fn consume_if_ready(mutex: mut Mutex*, queue: mut Queue*) -> void {
 ```
 
 Both the early `return` and normal completion destroy the guard and unlock
-the mutex. A `break` or `continue` leaving this scope would do so too. These
+the mutex. A `break`, `continue` or `goto` leaving this scope would do so too. These
 remain control transfers in the caller, not returns from a callback. This is
 an example of a library using ordinary destruction, not a new locking feature
 in the language.
 
 The text after the hole is ordinary code, **not** a `finally` clause. Writing
 an explicit unlock there would skip it on early return; the guard is what
-provides cleanup. As elsewhere in HUC, panic does not guarantee cleanup. The example
-assumes the caller does not use the helper's `__lock_guard` name; `around`
-does not provide automatic name hygiene.
+provides cleanup. On a fatal runtime error, pending cleanup need not run.
+The example assumes the caller does not use the helper's `__lock_guard`
+name. `around` does not provide automatic name hygiene.
+
+#### Labels in nested wrappers
+
+Suppose a generator needs one exit for the current row and another
+for the whole page. A helper can take the name of the exit as text.
+Assume `draw_row` and `finish_page` are declared before `render`.
+
+```huc
+import1 compiler;
+
+fn with_exit<>(name: compiler::Text) -> compiler::Code {
+    return compiler::around("{ ", " label " + name + ": {} }");
+}
+
+fn render(cancelled: bool, skip_row: bool) -> void {
+    #with_exit("page_done"); {
+        #with_exit("row_done"); {
+            if (cancelled) { goto page_done; }
+            if (skip_row) { goto row_done; }
+            draw_row();
+        }
+        finish_page();
+    }
+}
+```
+
+The wrapper supplies a block around the original block. Its label
+belongs to that surrounding scope, after the original block.
+The emitted `render` has this structure.
+
+```huc
+fn render(cancelled: bool, skip_row: bool) -> void {
+    {
+        {
+            {
+                {
+                    if (cancelled) { goto page_done; }
+                    if (skip_row) { goto row_done; }
+                    draw_row();
+                }
+                label row_done: {}
+            }
+            finish_page();
+        }
+        label page_done: {}
+    }
+}
+```
+
+Cancellation skips both calls. Skipping just the row still runs
+`finish_page()`. Reusing `done` for both names would cause a shadowing
+error even with the extra braces. The
+[sibling example](huc1-specification.md#582-labels-after-preparation)
+shows when a generator may safely reuse a label.
 
 ### 7.5 Generated text is prepared as HUC1
 

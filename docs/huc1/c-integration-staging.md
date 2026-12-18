@@ -39,6 +39,17 @@ not at the alias's declaration. An alias of a bound type parameter instead
 preserves its supplied view, as does forwarding that parameter through
 another generic; neither substitutes the helper's C context.
 
+For [`offset_of<T>(.header.length)`](huc1-specification.md#field-offsets)
+use Clang's recorded field offsets in that same view. A later C
+definition cannot supply a field missing at the request. A written
+C name uses its definition context. Keep the type and the dotted
+path in an ordinary initializer, including a
+[keyword field](../huc0/c-integration.md#36-tags-keywords-and-macro-defined-fields)
+such as `offset_of<c::struct_Event>(.old)`. A count computed from
+the offset still prints as a literal.
+
+The same completeness context applies to size queries in a generic.
+
 ```huc
 fn bytes<T: auto>() -> usize {
     let1 result: usize = size_of<T>();
@@ -142,10 +153,17 @@ so it is accepted: the `bool` can cross the boundary, and the private C
 name cannot. A C function as a function-valued generic argument follows the
 same rule for `c::` names.
 
+A native union used as a type argument keeps its HUC identity even
+when an imported union has the same members. Apply the
+[C signature restrictions](../huc0/c-integration.md#62-c-abi-functions)
+after substitution, including for aliases and typed pointers.
+
 ## 3. Constants
 
-Enumeration constants are compiler values in HUC1. Clang evaluates them, and
-they can be used in phase control:
+C enumeration constants are compiler values in HUC1. Clang evaluates
+them. They retain their integer mapping in phase control and in
+integer switch cases. A [native enum](huc1-specification.md#581-closed-enums-and-switches)
+keeps its own type and requires cases of that enum.
 
 ```huc
 extern "C" {
@@ -178,6 +196,13 @@ publishes a macro's value as an enumeration constant.
 
 C function calls, volatile accesses, and runtime C memory are not available
 to the evaluator. This preserves the ordinary compile-time effect restrictions.
+
+**C addresses in printed globals.** Preserve the C symbol and
+the checked path for a field or element in static storage. A
+[C thread-local address](../huc0/c-integration.md#42-foreign-places)
+needs runtime evaluation even inside a constant-looking aggregate.
+Apply this distinction in the original C context and on independent
+lowering. Never substitute the address of compiler storage.
 
 ## 4. Printing and independent lowering
 
@@ -308,9 +333,11 @@ changed header resolution, and changed file tests are errors too, including
 when a C constant was used only by compile-time control flow. No Clang pointer
 or hidden compiler state crosses this boundary.
 
-A generic function may carry `callconv(c)` (C integration section 6.2). Each
-specialization is then its own C-ABI function, and the signature rules are
-checked for each one. A function family used as a C callback must name a
+A generic function may carry `callconv(c)` (C integration section 6.2).
+Check the [signature rules](../huc0/c-integration.md#62-c-abi-functions)
+on each concrete specialization after substitution. Reject a native
+enum even through a type alias or typed pointer. A function family used
+as a C callback must name a
 concrete specialization. `export` is an error on a generic family and on an
 overloaded name, because each exported function needs one C name. The printer
 keeps an exported function's declared name and prints both attributes; it may

@@ -59,10 +59,11 @@ Key terms:
    as long as the recorded inputs remain available and match (section 8).
 3. HUC calls C functions directly. C constructs that HUC cannot use directly
    go through hand-written helpers.
-4. Only C-representable values cross the boundary by value: scalars, pointers,
-   and C types. HUC ownership never crosses implicitly.
-5. HUC's internal calling convention stays private and unfrozen. Only foreign
-   calls and functions marked `callconv(c)` follow the C calling convention.
+4. Only C-representable values cross the boundary by value: C-compatible
+   scalars, pointers, and C types. HUC ownership never crosses implicitly.
+5. HUC0's [native calling convention](abi.md#3-native-calling-convention)
+   can change between releases. Foreign calls and functions marked
+   `callconv(c)` follow the target's C calling convention.
 6. Correctness never depends on inlining.
 7. C names use `c::`, resolved in the current module's C context. External
    linkage does not make a declaration visible in another module.
@@ -523,6 +524,27 @@ as `Point(1, 2)`, so `c::stat(...)` must mean one thing:
 A C name can match a HUC keyword, such as `self`, `copy`, or `drop`. After `::`,
 `.`, or `->`, the parser reads a keyword as a name.
 
+The same rule applies to the
+[field path in `offset_of`](huc0-specification.md#674-target-layout-queries).
+Both field names in this C record are HUC keywords.
+
+```huc
+extern "C" {
+    struct Event { int old; int drop; };
+}
+
+let old_offset: usize = offset_of<c::struct_Event>(.old);
+let drop_offset: usize = offset_of<c::struct_Event>(.drop);
+
+fn equal_fields(event: c::struct_Event*) -> bool {
+    return event->old == event->drop;
+}
+```
+
+Use Clang's recorded offset at each step through a complete C
+structure or union. A packed field can have a byte offset even if
+`&` is forbidden. Reject a bit-field even on a byte boundary.
+
 A field name that a macro defines is not a field. On glibc, `sa_handler` and
 `st_atime` are macros, so `action.sa_handler` finds no field. Use the real
 path, such as `action.__sigaction_handler.sa_handler`, or a helper
@@ -556,8 +578,8 @@ Section 5.2 explains how to publish a macro value as an enumeration constant.
 | Enumeration constant | Foreign constant | Evaluated by Clang; acts like an unsuffixed numeric literal (section 3.7) |
 | Macro | No C entity | Publish its value or write a C helper (sections 5.2 and 5.3) |
 | Structure | Foreign Basic type | Layout from Clang; fields accessible by name |
-| Bit-field | Foreign field | HUC's `bits` lowering with Clang's layout; `&` is rejected (section 4.4) |
-| Union | Foreign Basic type | Members accessible at Clang's offsets |
+| Bit-field | Foreign field | HUC's `bits` lowering with Clang's layout. Reject `&` and `offset_of` on a bit-field (section 4.4) |
+| C union | Foreign Basic type | Access follows C member and representation rules. Clang supplies the offsets |
 | Enumeration type | Alias of an integer type | The integer type Clang chose for it |
 | Incomplete type | Opaque foreign type | Usable only behind pointers |
 | Global variable | Foreign place | Accessed through its address; `volatile` is kept by name (section 4.2) |
@@ -567,6 +589,12 @@ HUC never recomputes a C layout. Sizes, alignments, field offsets, and
 bit-field positions always come from Clang.
 
 ### 4.1 Type mapping rules
+
+An imported C enum maps to an integer. Its C enumeration constants
+can supply case values for integer and `c8` selectors when they fit
+(HUC0 specification section 7.3.1). A
+[native closed enum](huc0-specification.md#411-closed-enums) is a
+distinct type. Its cases require enumerators of that type.
 
 - C integer types map to HUC's exact-width types for the target. For example,
   `int` becomes `i32`; `long` becomes `i64` on LP64 targets and `i32` on
@@ -596,6 +624,17 @@ bit-field positions always come from Clang.
   copy, exactly as in C. They are never `[norelocate]`; when a foreign object
   must stay at one address, such as a `pthread_mutex_t`, keep it in a HUC
   structure marked `[norelocate]`.
+
+**Union storage.** A [native union](huc0-specification.md#412-native-unions)
+has unmanaged members and defaults to empty. An imported C union
+retains C's [initialization](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=151)
+and [member access](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=89)
+rules. Interpreting a different member can encounter a non-value
+representation. C also permits inspection of a
+[common initial sequence](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf#page=90)
+in specified cases. Neither exception permits reading an inactive
+native member. Define a constant table needing initially selected
+C union members in a C block.
 
 Two kinds of type need a rule, because HUC must be able to write every type
 down.
@@ -686,6 +725,26 @@ under-aligned data has no HUC type, so using one is a compile-time error at
 first; use a helper (section 5.3). `_Atomic` types are also unsupported at
 first.
 
+**Addresses in global initializers.** Use the
+[constant address rules](huc0-specification.md#223-constant-initializers)
+for a visible C object with static storage duration, including its
+inline fields and array elements. Use the recorded layout at the
+point of use. Bit-fields and under-aligned places still have no
+usable address.
+
+An imported C thread-local object has a different instance on each
+thread. Its address, including the address of any inline part,
+requires runtime evaluation. An ordinary global initialized from it
+captures the startup thread's address once. Later reads of that
+pointer must preserve its value. The lifetime of the thread that
+owns the instance and the C rules for indirect access still apply.
+
+```huc
+extern "C" { _Thread_local int count; }
+
+let saved: mut i32* = &c::count;    // requires startup and main
+```
+
 ### 4.3 Type identity
 
 Three ideas are kept apart:
@@ -775,12 +834,16 @@ are called directly. The integration layer asks Clang how the signature is
 lowered for the target, including how structures are passed and returned, and
 generates a matching call.
 
-A variadic call has two additional rules:
+A variadic call has three additional rules:
 
 - Only Basic scalars and pointers may be passed as variadic arguments. C's
   default argument promotions apply: `float` is passed as `double`, and
   integers narrower than `int` are passed as `int`. A `c8` widens according to
   the signedness of the target's `char`.
+- A native closed enum is not such a scalar, because C cannot name its
+  type. Pass `as<R>(e)`, the value in its representation type `R`.
+  Passing the enum itself is
+  [err-c-variadic](diagnostics.md#err-c-variadic).
 - The call records how many of its arguments are fixed. Some targets pass
   variadic arguments differently from fixed ones; on Apple's arm64 targets,
   variadic arguments always go on the stack.
@@ -892,9 +955,9 @@ another module's helper with the same name cannot break it (sections 3.1 and
 ### 6.1 Values crossing into C
 
 C has no destructors and no destructive moves. Only C-representable values cross
-the boundary by value (principle 4). A Basic HUC structure does not qualify
-merely because it is Basic: it has no defined C representation, even when its
-layout matches a C structure (HUC0 specification section 9). An Advanced HUC
+the boundary by value (principle 4). A HUC structure or native union
+has no C type identity even when it is Basic and its layout matches a
+C record (HUC0 specification section 9). An Advanced HUC
 value can reach C only by pointer, or through an export designed for it (section
 6.4).
 
@@ -911,8 +974,8 @@ wrappers would release one handle. The
 
 ### 6.2 C-ABI functions
 
-A HUC function uses HUC's private calling convention unless it is marked
-`callconv(c)`. A marked function uses the target's C ABI:
+HUC functions use the native calling convention by default.
+Mark a function `callconv(c)` to use the target's C ABI.
 
 ```huc
 fn [callconv(c)] add_one(value: i32) -> i32 {
@@ -960,7 +1023,15 @@ A type alias is resolved first. A C enumeration type counts as the integer
 type that it maps to. A scalar with no C representation on the target is a
 diagnostic, not an approximate conversion.
 
-A pointer to a HUC structure is rejected. C cannot name that type, so no C
+A native enum is excluded even behind a typed pointer or type alias.
+For `enum Kind : u8`, a callback can accept `raw: u8`, validate it
+against the named values and then use `enum_as<Kind>(raw)`. Return
+`as<u8>(kind)` for the opposite direction. See the
+[validation example](huc0-specification.md#55-casts). Use the integer
+itself when unknown codes must survive a round trip.
+
+A pointer to a HUC structure or native union is rejected, including
+through a type alias. C cannot name that type, so no C
 declaration could ever match it. Take `mut u8*` and cast inside the body with
 `ptr_as`, as the context example in section 6.3 does. A pointer may still carry
 the address of a HUC object; it does not expose the object's layout.
@@ -1164,8 +1235,11 @@ treat its own copy as gone, because C does not mark it inactive.
 
 ### 6.5 Non-local exits
 
-HUC has no exceptions, so nothing unwinds across the boundary. A `panic` inside
-a callback terminates the process.
+HUC has no exceptions, so nothing unwinds across the boundary. A
+[fatal runtime error](huc0-specification.md#65-destruction-order) inside
+a callback produces a diagnostic and terminates the process. A function
+named `panic` follows its declaration and body. For example, a callback
+can call `fn panic() -> i32 { return 7; }` and return the value 7 to C.
 
 C's `longjmp` is different: it can jump over HUC frames and skip their `drop`
 calls. A `longjmp` that crosses a HUC frame is undefined behavior.
@@ -1281,25 +1355,26 @@ associated state. Optimization-only bodies must remain non-emitting copies.
 Clang supplies:
 
 - declarations, types, and record layouts, including bit-field positions;
-- the LLVM symbol for each foreign function and global, with its link name and
-  attributes;
-- the lowering of each foreign signature to LLVM parameters, results, and
-  attributes;
+- the symbol for each foreign function and global, with its link name,
+  linkage and target requirements;
+- the calling convention, argument and result transport, alignment and
+  extension requirements for each foreign signature;
 - LLVM IR for `static inline` functions and helper definitions.
 
-A `callconv(c)` function is lowered with the C ABI from the start. Clang's ABI
-classification supplies the lowering of its parameters and result, and those
-ABI attributes must agree between the definition and every call. No adapter,
-thunk, or trampoline is generated. An exported function has external linkage
-under its C name. Any other `callconv(c)` function has internal linkage, and it
-is kept while its address is taken.
+A `callconv(c)` function uses the target C ABI from the start. Apply
+Clang's classification to its parameters and result at the definition
+and every call. No adapter, thunk or trampoline is generated. An exported
+function has external linkage under its C name. Any other `callconv(c)`
+function has internal linkage and is kept while its address is taken.
+The [native result convention](abi.md#32-result-classification) applies
+only to native HUC calls, even when a C record crosses both boundaries.
 
-**One target description.** HUC's module and each C unit's module use the same
-target triple and data layout, both taken from Clang's description of the
-target. HUC functions also carry the default attributes that Clang gives C
-functions on that target, such as the CPU and its features. LLVM can refuse to
-inline one function into another when these attributes differ, and its linker
-only warns when two modules disagree about the data layout.
+**One target description.** HUC's module and each C unit's module use the
+same target triple and data layout, both taken from Clang's description
+of the target. Use the same processor and instruction-set defaults for
+HUC and C functions. Incompatible settings can prevent inlining across
+the boundary. Check data layouts before linking because the LLVM linker
+only warns when two modules disagree.
 
 The final module is optimized as one unit, so C helpers can be inlined into
 HUC code and the reverse. That is an opportunity; correctness does not rely on
@@ -1427,15 +1502,19 @@ the platform's compiler.
 | Flattened sections | Earlier C blocks apply in later sections of the same module, not another module; explicit recorded C imports supply declarations |
 | Link name | A function whose `__asm__` link name differs from its C name; two C units that give one C name different `__asm__` link names call two different functions |
 | Variadic call | Promotion of `float`, `char`, and `short`; `c8` follows the target's `char` signedness; the fixed-argument count |
-| C callback into HUC | `qsort` with a `callconv(c)` comparison function; a direct HUC call and a callback reach the same body; one address across repeated bindings; C stores the pointer and calls it later with a live context pointer; narrow signed and unsigned integers, `bool`, `c8`, pointer-sized integers, floating values, null pointers, and `void` results; an `inline` function whose address is taken keeps a callable body; unoptimized IR holds no adapter pair; a `panic` in a callback ends the process, tested in a child process; calling a C function pointer from HUC |
+| C callback into HUC | `qsort` with a `callconv(c)` comparison function; a direct HUC call and a callback reach the same body; one address across repeated bindings; C stores the pointer and calls it later with a live context pointer; narrow signed and unsigned integers, `bool`, `c8`, pointer-sized integers, floating values, null pointers, and `void` results; an `inline` function whose address is taken keeps a callable body; unoptimized IR holds no adapter pair; calling a C function pointer from HUC |
+| Callback termination | A callback calling a returning `panic` function returns its value to C. With the same declaration in scope, indirect dispatch to an abstract method during construction or destruction causes a fatal runtime error. Check the diagnostic and process termination in a child process. |
 | Helpers | `errno` read and written through an address-returning helper; `FD_SET` through a `void` helper with a pointer parameter |
 | Constants | An enumeration constant in a `usize` context; literal-only array counts; a value that does not fit is an error; a macro published as an enumeration constant, including `SIZE_MAX` |
+| Enum boundaries | Use fitting C enumeration constants as integer cases. Reject two that convert to the same case value. Pass a native enum's representation to C. Reject the native type itself, an alias and a typed pointer to it in a `callconv(c)` signature. Reject a native enum value as a variadic argument. |
 | Foreign places | `volatile` globals and fields stay volatile by name, including through a plain pointer; packed fields use unaligned accesses; `volatile_load` and `volatile_store` survive `-O2` |
+| Native unions | Reject native union values, aliases and typed pointers in `callconv(c)` signatures. Retain imported C union support |
+| Constant C addresses | Emit the address of a static C field as data. Reject a saved C thread-local address without `main`. With `main` check that an ordinary global retains the startup thread's address when read by a worker |
 | Bit-fields and unions | C writes and HUC reads; HUC writes and C reads; updating one bit-field preserves its neighbors; a store never touches a plain field; signed bit-fields sign-extend; union members at the right offsets |
 | Header-unit imports | Macros and declarations reach the importer's C blocks; the importer's macros do not reach the module; `pub import` passes on macros and C declarations, and a private import passes on neither; a clash brought through `pub import` is an error at the import; an `#include` after an import is skipped by its guard; an ordinary `#include` loads no Clang module |
 | Definitions in imports | A function, an initialized global, and a tentative definition in one module's C blocks, used by an importer's C code and HUC code: each is emitted once, the program links, and both modules use the one object; include `extern inline` and an inline body with a redeclaration requiring external emission, test at `-O0` and `-O2`, and compare function addresses from owner and importer; optimization-only inline bodies add no external definition; each module still has its own copy of a `static` function |
 | File and line | `__LINE__` and `__FILE__` in a C block give the HUC0 file and line; `__FILE__` equals `source_file()` in the HUC code beside the block; a `#line` directive changes the C values; neither that directive nor a header changes what later HUC code reports; a C diagnostic points at the HUC0 file |
-| One target description | The final module has one target triple and one data layout; HUC functions carry Clang's default target attributes; at `-O2`, a `static inline` C helper is inlined into its HUC caller |
+| One target description | The final module has one target triple and one data layout. HUC and C functions use the same processor and instruction-set defaults. At `-O2`, a `static inline` C helper is inlined into its HUC caller. |
 | Dependency record | The record lists headers, `#embed` files, the compiler's own headers, and file tests with their answers; lowering at level 3 accepts a record made at level 2 |
 | Export | C calls an exported function by its C name, from a C block and from a separately compiled C file; a private exported function still has its C symbol, and `pub` does not change it; forward declarations and the definition select one symbol; an exported function stays in the output when no HUC code calls it; a C prototype with an `__asm__` label is checked against the definition; target symbol decoration; documented ownership |
 | Required errors: names and calls | `c::EOF` for a macro; a C name with no earlier or imported declaration; `size_of` or field access on a C structure whose definition comes only in a later C block; naming a `static` C function or global that arrives through an import; an external C function that reaches another module's section where its link name or type differs; calling `setjmp`; a `static` C function that HUC code or C code uses and its unit never defines; an inline-assembly operand that code generation rejects, reported as an error at its C line |

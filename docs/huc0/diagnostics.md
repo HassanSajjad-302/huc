@@ -8,7 +8,7 @@ are separate alternatives unless shown as a single program.
 | If you see | Start here |
 |---|---|
 | A warning about an expression, pointer or cleanup | [Default warnings](#default-warnings) |
-| A constant index, virtual base or conditional move | [Other warnings](#other-warnings) |
+| A constant index, undefined startup operation, virtual base or conditional move | [Other warnings](#other-warnings) |
 | A possible overlap, alias or ownership mistake | [Optional warnings](#optional-warnings) |
 | A required error | [Errors by subject](#errors-by-subject) |
 | A second location or an explanation | [Related locations](#related-locations) |
@@ -71,6 +71,12 @@ let n: usize = self.name.size();
 self.name = Text(n);
 ```
 
+Members of the same [native union](huc0-specification.md#412-native-unions)
+overlap. In `u.text = format(u.code);` warn at `u.code`.
+Even an early read cannot make the destination a live `Text`.
+Use `init_at(&u.text, format(old u.code));` to switch from a
+live integer to text.
+
 **Notes** [note-cleanup](#note-cleanup)
 
 ### warn-init-at-read
@@ -89,6 +95,11 @@ init_at(&item, Item(old item.id));   // read the id first
 Use the second form only when skipping cleanup of the old value is
 intended. For an owning value that still needs cleanup, save the input
 and use ordinary assignment.
+
+When replacing a union member, include every inline part of the
+old member, even beyond the new member's size. Warn at `u.code` in
+`init_at(&u.text, format(u.code));`. A saved pointer can still lead
+to a late read. Distinct unions and unaffected siblings are independent.
 
 **Notes** [note-ended](#note-ended)
 
@@ -209,6 +220,10 @@ fn close(mut file: File) -> void {
 }                     // scope exit still tries to destroy it
 ```
 
+If a whole-union store provably leaves an owner with a stale tag,
+point from the invalid cleanup to that store. Prefer this warning
+over an optional self-assignment warning for the same hazard.
+
 Write `drop file;` to close it once. For an extracted field, rebuild
 with `init_at` or use `take`. Clearing a local's active flag cancels
 the pending cleanup. Setting it back without rebuilding can enable
@@ -273,9 +288,11 @@ an owned parameter. A method returning a view may hide the dependency.
 
 ## Other warnings
 
-These existing recommendations have no specified default setting. See
+These recommendations have no specified default setting. See
 [array bounds](huc0-specification.md#474-indexing-and-addresses) and
 [lifetime warnings](huc0-specification.md#84-warnings-and-checking-builds).
+For `warn-startup-undefined` see the
+[constant initializer checks](#constant-initializers).
 
 ### warn-array-bounds
 
@@ -283,6 +300,10 @@ These existing recommendations have no specified default setting. See
 
 Warn at a constant index outside `0 <= i < N` for an element or `0 <= i <= N`
 for a direct address. Use the length of the indexed dimension.
+An invalid index reached during
+[required constant evaluation](#constant-initializers) is an error.
+Give only the error. In a global initializer, omit the warning
+for an operand known to be skipped.
 
 For `let mut a: i32[4];` use `&a[4]` for the end. Reading `a[4]` or forming
 `&a[5]` or `&a[-1]` exceeds the applicable bound.
@@ -434,6 +455,11 @@ listener in stable storage and store pointers in the array.
 - [Modules and declarations](#modules-and-declarations)
 - [Order and lifetime](#order-and-lifetime)
 - [Types and expressions](#types-and-expressions)
+- [Constant initializers](#constant-initializers)
+- [Native unions](#native-unions)
+- [Bit reinterpretation and field offsets](#bit-reinterpretation-and-field-offsets)
+- [Labels, jumps and switches](#labels-jumps-and-switches)
+- [Closed enums](#closed-enums)
 - [Control flow and calls](#control-flow-and-calls)
 - [Lifecycle methods](#lifecycle-methods)
 - [Layout and attributes](#layout-and-attributes)
@@ -477,13 +503,17 @@ delimiter. Point to the opener and where the scan stopped.
 > invalid {base} literal '{literal}'
 
 A digit, prefix, exponent or suffix is invalid. For example, `089` is invalid
-octal. Use `89` for decimal.
+octal. Use `89` for decimal. A floating suffix requires a complete
+[floating literal](huc0-specification.md#32-literals). Write `1.0f32`
+for `1f32` and `0x1.8p0f32` for `0x1.8f32`. The token `0x1f32` is a
+valid hexadecimal integer.
 
 ### err-digit-separator
 
 > digit separator must be between two {base} digits
 
-Reject `1__000`, `0x_FF` and `1_u32`. Write `1_000`, `0xFF` or `1u32`.
+Reject `1__000`, `0x_FF`, `1_u32` and `1.0_f32`. Write `1_000`,
+`0xFF`, `1u32` or `1.0f32`.
 
 ### err-literal-spelling
 
@@ -664,7 +694,9 @@ public interface or move the use.
 
 Lookup fails at the use site. For `let a: i32 = b;` before the declaration of
 `b`, move the declaration earlier. A later definition cannot repair an earlier
-lookup.
+lookup. A call such as `panic("missing");` also needs a visible
+declaration. The language supplies no function by that name
+([runtime functions](huc0-specification.md#71-runtime-functions)).
 
 ### err-duplicate-name
 
@@ -680,8 +712,10 @@ separate entities.
 
 > definition of '{name}' disagrees with its declaration in {part}
 
-Visibility, file ownership, signature, calling convention, or export
-information differs. Show the original declaration and the mismatched part.
+Visibility, file ownership, declaration kind, signature, calling
+convention, or export information differs. A `union` forward that a
+`struct` completes is a kind mismatch. Show the original declaration
+and the mismatched part.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -699,8 +733,8 @@ repeat `callconv` and `export` when present.
 > '{name}' was declared but has no required definition
 
 A function or ordinary declared method lacks its required body at the end of
-the defining file. An opaque structure used only through pointers can stay
-incomplete.
+the defining file. An opaque structure or union used only through
+pointers can stay incomplete.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -718,7 +752,10 @@ entries is wrong. A private root `main` is sufficient.
 > global '{name}' needs {operation} but this build has no 'main'
 
 A build without a runtime entry would need startup or shutdown code. A
-constant initializer with no cleanup can be emitted as data.
+[constant initializer](huc0-specification.md#223-constant-initializers)
+with no cleanup can be emitted as data. Show the first runtime step,
+such as a stored pointer read, a relocation unsupported by the target
+or an address of a C thread-local object.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1030,9 +1067,15 @@ Integer and floating literal kinds do not cross implicitly. Write
 
 > value {value} does not fit '{type}'
 
-Check the exact result of an unsuffixed literal-only expression.
+Check the exact result of unsuffixed literal-only integer arithmetic.
 `let n: u8 = 200 + 100;` fails, while `200 + 100 - 50` fits. A candidate
 eliminated by this test need not produce an error if another overload wins.
+
+Check each floating literal after rounding to its suffixed or inferred
+type. `1e200f32` would round to infinity and is an error. Rounding to a
+finite value, including a subnormal or zero, is valid. For instance,
+`1e-50f32` rounds to zero. See
+[contextual numeric literals](huc0-specification.md#521-contextual-numeric-literals).
 
 **Notes** [note-required-type](#note-required-type)
 
@@ -1069,8 +1112,9 @@ multiplication of two pointers. Check each operand's type.
 
 > expected a boolean condition, found '{type}'
 
-An integer is used as a condition or logical operand. Use `count != 0`. Raw
-pointers have a contextual boolean conversion.
+An integer or a closed enum is used as a condition or logical operand. Use
+`count != 0` or compare with an enumerator. Raw pointers have a contextual
+boolean conversion.
 
 ### err-not-place
 
@@ -1105,7 +1149,8 @@ base slot.
 
 No explicit conversion exists between these types. `as<Derived*>(base)` cannot
 downcast a base pointer. An unchecked cast requires an independent proof about
-the object.
+the object. `as<Kind>(raw)` cannot produce a closed enum. Use `enum_as`, which
+requires a named value.
 
 ### err-pointer-cast
 
@@ -1126,9 +1171,11 @@ The access operator is wrong for the receiver. Use `p->field` for a pointer,
 
 > '{type}' has no visible member named '{member}'
 
-There is no matching field or method at the point of use. An inline method
-cannot see a field declared below it. A base part does not introduce a member
-named `base`.
+There is no matching field or method when lookup takes place. In an
+inline method, `self.count` requires an earlier declaration of `count`.
+For a pending [`offset_of`](huc0-specification.md#674-target-layout-queries)
+path, check the field names when the HUC structure or union completes. A base
+part does not introduce a member named `base`.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1145,8 +1192,9 @@ printing.
 > cannot index '{type}' with '{index_type}'
 
 Indexing requires an array or eligible pointer and an integer index.
-A constant index outside the bounds of an array is a separate case
-([warn-array-bounds](#warn-array-bounds)).
+A constant index outside the bounds of an array is a separate case.
+It gets [warn-array-bounds](#warn-array-bounds), or an error during
+[required constant evaluation](#constant-initializers).
 
 ### err-array-literal
 
@@ -1173,6 +1221,212 @@ array, report the count and element size used before any wrapping.
 
 A layout query such as `size_of<void>()` cannot obtain an object layout. Type
 aliases resolve before the check. No value argument is evaluated.
+
+## Constant initializers
+
+Apply the [constant rules](huc0-specification.md#223-constant-initializers)
+at every optimization level. That section defines required constant
+evaluation. The following messages await catalog entries.
+
+| Code | Primary message | Location |
+|---|---|---|
+| `err-constant-conversion` | cannot convert {value} to '{type}' during constant evaluation | The reached cast, including an out-of-range floating conversion |
+| `err-constant-index` | index {index} is outside {range} in a constant address | The failing index, with the bounds of that dimension |
+| `err-constant-operation` | {reason} during constant evaluation of '{operation}' | The operation, with its operand values and types, when no more specific error applies |
+| `warn-startup-undefined` | {reason} has undefined behavior at startup | The operation in a runtime initializer, with its operand values and types |
+| `err-global-self-read` | global '{name}' cannot be read in its own initializer | The use that needs the value. Add that only the address is available there |
+
+Use `err-constant-operation` for signed overflow, a zero integer
+divisor or an invalid shift count in typed arithmetic. Use it also
+for ordering unrelated pointers and for pointer arithmetic beyond
+the end pointer. Literal-only expressions keep
+[err-literal-division](#err-literal-division) and
+[err-literal-shift](#err-literal-shift). For an unnamed enum value
+rejected at compile time use `err-enum-member` from
+[closed enums](#closed-enums).
+
+In a [runtime initializer](huc0-specification.md#222-globals), issue
+`warn-startup-undefined` once for each selected operation of constant
+form whose operands make it undefined. Examples include signed
+overflow, a zero integer divisor, invalid shifts and conversions,
+ordering unrelated pointers and pointer arithmetic beyond the
+end pointer. An invalid conversion includes `enum_as` with a
+computed value that names no enumerator.
+
+Omit the warning if the operation is skipped, its execution depends
+on a runtime choice or an operand is unknown. If an operation requires
+an error, give only the error. For an out-of-range index outside
+required constant evaluation, use only [warn-array-bounds](#warn-array-bounds).
+
+Reject an unknown name even in a skipped arm. A global's name can
+form its own constant address. A use that needs the value, as in
+`let n: i32 = n;`, gets `err-global-self-read`.
+
+A valid initializer requiring startup gets
+[err-global-startup](#err-global-startup) only in a build without
+`main`. Do not use that message for an invalid constant operation.
+
+## Native unions
+
+Use the [union rules](huc0-specification.md#412-native-unions)
+and the existing messages.
+
+| Failure | Diagnostic |
+|---|---|
+| Empty body, an initializer or an attribute on a member | [err-expected](#err-expected) at the offending token |
+| Conflicting forward or repeated member name | [err-forward-mismatch](#err-forward-mismatch) or [err-duplicate-name](#err-duplicate-name) |
+| Missing layout or recursive inline storage | [err-incomplete-type](#err-incomplete-type) or [err-recursive-layout](#err-recursive-layout) |
+| Forbidden attribute, insufficient packing cap or address of an under-aligned member | [err-attribute-target](#err-attribute-target), [err-pack-alignment](#err-pack-alignment) or [err-packed-field](#err-packed-field) |
+| Union in a `callconv(c)` signature, even by typed pointer or alias | [err-c-signature](#err-c-signature) |
+| An `impl` that names a union | [err-impl-target](#err-impl-target) |
+
+An Inactive local still gets the usual binding error. An Active
+binding can contain an empty union. Apply the
+[replacement warnings](huc0-specification.md#84-warnings-and-checking-builds)
+when two paths overlap. Member lifetime violations in runtime
+code remain unchecked.
+
+## Bit reinterpretation and field offsets
+
+Check [`bit_as`](huc0-specification.md#551-reinterpreting-bits-with-bit_as)
+after typing the operand independently. Check the
+[`offset_of` path](huc0-specification.md#674-target-layout-queries)
+one field at a time. The following messages await catalog entries.
+
+| Code | Primary message | Location |
+|---|---|---|
+| `err-bit-as-size` | 'bit_as' requires equal sizes, but '{source}' has size {source_size} and '{target}' has size {target_size} | The cast, with both sizes in target bytes |
+| `err-offset-field` | cannot use '{name}' in 'offset_of' on '{type}': {reason} | The first invalid field, with [note-declaration](#note-declaration) where available. Identify a bit-field, method or invalid intermediate type |
+
+Use existing diagnostics for the other failures.
+
+| Failure | Diagnostic |
+|---|---|
+| Redeclaring either intrinsic or using it as a function value | [err-intrinsic-name](#err-intrinsic-name) |
+| Wrong value count for `bit_as` | [err-intrinsic-arguments](#err-intrinsic-arguments) |
+| Ineligible source or target, including an array of an excluded type | [err-object-type](#err-object-type) with the role `a bit_as source`, `a bit_as target` or `an offset_of record`. Check eligibility before comparing sizes |
+| Missing leading dot, value expression, index, call or `->` in a field path | [err-expected](#err-expected) at the first unexpected token |
+| Undeclared type name in `offset_of` | [err-unknown-name](#err-unknown-name) at the use. A later type declaration cannot supply the name |
+| Unknown field in a complete record | [err-unknown-member](#err-unknown-member) on the first missing name in the original path, using the type reached so far |
+| Incomplete record at the completion boundary | [err-incomplete-type](#err-incomplete-type) or [err-c-incomplete](#err-c-incomplete) |
+
+For `bit_as<u32>(1.0)` show `f64` (8 bytes) and `u32` (4 bytes).
+Use `1.0f32` if the intent is to read a single-precision pattern.
+For `offset_of<Packet>(header.length)` suggest `.header.length`.
+An under-aligned field alone is valid here. No address is taken.
+
+## Labels, jumps and switches
+
+The [label rules](huc0-specification.md#732-labels-and-goto) require
+checking declarations before resolving jumps. The following
+diagnostics are specified for compiler implementation. Their entries
+in the message catalog are pending.
+
+| Code | Primary message | Location |
+|---|---|---|
+| `err-unknown-label` | no label named '{name}' is visible here | The name after `goto`, `break` or `continue`, even if an ordinary variable has that name |
+| `err-loop-target` | label '{name}' must name a loop enclosing this '{statement}' | The name after `break` or `continue`, with [note-declaration](#note-declaration) at the visible label |
+| `err-multiple-labels` | a statement can have only one label | The second prefix, with [note-declaration](#note-declaration) at the first |
+| `err-label-shadow` | label '{name}' shadows a label in an enclosing block | The inner name, with [note-declaration](#note-declaration) at the outer declaration, even if it comes later |
+| `err-jump-binding` | jump to '{label}' skips the declaration of '{name}' | The name in `goto name;`, with [note-declaration](#note-declaration) at the skipped `let` and at the label |
+| `err-switch-coverage` | switch does not cover {missing} and has no 'else' | The `switch` keyword. `{missing}` names the original enumerator of an omitted value, or one missing integer or boolean |
+| `err-duplicate-case` | case value {value} is already covered | The second occurrence, with `note-case` at the first |
+| `note-case` | this case covers {value} | The earlier case, also when both stand in one list |
+| `err-case-value` | '{value}' cannot be a case value for '{type}' | A case that is no literal or constant permitted for the selector's type, such as a fixed global or a member of another enum |
+
+The other checks reuse existing messages.
+
+| Rule | Message |
+|---|---|
+| Two statements with the same label in one block | [err-duplicate-name](#err-duplicate-name) at the second declaration, pointing to the first |
+| `label`, `goto`, `switch`, `case` or `enum` where an identifier is required, such as a local's name. After `.`, `->` or `::` a keyword is a name, as in `c::label()` | [err-reserved-name](#err-reserved-name) |
+| A missing colon in `label done;`, a missing statement after `label done:`, a colon before an arm body, a late or second `else`, or an invalid exit such as `break label rows;` | [err-expected](#err-expected) |
+| A selector that is no integer, `c8`, `bool` or closed enum | [err-object-type](#err-object-type) with the role `a switch selector` |
+| A literal outside its own suffix's range, or a case value outside the selector's range after applying any minus | [err-literal-range](#err-literal-range) |
+| A hint other than `likely` or `unlikely` on an arm, or a list on `switch` itself | [err-attribute-target](#err-attribute-target) |
+| `break;` or `continue;` in an arm with no enclosing loop | [err-loop-control](#err-loop-control). A `switch` supplies no loop |
+| A use that fails after a legal jump, or where the arms join | [err-inactive-root](#err-inactive-root) at the use, with [note-moved](#note-moved) or [note-branch](#note-branch) |
+
+Diagnose two prefixes on one statement once, even for identical names.
+Report a declaration conflict even when no jump uses the label. Avoid
+repeating the same conflict at each jump.
+
+For [a named loop exit](huc0-specification.md#733-labeled-loop-exits)
+resolve the name first, then check the statement it labels. Report
+one error at the exit. In `let rows: i32 = 0; break rows;` with no
+visible label, use `err-unknown-label`. In the following example
+`err-loop-target` points to `rows` in the exit and the note points
+to the label on the block.
+
+```huc
+label rows: {
+    while (more()) {
+        continue rows;    // error, rows labels a block
+    }
+}
+```
+
+To select the loop, put `label rows:` directly before `while`.
+A label on a loop that has already ended also gives `err-loop-target`.
+
+```huc
+if (skip()) { goto ready; }   // error, skips the binding of file
+let [noinit] mut file: File;
+label ready: file = open(path);
+```
+
+`err-jump-binding` shows the jump, the target and the skipped
+declaration. Move the declaration above the `if` to bring the slot
+into scope on both paths.
+
+For `retry: client::open();` suggest `label retry: client::open();`.
+For `x: i32 = 1;` suggest a `let` declaration (see
+[err-binding-syntax](#err-binding-syntax)). An empty target is
+`label done: {}`.
+
+In [switch cases](huc0-specification.md#731-switch-statements) report
+`case -128i8` at `128i8`. For `case -1` on a `u8` selector, show the
+whole signed value. With an `i32` selector, `case -1u8, 255` gives
+`err-duplicate-case` at `255` and `note-case` at `-1u8`. With
+`err-switch-coverage`, suggest a case or a final `else`.
+
+## Closed enums
+
+Check the [enumerators](huc0-specification.md#411-closed-enums) in
+declaration order. The following diagnostics are specified for compiler
+implementation. Their entries in the message catalog are pending.
+
+| Code | Primary message | Location |
+|---|---|---|
+| `err-enum-value` | value {value} of '{name}' is already named '{original}' | The new initializer or, for an implicit value, the new name, with [note-declaration](#note-declaration) at the original declaration |
+| `err-enum-member` | value {value} names no member of '{type}' | The literal operand or reached constant conversion in `enum_as`, with [note-declaration](#note-declaration) at the enum |
+
+The other checks reuse existing messages.
+
+| Rule | Message |
+|---|---|
+| A repeated enumerator name, or a method named like an enumerator | [err-duplicate-name](#err-duplicate-name) |
+| A value outside the representation's range. Check this before duplicates | [err-literal-range](#err-literal-range) |
+| A bare reference such as `word = name` | [err-expected](#err-expected), showing the required form `Kind::name` |
+| A reference to itself, to a later member or to an unknown member | [err-unknown-member](#err-unknown-member) |
+| A reference to a member of another enum | [err-type-mismatch](#err-type-mismatch) |
+| A representation that is no built-in integer type or `c8` | [err-object-type](#err-object-type) with the role `an enum representation` |
+| A default for an enum without a named zero | [err-missing-init](#err-missing-init), naming the binding or subobject that needs the default |
+| `as<E>(raw)`, or `as<T>(e)` where `T` is not the representation | [err-cast](#err-cast) |
+| An `enum_as` operand whose type is not exactly the representation | [err-type-mismatch](#err-type-mismatch) |
+| An enum where an integer or another enum is required, or the reverse | [err-type-mismatch](#err-type-mismatch) |
+| Arithmetic or a bit operation on an enum | [err-operator](#err-operator) |
+| An enum as a condition | [err-condition](#err-condition) |
+| A lifecycle or virtual method in an enum `impl` | [err-impl-member](#err-impl-member) |
+| A native enum in a `callconv(c)` signature | [err-c-signature](#err-c-signature) |
+| A native enum as a variadic argument | [err-c-variadic](#err-c-variadic) |
+
+For `name = 1, word = 1` suggest `word = Kind::name` if the author
+intended an alias. An offset such as `Kind::name + 0` also requests a
+distinct value. For `as<Kind>(raw)` explain that
+[`enum_as<Kind>(raw)`](huc0-specification.md#55-casts) requires a named
+value of the exact representation type. For untrusted input, check
+membership before converting.
 
 ## Control flow and calls
 
@@ -1223,8 +1477,9 @@ A range-style loop or a declaration in the update list is invalid. Use
 
 > '{statement}' has no enclosing loop
 
-A `break` or `continue` is outside a compatible loop in the same function. For
-generated statements use the insertion context.
+An unnamed `break;` or `continue;` is outside a loop in the same
+function. For generated statements use the insertion context.
+For a named exit, use the [label diagnostics](#labels-jumps-and-switches).
 
 ### err-return
 
@@ -1339,8 +1594,9 @@ See
 
 > cannot define methods for '{type}' in this 'impl'
 
-An `impl` must name an eligible HUC structure directly, in the owning file and
-namespace. Do not extend a foreign type or a type alias this way.
+An `impl` must name an eligible HUC structure or closed enum directly, in the
+owning file and namespace. Do not extend a foreign type, a native union
+or a type alias this way.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1349,7 +1605,8 @@ namespace. Do not extend a foreign type or a type alias this way.
 > '{member}' cannot be introduced by this 'impl'
 
 Reject a field, body-less declaration, or a new lifecycle or virtual member.
-Declare a special method in the structure before supplying its body.
+Declare a special method in the structure before supplying its body. An `impl`
+for a closed enum takes ordinary methods and static functions only.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1377,7 +1634,8 @@ to be built.
 
 The operation needs an available init. A mutable field of structure type
 without an initializer, for example, needs a zero-argument init unless its
-declaration skips initialization.
+declaration skips initialization. A closed enum has a default only when zero
+has a name.
 
 **Notes** [note-declaration](#note-declaration),
 [note-member-unavailable](#note-member-unavailable)
@@ -1734,7 +1992,9 @@ fieldwise copy remain available.
 
 A qualified direct call, a plain callback, or a direct call from the abstract
 structure's own init or drop requests a missing implementation. A virtual slot
-may still name the method.
+may still name the method. If indirect dispatch reaches the abstract slot
+during `init` or `drop`, the result is a
+[fatal runtime error](huc0-specification.md#65-destruction-order).
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1870,7 +2130,8 @@ for a store. For example, a record pointer cannot be passed as a scalar to
 > C variadic argument {index} cannot have type '{type}'
 
 Only eligible Basic scalars and pointers may cross the variadic part. Pass an
-owner's scalar field or appropriate pointer instead of the owner.
+owner's scalar field or appropriate pointer instead of the owner. A native
+closed enum is not eligible. Pass `as<R>(e)`, its representation.
 
 ### err-c-returns-twice
 
@@ -1895,8 +2156,10 @@ function. Use a free function with an eligible fixed signature.
 > '{type}' cannot cross this C-ABI signature at {position}
 
 A HUC-defined C entry exposes an unsupported result or parameter. Examples
-include a HUC structure pointer, an aggregate by value, `never`, a virtual
-slot or a variadic definition. An opaque byte pointer can carry context.
+include a native enum or union, a pointer to either or to a HUC
+structure, a by-value aggregate, `never`, a virtual slot or a
+variadic definition.
+Use an enum's representation type. An opaque byte pointer can carry context.
 
 **Notes** [note-declaration](#note-declaration)
 

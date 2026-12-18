@@ -44,13 +44,39 @@ name              = identifier | ? keyword ? ;
 module-item-0     = [ "pub" ], runtime-declaration-0 | impl-decl-0 | c-block ;
 
 (* A top-level declaration is private to its file unless marked "pub".
-   Structure members are always public and take no "pub". *)
+   Structure and union members and enumerators are public and take no "pub". *)
 
 runtime-declaration-0
                   = function-decl-0
                   | struct-decl-0
+                  | union-decl-0
+                  | enum-decl-0
                   | global-let-decl-0
                   | type-alias-decl-0 ;
+
+union-decl-0      = "union", [ attribute-list-0 ], identifier,
+                    ( ";" | "{", union-field-0, { union-field-0 },
+                      "}", [ ";" ] ) ;
+union-field-0     = "let", "mut", identifier, ":", type-0, ";" ;
+
+(* A union forward has no attributes. A definition permits align.
+   A union member has no attributes or initializer. HUC0 specification
+   section 4.1.2 gives the layout and lifetime rules. *)
+
+enum-decl-0       = "enum", identifier, ":", type-0, "{",
+                    enumerator-0, { ",", enumerator-0 }, [ "," ],
+                    "}", [ ";" ] ;
+enumerator-0      = identifier, [ "=", enumerator-value-0 ] ;
+enumerator-value-0
+                  = [ "-" ], integer-literal | character-literal
+                  | enumerator-ref-0, [ ( "+" | "-" ), integer-literal ] ;
+enumerator-ref-0  = identifier, "::", name ;
+
+(* The representation is a built-in integer type or c8. Only c8 accepts a
+   character literal here. A reference names an earlier enumerator of this
+   enum and includes the enum's own name. A reference alone is an alias.
+   An offset introduces a distinct value. See HUC0 specification section 4.1.1.
+   An impl for an enum permits only ordinary methods and static functions. *)
 
 (* impl is a module item, not an ordinary declaration with optional pub. *)
 impl-decl-0       = "impl", identifier, "{", { impl-member-0 }, "}" ;
@@ -95,8 +121,8 @@ lifecycle-method-decl-0
 (* copy and drop are reserved words, so the lifecycle methods use this form,
    like fn init. The language specification fixes their signatures:
    fn copy(&self) -> T and fn drop(&mut self) -> void. init takes &mut self.
-   Forward structures have no attributes; forward functions have only callconv
-   and export.
+   Forward structures and unions have no attributes. Forward functions
+   have only callconv and export.
    impl members require bodies; lifecycle declarations must exist in the struct.
    An init or a copy marked fieldwise ends at its semicolon and is complete
    there: it has no initializer list and no body, in the struct or in an impl
@@ -164,8 +190,8 @@ attribute-0       = identifier, [ "(", [ attribute-argument-0,
 attribute-argument-0
                   = integer-literal | identifier ;
 
-(* An attribute list directly follows its keyword: struct, fn (including
-   init), let, if, else, while, or for. A C block takes none. A parameter's
+(* An attribute list directly follows its keyword: struct, union, fn (including
+   init), let, if, case, else, while, or for. A C block takes none. A parameter's
    list precedes the parameter. Attribute names are recognized only inside a
    list and are not reserved words. Each built-in attribute defines whether an
    argument is an integer or an option name; an identifier argument in HUC0 is
@@ -192,21 +218,52 @@ receiver          = [ "&" ], [ "mut" ], "self" ;
    Variables and parameters always spell name: type. There is no auto form.
    Comma-separated lists allow one optional final comma after an item.
    An empty list has no comma. Conditions, grouped expressions, subscripts,
-   and the single type operand of as/ptr_as/size_of/align_of are not such lists.
+   and the single type operand of a cast or layout query take no comma.
+   The field path in offset_of allows a single trailing comma.
    Array literals permit an optional trailing comma but cannot be empty
    because zero-length arrays are not provided. *)
 
 block-0           = "{", { statement-0 }, "}" ;
-statement-0       = block-0
+statement-0       = [ label-prefix-0 ], ordinary-statement-0 ;
+label-prefix-0    = "label", identifier, ":" ;
+ordinary-statement-0
+                  = block-0
                   | local-let-decl-0
                   | if-statement-0
                   | while-statement-0
                   | for-statement-0
+                  | switch-statement-0
+                  | goto-statement-0
                   | return-statement-0
-                  | "break", ";"
-                  | "continue", ";"
+                  | break-statement-0
+                  | continue-statement-0
                   | end-statement
                   | expression-statement-0 ;
+
+goto-statement-0  = "goto", identifier, ";" ;
+break-statement-0 = "break", [ identifier ], ";" ;
+continue-statement-0
+                  = "continue", [ identifier ], ";" ;
+
+(* An optional name selects a label on an enclosing for or while.
+   Without a name the innermost enclosing loop is selected.
+   See HUC0 specification section 7.3.3. *)
+
+switch-statement-0
+                  = "switch", "(", expression-0, ")", "{",
+                    case-clause-0, { case-clause-0 },
+                    [ "else", [ attribute-list-0 ], block-0 ], "}" ;
+case-clause-0     = "case", [ attribute-list-0 ], case-value-0,
+                    { ",", case-value-0 }, [ "," ], block-0 ;
+case-value-0      = [ "-" ], integer-literal | character-literal
+                  | "true" | "false" | symbol-path ;
+
+(* There is at most one label per statement. A label can precede a switch
+   or a statement inside an arm, but not a case or else clause. A case path
+   must resolve to a permitted enumeration constant. Only likely and
+   unlikely may mark an arm. The final else may be omitted only for full
+   coverage. Break and continue still require an enclosing loop. See
+   HUC0 specification sections 7.3.1 and 7.3.2. *)
 
 local-let-binding-0
                   = "let", [ attribute-list-0 ], [ "mut" ], identifier,
@@ -294,8 +351,16 @@ primary-expression-0
 array-literal-0   = "[", expression-0, { ",", expression-0 }, [ "," ], "]" ;
 
 type-intrinsic-call-0
-                  = ( "as" | "ptr_as" | "size_of" | "align_of" ),
-                    "<", type-0, ">", argument-list-0 ;
+                  = ( "as" | "ptr_as" | "enum_as" | "bit_as"
+                    | "size_of" | "align_of" ),
+                    "<", type-0, ">", argument-list-0
+                  | "offset_of", "<", type-0, ">", "(",
+                    field-path-0, [ "," ], ")" ;
+field-path-0      = ".", name, { ".", name } ;
+
+(* The unqualified intrinsic name determines the argument syntax.
+   Each component of an offset_of path is a field name, even when
+   spelled like a keyword. A path is not a value expression. *)
 
 assignment-op     = "=" | "+=" | "-=" | "*=" | "/=" | "%="
                   | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
@@ -334,11 +399,15 @@ binary-op         = "||" | "&&"
    infers T from mut T*, treats value as an initializer for that slot rather
    than a by-value parameter, and returns void. drop_at requires mut T*
    and returns void. They have no angle-delimited type operand.
+   enum_as takes one value of the enum's exact representation type.
+   HUC0 specification section 5.5 defines the membership precondition.
    ptr_as takes one value. It converts between raw pointers, between plain
    function values, or between either kind and usize. It never converts a
    virtual slot (HUC0 specification section 5.5).
-   size_of/align_of take no value operands and return target usize
-   constants.
+   bit_as takes one value, including an old operand, and preserves
+   its bits (HUC0 specification section 5.5.1).
+   size_of, align_of and offset_of return target usize constants.
+   Only offset_of takes a field path (HUC0 specification section 6.7.4).
    init_at can end an old lifetime without cleanup; drop_at still
    requires a live pointee. Array literals have contextual or inferred types.
    volatile_load(pointer) and volatile_store(pointer, value) are compiler-known
@@ -365,7 +434,17 @@ character-literal = ? character or byte literal token ? ;
    valid for that digit sequence's base. This applies to integer, fractional,
    and exponent digit sequences, but not across a base prefix, decimal point,
    exponent marker or sign, or type suffix. Separators do not change the value
-   or type. Repeated or trailing separators are errors. See HUC0 specification section 3.2.
+   or type. Repeated or trailing separators are errors.
+
+   A floating significand has at least one digit and at most one point.
+   A point may come before the first digit or after the last. A decimal
+   float has a point, an e/E exponent, or both. A hexadecimal float begins
+   with 0x or 0X and requires a p/P exponent (a power of two). An exponent
+   has a marker, an optional sign and one or more decimal digits.
+   Only a complete float may take a trailing lowercase f32 or f64 suffix.
+   Thus 1.f32 and 0x1p0f32 are floats, 0x1f32 is an integer and 1f32 is
+   invalid. See HUC0 specification section 3.2.
+
    A multi-digit integer beginning with 0 is octal unless another base prefix
    is present: 0100 equals 0o100; 089 is invalid. Floating-point literals are
    unaffected. There are no ++ or -- operators.

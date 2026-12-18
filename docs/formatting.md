@@ -66,6 +66,49 @@ fn inspect(widget: Widget*) -> i32 {
 These are presentation choices, not restrictions on operator spacing.
 For example, `a+b`, `a + b`, and `a+ b` are all valid binary additions in HUC.
 
+## Unions
+
+Use the structure brace style and one `let mut` member per line.
+Put any `align` attribute after `union`. A forward declaration
+takes no attributes. See [native unions](huc0/huc0-specification.md#412-native-unions).
+
+## Enums, switches and labels
+
+Write an enum's representation after a spaced colon. Put one enumerator
+per line in a multiline declaration. Keep `::` tight and space an offset
+like ordinary arithmetic.
+
+```huc
+enum Kind : u8 {
+    end,
+    name = 1,
+    number = Kind::name + 1,
+    word = Kind::name,
+}
+```
+
+Write `switch (value)` with the opening brace on the same line.
+Indent each arm once and its body once more. A hint goes immediately
+after `case` or `else`. Put the opening brace after the last case value.
+
+```huc
+switch (kind) {
+    case Kind::word, Kind::number {
+        read_token();
+    }
+    case [unlikely] Kind::end {
+        goto done;
+    }
+}
+advance();
+label done: {}
+```
+
+Keep the colon against the label name. A short target may follow on
+the same line, as in `label retry: read();`. For a longer target put
+`label retry:` on its own line, indented like the statement it names.
+The semicolon belongs to `goto done;`. An empty target uses `{}`.
+
 ## Loop headers
 
 Keep a short C-style header on one line, with a space after each semicolon

@@ -15,12 +15,13 @@ the compiler already implements every feature.
 2. [Value semantics](value-semantics.md): construction, copying, relocation,
    assignment, and cleanup, with worked examples.
 3. [C integration](c-integration.md): C headers, types, functions, and ABI rules.
-4. [ABI](abi.md): how a value crosses a call, and a comparison with C,
-   C++, and Rust.
+4. [ABI reference](abi.md) for data layout, the native calling convention,
+   ownership across calls, result storage and the C boundary.
 5. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
    by the specification.
 6. [Programming guidelines](guidelines.md): when to use a local, how to handle
-   possibly overlapping elements, and how to avoid subtle lifetime errors.
+   possibly overlapping elements, how to avoid subtle lifetime errors, and
+   how to print jumps and switches.
 7. [Diagnostic reference](diagnostics.md) with warning and error messages,
    examples, and the locations reported in notes.
 
@@ -30,6 +31,45 @@ methods are in section 4.10, and function types are in section 4.11.
 
 All of these describe adopted design decisions. Open questions are identified
 explicitly; implementation milestones do not define different semantics.
+
+## Control flow and closed enums
+
+The design includes [restricted jumps](huc0-specification.md#732-labels-and-goto),
+[labeled loop exits](huc0-specification.md#733-labeled-loop-exits),
+[exhaustive switches](huc0-specification.md#731-switch-statements) and
+[closed enums](huc0-specification.md#411-closed-enums) with explicit
+aliases and checked offsets. These features await compiler support.
+The [guidelines](guidelines.md#8-jumps-and-switches) give advice for
+generated jumps and compare their cost.
+
+## Bits and layout
+
+[`bit_as<T>(value)`](huc0-specification.md#551-reinterpreting-bits-with-bit_as)
+keeps the bits of a fully written numeric value or array of the same
+size. For instance, `bit_as<u32>(1.0f32)` gives `0x3f800000u32`.
+The [layout queries](huc0-specification.md#674-target-layout-queries)
+`size_of<T>()`, `align_of<T>()` and `offset_of<T>(.field)` give the
+target size, required alignment and byte offset of a field. They
+require no object. Both `bit_as` and `offset_of` await compiler support.
+
+## Unions and global data
+
+A [native union](huc0-specification.md#412-native-unions) is Basic
+and starts empty. Its members share storage. The program tracks the
+live member and manages its resources. Native unions await compiler
+support. Imported C unions keep their own rules.
+
+[Constant initializers](huc0-specification.md#223-constant-initializers)
+require no startup code. They include supported symbolic addresses,
+such as `&table[3].value`, and links within the same object. The
+compiler currently implements a subset of these rules.
+
+## Comparing generated code
+
+[The cost of ownership transfer](abi-comparison.md) compares HUC0 with
+C++ and Rust, using C as a control. It separates native x86-64 Linux
+measurements from three-target models and gives
+[instructions for reproducing the counts](abi-comparison.md#132-running-the-measurements).
 
 ## A small program
 
@@ -132,7 +172,7 @@ type (specification section 4.11):
 - A function value holds no object and captures nothing.
 
 Locals always spell their type. Array counts and integer attribute arguments
-are literals. `size_of<T>()` and `align_of<T>()` remain ordinary expressions.
+are literals. `size_of`, `align_of` and `offset_of` remain ordinary expressions.
 `source_file()` and `source_line()` report where code is written
 (specification section 3.5).
 
@@ -154,5 +194,14 @@ Source examples live in [examples/](examples/):
 - [C declaration order and forward declarations](examples/c-declaration-order.huc0)
 - [Inheritance and virtual methods](examples/inheritance.huc0)
 
-These are design examples, not compiled test results. Some use illustrative
-standard-library APIs whose implementation is still pending.
+The compiler suite builds and runs all eight examples at `-O0` and `-O2`.
+Six compile directly. For `ownership` and `value-semantics`, the
+[test fixtures](../../tests/support/Programs.cpp) supply missing library
+functions and adapt the example calls in memory.
+
+After [building the compiler and tests](../../README.md#building-the-compiler),
+run just these examples from the repository root.
+
+```sh
+build/release/tests/huc_tests --filter examples/
+```
