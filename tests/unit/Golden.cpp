@@ -57,6 +57,8 @@ pub fn [callconv(c), export, noinline] add(x: i32, y: i32) -> i32 {
         auto *origins = root->getArray("origins");
         auto *instructions = root->getArray("instructions");
         CHECK(files && origins && instructions && files->size() == 2);
+        CHECK(instructions->size() == result.instructions.ranges().size());
+        size_t index = 0;
         bool addition = false;
         int64_t previous = 0;
         for (auto &element : *instructions) {
@@ -64,6 +66,12 @@ pub fn [callconv(c), export, noinline] add(x: i32, y: i32) -> i32 {
             auto begin = range.getInteger("begin").value(), end = range.getInteger("end").value();
             CHECK(previous <= begin && begin < end && uint64_t(end) <= text.size());
             previous = end;
+            auto &mapped = result.instructions.ranges()[index++];
+            CHECK(mapped.begin == uint64_t(begin) && mapped.end == uint64_t(end));
+            auto &position = *(*origins)[*range.getInteger("origin")].getAsObject();
+            CHECK(position.getInteger("begin") == mapped.site.begin);
+            CHECK(position.getInteger("end") == mapped.site.end);
+            CHECK(position.getInteger("file") == mapped.site.file.index);
             auto line = text.substr(begin, end - begin);
             CHECK(line.starts_with("  "));
             auto index = range.getInteger("origin").value();

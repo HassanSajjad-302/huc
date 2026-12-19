@@ -1,5 +1,6 @@
 #include "support/Fixture.h"
 #include "support/Programs.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
@@ -138,6 +139,90 @@ TEST(native_abi_virtual_result) {
     native_result(build.getAttributes(), 8, 16, false);
     CHECK(build.getArgOperand(0) == dispatch.getArg(0));
 }
+TEST(union_empty_storage) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.require_entry = false;
+    p.source(R"(module empty;
+struct [norelocate] Stable {
+    let data:i64;
+    fn drop(&mut self)->void{}
+}
+enum Nonzero:u8 { one=1 }
+union U {let mut first:Stable;let mut second:Nonzero;}
+union V {let mut second:Nonzero;let mut first:Stable;}
+let mut table:U[4];
+fn unused()->void { let mut u:U; let mut v:V[16]; }
+fn use()->U* { return &table[0]; }
+)");
+    CompiledIR ir(p.compile());
+    for (auto &ins : llvm::instructions(ir.get("__huc.empty::unused"))) {
+        CHECK(!ins.mayWriteToMemory());
+        CHECK(!llvm::isa<llvm::CallInst>(ins));
+    }
+    auto *table = ir.module->getNamedGlobal("__huc.empty::table");
+    CHECK(table && llvm::isa<llvm::UndefValue>(table->getInitializer()));
+    CHECK(!ir.module->getFunction("__huc.startup"));
+    CHECK(!ir.module->getFunction("__huc.shutdown"));
+}
+TEST(union_and_enum_abi) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/unions.huc0";
+    CompiledIR ir(p.compile());
+    auto &f = ir.get("__huc.native.unions::floats");
+    auto &m = ir.get("__huc.native.unions::mixed");
+    CHECK(f.getFunctionType() == ir.get("__huc.native.unions::c_floats").getFunctionType());
+    CHECK(m.getFunctionType() == ir.get("__huc.native.unions::c_mixed").getFunctionType());
+    CHECK(f.getReturnType()->isDoubleTy() && m.getReturnType()->isIntegerTy(64));
+    p.request.root = HUC_TEST_ROOT "/tests/execute/enums.huc0";
+    CompiledIR enums(p.compile());
+    CHECK(enums.get("__huc.native.enums::code").getArg(0)->getType()->isIntegerTy(8));
+    auto &decode = enums.get("__huc.native.enums::Kind::decode");
+    CHECK(decode.getReturnType()->isIntegerTy(8));
+    for (auto &i : llvm::instructions(decode))
+        CHECK((!llvm::isa<llvm::ICmpInst, llvm::SwitchInst>(i)));
+}
+TEST(switch_dispatch_weights) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.require_entry = false;
+    p.source(R"(module choice;
+fn hints(n:i32)->void {
+    switch (n) {
+        case [likely] 0, 2, 5 {}
+        case [likely] 1 {}
+        else [unlikely] {}
+    }
+}
+fn full(n:bool)->i32 {
+    switch (n) { case [likely] true {return 0;} case false {return 1;} }
+})");
+    CompiledIR ir(p.compile());
+    auto inspect = [&](const char *name, bool exhaustive) {
+        const llvm::SwitchInst *dispatch = nullptr;
+        for (auto &op : llvm::instructions(ir.get(name)))
+            if (auto *s = llvm::dyn_cast<llvm::SwitchInst>(&op)) {
+                CHECK(!dispatch);
+                dispatch = s;
+            }
+        CHECK(dispatch);
+        auto *metadata = dispatch->getMetadata(llvm::LLVMContext::MD_prof);
+        CHECK(metadata && metadata->getNumOperands() == dispatch->getNumCases() + 2);
+        auto weight = [&](unsigned n) {
+            return llvm::mdconst::extract<llvm::ConstantInt>(metadata->getOperand(n + 1))
+                ->getZExtValue();
+        };
+        if (exhaustive) {
+            CHECK(weight(0) == 0 && weight(1) > weight(2));
+            CHECK(llvm::isa<llvm::UnreachableInst>(dispatch->getDefaultDest()->getTerminator()));
+        } else {
+            CHECK(weight(0) > 0 && weight(0) < weight(4));
+            CHECK(weight(1) + weight(2) + weight(3) == weight(4));
+            CHECK(dispatch->getSuccessor(1) == dispatch->getSuccessor(3));
+            CHECK(dispatch->getSuccessor(1) != dispatch->getSuccessor(4));
+        }
+    };
+    inspect("__huc.choice::hints", false);
+    inspect("__huc.choice::full", true);
+}
 TEST(native_abi_cleanup) {
     test::Program p(OptimizationLevel::O2);
     p.request.require_entry = false;
@@ -206,19 +291,54 @@ unsigned packed_multiplies(const llvm::Function &fn) {
 }
 
 TEST(optimized_vectorization) {
-    for (auto level : {OptimizationLevel::O2, OptimizationLevel::O3}) {
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O1, OptimizationLevel::O2,
+                       OptimizationLevel::O3}) {
         test::Program p(level);
+        const bool vectorize = level >= OptimizationLevel::O2;
         p.request.require_entry = false;
         p.request.root = HUC_TEST_ROOT "/tests/abi/costs/results.huc0";
         CompiledIR results(p.compile());
-        CHECK(packed_multiplies(results.get("__huc.costs.results::scale")) == 16);
-        CHECK(packed_multiplies(results.get("__huc.costs.results::scale_unmarked")) == 16);
+        for (auto name : {"__huc.costs.results::scale", "__huc.costs.results::scale_unmarked"}) {
+            auto &fn = results.get(name);
+            CHECK(packed_multiplies(fn) == (vectorize ? 16u : 0u));
+            if (!vectorize)
+                CHECK(std::count_if(llvm::inst_begin(fn), llvm::inst_end(fn), [](auto &op) {
+                          return op.getOpcode() == llvm::Instruction::FMul;
+                      }) == 1);
+        }
 
         p.request.require_entry = true;
         p.request.root = HUC_TEST_ROOT "/tests/execute/vectorization.huc0";
         CompiledIR loop(p.compile());
-        CHECK(packed_multiplies(loop.get("__huc.native.vectorization::scale_many")) > 0);
+        auto &fn = loop.get("__huc.native.vectorization::scale_many");
+        CHECK((packed_multiplies(fn) > 0) == vectorize);
+        if (!vectorize)
+            CHECK(std::count_if(llvm::inst_begin(fn), llvm::inst_end(fn), [](auto &op) {
+                      return op.getOpcode() == llvm::Instruction::FMul;
+                  }) == 1);
     }
+}
+TEST(mixed_sign_vector_loops) {
+    test::Program program(OptimizationLevel::O2);
+    program.request.target.cpu = "haswell";
+    program.request.root = HUC_TEST_ROOT "/tests/execute/mixed-sign.huc0";
+    CompiledIR ir(program.compile());
+    for (std::string name : {"count_less", "count_reverse", "count_narrow"}) {
+        auto &fn = ir.get(name);
+        for (auto &op : llvm::instructions(fn))
+            if (auto *cmp = llvm::dyn_cast<llvm::ICmpInst>(&op))
+                CHECK(!cmp->getOperand(0)->getType()->getScalarType()->isIntegerTy(65));
+        // Vector IR alone is insufficient. An i65 comparison scalarizes
+        // on AVX2 even when the loop reduction remains vectorized.
+        auto obj = driver::execute(
+            {HUC_OBJDUMP, "-d", "--disassemble-symbols=" + name, program.options.object.string()});
+        test::success(obj);
+        CHECK(obj.message.find("vpcmpgtq") != std::string::npos);
+    }
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx2"))
+        CHECK(program.run().empty());
+#endif
 }
 TEST(optimized_handover) {
     test::Program p(OptimizationLevel::O2);
@@ -313,10 +433,12 @@ fn main()->i32{common::note(77);return 0;}
 }
 } // namespace
 
-TEST(abstract_panic) {
+TEST(abstract_fatal_error) {
     for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O2}) {
         test::Program p(level);
-        p.source(R"(module startup;
+        for (bool dropping : {false, true}) {
+            std::string source = R"(module startup;
+fn panic() -> i32 { return 7; }
 struct [virtual] Base {
     fn [abstract] show(&self) -> void;
     fn dispatch(&self) -> void { self.show(); }
@@ -327,13 +449,28 @@ struct Item : Base {
     fn [fieldwise] init(&mut self);
 }
 fn main()->i32 { let item:Item=Item(); return 0; }
-)");
-        p.compile();
-        test::success(huc::driver::link(p.options));
-        auto result = huc::driver::execute({"timeout", "10s", p.options.output.string()});
-        CHECK(result.status == 1);
-        CHECK(result.message == "HUC0 panic: abstract method startup::Base::show\n");
+)";
+            if (dropping)
+                source.replace(source.find("fn init(&mut self)"),
+                               std::string("fn init(&mut self)").size(),
+                               "fn [fieldwise] init(&mut self); fn drop(&mut self)->void");
+            p.source(std::move(source));
+            p.compile();
+            test::success(huc::driver::link(p.options));
+            auto result = huc::driver::execute({"timeout", "10s", p.options.output.string()});
+            CHECK(result.status == 1);
+            CHECK(result.message ==
+                  "HUC0 fatal runtime error: abstract method startup::Base::show\n");
+        }
     }
-    test::Fixture("fn test()->never{panic();}").expect(huc::D::err_unsupported);
+    test::Fixture("fn test()->never{panic();}").expect(huc::D::err_unknown_name);
+    test::Fixture("fn test()->void{panic(\"missing\");} fn panic(s:c8*)->void{}")
+        .expect(huc::D::err_unknown_name);
+    test::Fixture("fn test()->void{let f:fn()->void=panic;}").expect(huc::D::err_unknown_name);
+    test::Fixture("fn panic()->void{} fn test()->never{panic();}").expect(huc::D::err_fallthrough);
+    test::Fixture("fn panic(n:i32)->void{} fn test()->void{panic();}")
+        .expect(huc::D::err_call_arity);
+    test::Fixture("fn panic(n:i32)->void{} fn test()->void{panic(false);}")
+        .expect(huc::D::err_type_mismatch);
     test::Fixture("fn panic()->never{for(;;){}} fn test()->never{panic();}").valid();
 }

@@ -22,10 +22,10 @@ fn panel(x: i32, top: i32, width: i32, height: i32, ink: i32) -> void {
     line(x + 1, (top + height) * 2 - 1, width - 2, border);
 }
 
-fn button(row: i32, label: c8*, ink: i32) -> void {
-    let x: i32 = (s::w - s::length(label)) / 2;
-    s::fill(x - 3, row, s::length(label) + 6, 1, ink);
-    s::text(x, row, o::night, label);
+fn button(row: i32, caption: c8*, ink: i32) -> void {
+    let x: i32 = (s::w - s::length(caption)) / 2;
+    s::fill(x - 3, row, s::length(caption) + 6, 1, ink);
+    s::text(x, row, o::night, caption);
 }
 
 let logo: c8*[7] = [

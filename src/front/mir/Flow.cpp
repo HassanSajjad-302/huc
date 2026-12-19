@@ -46,25 +46,23 @@ void solve(Body &body) {
         States state = block.incoming;
         for (auto &op : block.instructions)
             effect(body, op, state);
-        for (auto target : {block.end.yes, block.end.no})
-            if (target) {
-                auto &succ = body.blocks[target];
-                bool changed = !succ.reachable;
-                if (!succ.reachable) {
-                    succ.incoming = state;
-                    succ.reachable = true;
-                } else {
-                    for (size_t i = 0; i < state.size(); ++i) {
-                        if (state[i] != succ.incoming[i] &&
-                            succ.incoming[i] != State::MaybeActive) {
-                            succ.incoming[i] = State::MaybeActive;
-                            changed = true;
-                        }
+        block.end.each_successor([&](BlockId target) {
+            auto &succ = body.blocks[target];
+            bool changed = !succ.reachable;
+            if (!succ.reachable) {
+                succ.incoming = state;
+                succ.reachable = true;
+            } else {
+                for (size_t i = 0; i < state.size(); ++i) {
+                    if (state[i] != succ.incoming[i] && succ.incoming[i] != State::MaybeActive) {
+                        succ.incoming[i] = State::MaybeActive;
+                        changed = true;
                     }
                 }
-                if (changed)
-                    work.push_back(target);
             }
+            if (changed)
+                work.push_back(target);
+        });
     }
 }
 // Only search for an explanation after the fixed point is known. Walk
@@ -80,9 +78,8 @@ const Instruction *cause(const Body &body, const Block &start, const Instruction
     std::map<const Block *, std::vector<const Block *>> predecessors;
     for (auto &b : body.blocks)
         if (b.reachable)
-            for (auto next : {b.end.yes, b.end.no})
-                if (next)
-                    predecessors[&body.blocks[next]].push_back(&b);
+            b.end.each_successor(
+                [&](BlockId next) { predecessors[&body.blocks[next]].push_back(&b); });
     if (start.incoming[use.dest.index] == State::MaybeActive) {
         std::deque<const Block *> pending{&start};
         std::set<const Block *> checked;
@@ -92,7 +89,7 @@ const Instruction *cause(const Body &body, const Block &start, const Instruction
             if (!checked.insert(block).second)
                 continue;
             for (auto *pred : predecessors[block]) {
-                if (pred->end.kind == End::Branch) {
+                if (pred->end.kind == End::Branch || pred->end.kind == End::Switch) {
                     branch = body.places[pred->end.condition].origin;
                     break;
                 }
@@ -159,14 +156,6 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
             continue;
         States state = bb.incoming;
         for (auto &op : bb.instructions) {
-            if (op.related && (op.code == Code::Drop || op.code == Code::DropIfActive) &&
-                (op.code == Code::Drop || state[op.dest.index] != State::Inactive)) {
-                diags
-                    .report(D::err_unsupported, op.related,
-                            {"base conversion replacing a live Advanced value",
-                             "HUC0 sections 4.10.8 and 6.3"})
-                    .explain("use a named temporary to complete the conversion before replacement");
-            }
             if (op.dest && body.places[op.dest].tracked) {
                 auto &slot = body.places[op.dest];
                 auto status = state[op.dest.index];

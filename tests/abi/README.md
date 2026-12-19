@@ -6,8 +6,9 @@ and covers 24 measurements.
 
 | Inputs | Measurements |
 |---|---|
-| [handles.huc0](costs/handles.huc0) and [buffers.huc0](costs/buffers.huc0) | The 13 call-cost rows in [ABI section 8](../../docs/huc0/abi.md#8-where-huc0-stands) and the unmarked T6 control |
-| [results.huc0](costs/results.huc0) | R1–R5 in [ABI section 6.3](../../docs/huc0/abi.md#63-the-place-of-a-result), each with and without `[result]` |
+| [handles.huc0](costs/handles.huc0) | [Small owners and pairs](../../docs/huc0/abi-comparison.md#51-x86-64-linux-compiler-results), H1–H5 and P1–P2 |
+| [buffers.huc0](costs/buffers.huc0) | [Text transfers](../../docs/huc0/abi-comparison.md#61-x86-64-linux-compiler-results), T1–T6 and the unmarked T6 control |
+| [results.huc0](costs/results.huc0) | [Result placement](../../docs/huc0/abi-comparison.md#71-x86-64-linux-compiler-results), R1–R5 with and without `[result]` |
 
 ## Run
 
@@ -27,13 +28,13 @@ changes cancel each other out within one row.
 
 ### Standalone use
 
-Copy [measure.mjs](measure.mjs) and the [costs](costs) directory together.
-Use Node.js 22, an x86-64 Linux HUC0 compiler, and `llvm-objdump`. The
+Copy [measure.py](measure.py) and the [costs](costs) directory together.
+Use Python 3.8 or later, an x86-64 Linux HUC0 compiler and `llvm-objdump`. The
 measurements require no link step, other language compilers or LLVM
 source tree. From the directory containing the script, run
 
 ```sh
-node measure.mjs --huc /path/to/huc --objdump /path/to/llvm-objdump --check
+python3 measure.py --huc /path/to/huc --objdump /path/to/llvm-objdump --check
 ```
 
 The default tool names on `PATH` are `huc` and `llvm-objdump`. Override them
@@ -85,10 +86,11 @@ The runner never rewrites the baseline.
 [Code generation tests](../unit/CodeGen.cpp) check the native register
 and address conventions, cleanup in H4 and T2, and direct forwarding in
 T6 and R5. An indirect native result travels through an ordinary first
-pointer parameter. The tests inspect its attributes at definitions,
-direct calls, calls through function values and virtual dispatch. They
-also check for packed multiplies without fast-math flags at `-O2` and
-`-O3`.
+pointer parameter. The tests check that definitions, direct calls, calls
+through function values and virtual dispatch agree on the
+[storage guarantees](../../docs/huc0/abi.md#53-storage-for-an-indirect-result).
+They also check for packed multiplies under strict floating-point rules
+at both `-O2` and `-O3`.
 
 The [result tests](results.huc0) import the measured HUC0 functions
 and link [separate helper definitions](results.c) at `-O0` and `-O2`.
@@ -100,5 +102,7 @@ short ranges, scalar tails, in-place operations and overlapping buffers.
 
 The [boundary fixture](boundary.huc0) passes the same three-word record
 through direct and indirect HUC calls and a separately compiled C function.
-The C call retains the platform's `sret` and `byval` attributes. Runtime
-tests cover both `-O0` and `-O2`.
+For the C call on x86-64 Linux, the caller puts an argument copy on the
+stack and the callee returns the supplied result address in `rax`. The
+native call passes the argument by address and the callee need not
+return the destination address. Runtime tests cover `-O0` and `-O2`.

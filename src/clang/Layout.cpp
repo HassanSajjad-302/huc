@@ -18,6 +18,10 @@ void alignment(ASTContext &ctx, clang::Decl *decl, unsigned align) {
 }
 } // namespace
 
+bool Session::char_is_signed() const {
+    return impl_->units.front()->ci->getASTContext().CharTy->isSignedIntegerType();
+}
+
 TypeId Session::scalar(Kind kind, unsigned size) {
     auto &unit = *impl_->units.front();
     auto &ctx = unit.ci->getASTContext();
@@ -50,11 +54,12 @@ TypeId Session::scalar(Kind kind, unsigned size) {
 
 // Generate a record description in the AST, without compiling any synthetic
 // C source. Clang owns the target's bit allocation and ABI classification.
-TypeId Session::record(std::span<const MemberLayout> fields, unsigned pack, unsigned align) {
+TypeId Session::record(std::span<const MemberLayout> fields, unsigned pack, unsigned align,
+                       bool is_union) {
     auto &unit = *impl_->units.front();
     auto &ctx = unit.ci->getASTContext();
-    auto *decl =
-        RecordDecl::Create(ctx, TagTypeKind::Struct, ctx.getTranslationUnitDecl(), {}, {}, nullptr);
+    auto *decl = RecordDecl::Create(ctx, is_union ? TagTypeKind::Union : TagTypeKind::Struct,
+                                    ctx.getTranslationUnitDecl(), {}, {}, nullptr);
     decl->startDefinition();
     if (pack)
         decl->addAttr(MaxFieldAlignmentAttr::CreateImplicit(ctx, pack * 8));

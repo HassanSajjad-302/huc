@@ -1,6 +1,7 @@
 #include "huc/front/Mir.h"
 #include <bit>
 #include <deque>
+#include <set>
 #include <sstream>
 
 namespace huc::mir {
@@ -82,25 +83,24 @@ void verify_cleanup(const Body &body, const Program &p) {
                     require(!(state[j] & Active), bb.end.span, "missing cleanup at return");
             }
         }
-        for (auto to : {bb.end.yes, bb.end.no})
-            if (to) {
-                auto &next = seen[to.index];
-                // A body with no places still has a well-defined fixed point.
-                bool changed = !reached[to.index];
-                if (changed) {
-                    next = state;
-                    reached[to.index] = true;
-                } else
-                    for (size_t j = 0; j < state.size(); ++j) {
-                        auto bits = next[j] | state[j];
-                        if (bits != next[j]) {
-                            changed = true;
-                            next[j] = bits;
-                        }
+        bb.end.each_successor([&](BlockId to) {
+            auto &next = seen[to.index];
+            // A body with no places still has a well-defined fixed point.
+            bool changed = !reached[to.index];
+            if (changed) {
+                next = state;
+                reached[to.index] = true;
+            } else
+                for (size_t j = 0; j < state.size(); ++j) {
+                    auto bits = next[j] | state[j];
+                    if (bits != next[j]) {
+                        changed = true;
+                        next[j] = bits;
                     }
-                if (changed)
-                    queue.push_back(to);
-            }
+                }
+            if (changed)
+                queue.push_back(to);
+        });
     }
 }
 
@@ -190,6 +190,11 @@ void verify_op(const Instruction &op, const Body &body, const Program &p) {
                 "projection outside parent");
         break;
     }
+    case Code::BitCast:
+        require(p.types.bit_castable(dest) && p.types.bit_castable(type(op.left)) &&
+                    t.size == p.types[type(op.left)].size,
+                op.span, "invalid bit reinterpretation");
+        break;
     case Code::Binary:
         require(!p.types[type(op.right)].aggregate(), op.span, "invalid binary operand");
         [[fallthrough]];
@@ -224,12 +229,13 @@ void verify_op(const Instruction &op, const Body &body, const Program &p) {
 }
 
 constexpr const char *names[] = {
-    "live",       "use",        "conflict",  "begin_store",    "check_owner",  "activate",
-    "deactivate", "set_active", "dead",      "drop_if_active", "drop",         "guarded_drop",
-    "relocate",   "copy",       "const",     "string",         "function",     "zero",
-    "unary",      "binary",     "convert",   "address",        "deref",        "field",
-    "index",      "call",       "set_table", "read_table",     "restore_table"};
-constexpr const char *ends[] = {"open", "goto", "branch", "return", "unreachable", "fallthrough"};
+    "live",       "use",        "conflict",  "begin_store",    "check_owner",   "activate",
+    "deactivate", "set_active", "dead",      "drop_if_active", "drop",          "guarded_drop",
+    "relocate",   "copy",       "const",     "string",         "function",      "zero",
+    "unary",      "binary",     "convert",   "address",        "deref",         "field",
+    "index",      "call",       "set_table", "read_table",     "restore_table", "bit_as"};
+constexpr const char *ends[] = {"open",        "goto",        "branch", "return",
+                                "unreachable", "fallthrough", "switch"};
 } // namespace
 void verify(const Body &body, const Program &p) {
     require(body.blocks.size() > 0, body.span, "empty function");
@@ -249,6 +255,34 @@ void verify(const Body &body, const Program &p) {
         if (end.kind == End::Branch)
             require(end.no.index < body.blocks.size() && end.condition.index < body.places.size(),
                     end.span, "invalid conditional");
+        if (end.kind == End::Switch) {
+            require(end.condition.index < body.places.size() && !end.arms.empty() && !end.no &&
+                        (!end.yes || end.yes.index < body.blocks.size()),
+                    end.span, "invalid switch");
+            auto &t = p.types[body.places[end.condition].type];
+            require(t.kind == front::Kind::Enum || t.kind == front::Kind::Integer ||
+                        t.kind == front::Kind::Bool,
+                    end.span, "invalid switch type");
+            std::set<uint64_t> values;
+            for (auto &arm : end.arms) {
+                require(arm.target.index < body.blocks.size() && !arm.values.empty(), end.span,
+                        "invalid switch arm");
+                for (auto n : arm.values) {
+                    bool valid = t.kind == front::Kind::Enum   ? t.enumerators.contains(n)
+                                 : t.kind == front::Kind::Bool ? n <= 1
+                                                               : n <= t.mask();
+                    require(valid && values.insert(n).second, end.span, "invalid switch case");
+                }
+            }
+            if (!end.yes) {
+                bool exhaustive =
+                    t.kind == front::Kind::Enum   ? values.size() == t.enumerators.size()
+                    : t.kind == front::Kind::Bool ? values.size() == 2
+                                                  : t.size < 8 && values.size() == t.mask() + 1;
+                require(exhaustive, end.span, "incomplete switch");
+            }
+        } else
+            require(end.arms.empty(), end.span, "unexpected switch arms");
         for (auto &op : block.instructions) {
             for (auto place : {op.dest, op.left, op.right})
                 if (place)
@@ -309,9 +343,17 @@ std::string Body::dump(const Program &p) const {
         }
         out << "  " << ends[static_cast<int>(b.end.kind)];
         format(b.end.condition);
-        for (auto to : {b.end.yes, b.end.no})
-            if (to)
-                out << " bb" << to.index;
+        if (b.end.kind == End::Switch) {
+            for (auto &arm : b.end.arms) {
+                out << " case";
+                for (auto value : arm.values)
+                    out << " " << value;
+                out << " -> bb" << arm.target.index;
+            }
+            if (b.end.yes)
+                out << " else -> bb" << b.end.yes.index;
+        } else
+            b.end.each_successor([&](BlockId to) { out << " bb" << to.index; });
         out << '\n';
     }
     return out.str();

@@ -84,6 +84,12 @@ struct Expr {
     TokenKind literal = TokenKind::Invalid;
     bool parenthesized = false;
 };
+struct SwitchArm {
+    Span span;
+    Attributes attributes;
+    std::vector<ExprId> values; // Empty only on the final else arm.
+    StmtId body;
+};
 struct Stmt {
     enum Kind {
         Block,
@@ -96,6 +102,8 @@ struct Stmt {
         Drop,
         Break,
         Continue,
+        Goto,
+        Switch,
         Error
     } kind = Error;
     Span span;
@@ -105,7 +113,8 @@ struct Stmt {
     std::vector<StmtId> statements;
     std::vector<ExprId> updates;
     Attributes attributes, else_attributes;
-    Name root;
+    Name root, label;
+    std::vector<SwitchArm> arms;
 };
 struct InitEntry {
     Name field; // empty for the base initializer
@@ -128,6 +137,9 @@ struct Decl {
         Field,
         Parameter,
         Variable,
+        Enum,
+        Enumerator,
+        Union,
         Error
     } kind = Error;
     Span span;

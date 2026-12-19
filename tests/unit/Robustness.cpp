@@ -41,6 +41,22 @@ fn main() -> i32 {
                       "fn f()->void { (old ); }", "fn f()->void { let a: i32; drop x; }"})
         analyze("module editing;\n" + std::string(tail));
 }
+TEST(incomplete_control_and_data) {
+    std::string source = R"(module editing;
+enum Tag:u8{empty,active,other=Tag::active+1,ready=Tag::active}
+union Value{let mut a:i32;let mut b:f32;}
+struct Box{let mut tag:Tag;let mut data:Value;}
+let offset:usize=offset_of<Box>(.data.a);
+fn read(p:Box*)->i32 {
+    label again: switch(p->tag) {
+        case Tag::empty { return 0; }
+        case Tag::ready { return bit_as<i32>(p->data.b); }
+        else { goto again; }
+    }
+})";
+    for (size_t i = 0; i <= source.size(); i += 3)
+        analyze(source.substr(0, i));
+}
 TEST(parser_mutation) {
     std::mt19937 random(0x42ee);
     auto source = test::read(HUC_TEST_ROOT "/docs/huc0/examples/assignment-order.huc0");

@@ -1,0 +1,104 @@
+module native.constant_data;
+
+extern "C" {
+    enum { row_index = 3 };
+    struct Pair { int tag; long value; };
+    struct Pair foreign_table[2] = {{7, 9}, {20, 42}};
+}
+
+struct Entry {
+    let mut tag: u8;
+    let mut value: u32;
+    fn [fieldwise] init(&mut self);
+}
+struct Node {
+    let next: mut Node*;
+    fn [fieldwise] init(&mut self, next: mut Node*);
+}
+struct [base] Base {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self);
+}
+struct Child : Base {
+    let mut x: i32;
+    fn [fieldwise] init(&mut self);
+}
+enum Kind : u8 { end, name, word = Kind::name, number }
+struct Config {
+    let code: u32;
+    let mut length: u64 = as<u64>(255u8 + 1u8);
+    let mut pointer: mut u32*;
+    fn [fieldwise] init(&mut self, code: u8, pointer: mut u32*);
+}
+
+fn [noinline] read_index() -> i32 { return 100; }
+let mut x: u32;
+struct Full {
+    let [bits(64)] address: usize;
+    fn [fieldwise] init(&mut self, address: usize);
+}
+let address: usize = ptr_as<usize>(&x);
+let stored: Full = Full(ptr_as<usize>(&x));
+let next: usize = ptr_as<usize>(&x) + 8usize;
+let unchanged: u64 = ptr_as<usize>(&x);
+let restored: mut u32* = ptr_as<mut u32*>(as<usize>(as<i64>(ptr_as<usize>(&x))));
+let before_end: bool = &x < (&x + 1);
+let mut table: Entry[4];
+let row: mut Entry* = &table[c::row_index];
+let cell: mut u32* = &(&table[0] + 3)->value;
+let end: mut Entry* = &table[4];
+let count: isize = &table[4] - &table[2];
+let stride: usize = ptr_as<usize>(&table[1]) - ptr_as<usize>(&table[0]);
+let increasing: bool = ptr_as<usize>(&table[0]) < ptr_as<usize>(&table[1]);
+let cast: mut u32* = ptr_as<mut u32*>(ptr_as<usize>(&table[3].value));
+let absolute: mut u32* = ptr_as<mut u32*>(0x40000000usize);
+let unrelated: bool = &x != &table[1].value;
+let muted: u32* = as<u32*>(&table[3].value);
+let foreign: mut i64* = &c::foreign_table[1].value;
+let mut child: Child;
+let inherited: mut i32* = &child.n;
+let mut grid: u32[4][2];
+let edge: mut u32* = &grid[1][4];
+let part: c8* = &"huc0"[2];
+let mut sentinel: Node = Node(&sentinel);
+let mut ring: Node[2] = [Node(&ring[1]), Node(&ring[0])];
+let config: Config = Config(255, &table[1 + 2].value);
+let choice: i32 = ((7i32 / 2i32) == 3) ? 42 : read_index();
+let logic: bool = true || read_index() != 0;
+let skipped: bool = false && (2147483647i32 + 1i32 != 0);
+let safe: u8 = true ? 1 : as<u8>(256.0);
+let empty: mut u32* = false ? &grid[2][3] : null;
+let tag: Kind = enum_as<Kind>(1u8 + 1u8);
+let code: u8 = as<u8>(Kind::word);
+let pattern: u32 = bit_as<u32>(-bit_as<f32>(0x7f812345u32));
+let bytes: u8[2][2] = bit_as<u8[2][2]>(0x01020304u32);
+let word: u32 = bit_as<u32>([1u16, 2u16]);
+let zero: u64 = bit_as<u64>(-0.0);
+let minus_inf: f64 = 1.0 / -0.0;
+let rounded: f64 = 16777217.0f32;
+let narrowed: i8 = as<i8>(255u8);
+let modulo: u8 = as<u8>(-1);
+let truncated: i32 = as<i32>(-3.9);
+let fractions: u8[2] = [as<u8>(-0.75), as<u8>(255.99)];
+let signed_less: bool = -1i64 < 0xffffffffffffffffu64;
+
+fn main() -> i32 {
+    if (address != ptr_as<usize>(&x) || next - address != 8 || !before_end) { return 1; }
+    if (unchanged != address || restored != &x || stored.address != address) { return 13; }
+    let base: usize = ptr_as<usize>(&table);
+    if (ptr_as<usize>(row) - base != 24 || ptr_as<usize>(cell) - base != 28
+        || ptr_as<usize>(end) - base != 32 || count != 2) { return 2; }
+    if (stride != 8 || !increasing) { return 14; }
+    if (cast != cell || ptr_as<usize>(absolute) != 0x40000000 || !unrelated || muted != cell) { return 3; }
+    if (*foreign != 42 || inherited != &child.n || edge != &grid[1][0] + 4 || *part != 'c') { return 4; }
+    let copied: Node[2] = ring;
+    if (sentinel.next != &sentinel || copied[0].next != &ring[1] || copied[1].next != &ring[0]) { return 5; }
+    if (config.code != 255 || config.length != 0 || config.pointer != cell) { return 6; }
+    if (choice != 42 || !logic || skipped || safe != 1 || empty != null) { return 7; }
+    if (tag != Kind::number || code != 1 || pattern != 0xff812345) { return 8; }
+    if (bytes[1][1] != 1 || bytes[0][0] != 4 || word != 0x00020001u32) { return 9; }
+    if (zero != 0x8000000000000000u64 || bit_as<u64>(minus_inf) != 0xfff0000000000000u64) { return 10; }
+    if (rounded != 16777216.0 || narrowed != -1 || modulo != 255 || truncated != -3) { return 11; }
+    if (fractions[0] != 0 || fractions[1] != 255 || !signed_less) { return 12; }
+    return 0;
+}

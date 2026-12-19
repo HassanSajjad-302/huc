@@ -73,7 +73,7 @@ bool Analyzer::read_after(ExprId id, const Path &dest, const std::string &name, 
     if (std::any_of(ready.begin(), ready.end(),
                     [&](const Path &field) { return field.contains(source); }))
         return false;
-    if (dest.contains(source)) {
+    if (dest.replaces(source)) {
         auto code = init   ? D::warn_init_at_read
                     : take ? D::warn_take_after_drop
                            : D::warn_read_after_drop;

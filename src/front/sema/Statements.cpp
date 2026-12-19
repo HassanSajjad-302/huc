@@ -24,7 +24,11 @@ void Checker::check_variable(DeclId key, bool global) {
                       {types[types[fn.type].signature.result].name});
     }
     require_object(t, decl.name.span, global ? "global" : "local");
-    // Do not put the new name into scope while resolving its initializer.
+    // A global may refer to its own storage when forming an address.
+    // Local lookup still sees the outer binding until initialization ends.
+    SymbolId id;
+    if (global)
+        id = declare(key, SymbolKind::Global, t);
     if (decl.value) {
         requirements[decl.value.index] = tree.types[decl.type].span;
         transfer(decl.value, t);
@@ -34,7 +38,8 @@ void Checker::check_variable(DeclId key, bool global) {
         else
             check_default(t, decl.name.span);
     }
-    auto id = declare(key, global ? SymbolKind::Global : SymbolKind::Local, t);
+    if (!global)
+        id = declare(key, SymbolKind::Local, t);
     symbols[id].attrs = a;
     auto check_alignment = [this, id] {
         auto &s = symbols[id];
@@ -72,6 +77,7 @@ void Checker::statement(StmtId id, bool scope) {
     case Stmt::Block:
         if (scope)
             scopes.emplace_back();
+        collect_labels(id);
         for (auto child : s.statements)
             statement(child);
         if (scope)
@@ -80,6 +86,10 @@ void Checker::statement(StmtId id, bool scope) {
     case Stmt::Binding:
         check_variable(s.binding);
         info.symbol = p.binding(s.binding);
+        // A for initializer has a scope of its own outside the body.
+        if (scopes.back().declarations.empty())
+            scopes.back().declarations.push_back(s.binding);
+        ++scopes.back().seen;
         break;
     case Stmt::If:
         info.attrs = attributes(s.attributes, On::Branch);
@@ -101,15 +111,18 @@ void Checker::statement(StmtId id, bool scope) {
             expression(e);
             p.expr(e).transfer = Transfer::Discard;
         }
-        ++loops;
+        loops.push_back(id);
         statement(s.body);
-        --loops;
+        loops.pop_back();
         scopes.pop_back();
         break;
+    case Stmt::Switch:
+        switch_statement(id);
+        break;
+    case Stmt::Goto:
     case Stmt::Break:
     case Stmt::Continue:
-        if (!loops)
-            d.report(D::err_loop_control, s.span, {s.kind == Stmt::Break ? "break" : "continue"});
+        jump(id);
         break;
     case Stmt::Return: {
         auto &f = symbols[function];
@@ -158,72 +171,4 @@ void Checker::statement(StmtId id, bool scope) {
     }
 }
 
-bool Checker::constant_default(TypeId id) const {
-    auto &t = types[id];
-    if (t.advanced)
-        return false;
-    if (t.kind == Kind::Array)
-        return constant_default(t.element);
-    if (t.kind != Kind::Record || t.foreign)
-        return true;
-    auto init = p.default_init(id);
-    return init && constant_init(init);
-}
-bool Checker::constant_init(SymbolId id) const {
-    auto &f = symbols[id];
-    auto &t = types[f.owner];
-    if (t.advanced || !f.attrs.fieldwise)
-        return false;
-    for (auto &init : f.initializers) {
-        if (init.parameter)
-            continue;
-        auto field = init.field ? symbols[init.field].type : t.base;
-        if (init.value ? !is_constant(init.value) : !constant_default(field))
-            return false;
-    }
-    return true;
-}
-bool Checker::is_constant(ExprId id) const {
-    auto &h = p.expr(id);
-    auto &e = tree.exprs[id];
-    switch (h.op) {
-    case Op::Value:
-    case Op::String:
-    case Op::Function:
-    case Op::Layout:
-        return true;
-    case Op::Address: {
-        auto &arg = p.expr(e.args[0]);
-        return arg.symbol && symbols[arg.symbol].kind == SymbolKind::Global;
-    }
-    case Op::Cast: {
-        auto &child = p.expr(e.args.front());
-        return types[h.type].callable() &&
-               (child.op == Op::Function || (child.op == Op::Value && child.type == h.type));
-    }
-    case Op::Construct:
-        if (!constant_init(h.symbol))
-            return false;
-        return std::all_of(e.args.begin() + 1, e.args.end(),
-                           [&](auto arg) { return is_constant(arg); });
-    case Op::Old:
-    case Op::Array:
-    case Op::Binary:
-    case Op::Unary:
-        return std::all_of(e.args.begin(), e.args.end(),
-                           [&](auto arg) { return is_constant(arg); });
-    default:
-        return false;
-    }
-}
-
-void Checker::check_global_initializers() {
-    for (auto id : p.globals) {
-        auto &g = symbols[id];
-        auto value = p.definition(id).value;
-        g.constant = g.attrs.noinit || (value ? is_constant(value) : constant_default(g.type));
-        if (!p.entry && (!g.constant || types[g.type].advanced))
-            d.report(D::err_global_startup, g.span, {g.name, !g.constant ? "startup" : "shutdown"});
-    }
-}
 } // namespace huc::front

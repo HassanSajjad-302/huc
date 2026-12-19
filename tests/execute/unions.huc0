@@ -1,0 +1,99 @@
+module native.unions;
+extern "C" {
+    union FloatUnion { float narrow; double wide; };
+    union MixedUnion { double wide; long number; };
+}
+
+let mut drops: i32;
+struct Text {
+    let size: i32;
+    fn [fieldwise] init(&mut self, size: i32);
+    fn drop(&mut self) -> void { drops += self.size; }
+}
+union Payload;
+fn display(p: Payload*) -> i32;
+union Payload {
+    let mut text: Text;
+    let mut code: i32;
+    let mut bytes: u8[8];
+}
+fn [noinline] display(p: Payload*) -> i32 { return p->code; }
+union Nested {
+    let mut payload: Payload;
+    let mut count: u64;
+}
+union [align(16)] Aligned {
+    let mut bytes: u8[17];
+    let mut payload: Payload;
+}
+union Floats {
+    let mut narrow: f32;
+    let mut wide: f64;
+}
+union Mixed {
+    let mut wide: f64;
+    let mut number: i64;
+}
+struct [pack(1)] Packed {
+    let mut tag: u8;
+    let mut data: Mixed;
+    fn [fieldwise] init(&mut self);
+}
+struct [nocopy] Value {
+    let has_text: bool;
+    let mut data: Payload;
+    fn init(&mut self, code: i32) : has_text = false { self.data.code = code; }
+    fn init(&mut self, mut text: Text) : has_text = true {
+        init_at(&self.data.text, text);
+    }
+    fn drop(&mut self) -> void {
+        if (self.has_text) { drop_at(&self.data.text); }
+    }
+}
+fn [noinline] wrap(mut value: Value) -> Value { return value; }
+fn [noinline] read(v: Value) -> i32 {
+    return v.has_text ? v.data.text.size : v.data.code;
+}
+fn [noinline] ignore(p: Payload) -> void {}
+fn [noinline] floats(x: Floats) -> Floats { return x; }
+fn [noinline] mixed(x: Mixed) -> Mixed { return x; }
+fn [noinline] c_floats(x: c::union_FloatUnion) -> c::union_FloatUnion { return x; }
+fn [noinline] c_mixed(x: c::union_MixedUnion) -> c::union_MixedUnion { return x; }
+let mut global: Nested[2];
+
+fn main() -> i32 {
+    if (align_of<Aligned>() != 16 || size_of<Aligned>() != 32) { return 1; }
+    if (size_of<Payload>() != 8 || offset_of<Nested>(.payload.bytes) != 0) { return 2; }
+    let mut n: Nested;
+    n.payload.code = 42;
+    let first: Nested = n;
+    n.count = 1;
+    if (display(&first.payload) != 42) { return 3; }
+    global[1].payload.bytes[1] = 22;
+    global[1].payload.bytes[2] = 20;
+    let array: Nested[2] = global;
+    if (array[1].payload.bytes[1] + array[1].payload.bytes[2] != 42) { return 4; }
+    let [noinit] mut tmp: Payload;
+    tmp.[active] = true;
+    init_at(&tmp.text, Text(7));
+    ignore(tmp);
+    if (drops != 0) { return 5; }
+    drop_at(&tmp.text);
+    if (drops != 7) { return 6; }
+    if (read(wrap(Value(Text(10)))) != 10 || drops != 17) { return 7; }
+    if (read(Value(3)) != 3 || drops != 17) { return 8; }
+    let mut p: Packed;
+    p.data.number = 123;
+    if (p.data.number != 123 || offset_of<Packed>(.data.number) != 1) { return 9; }
+    let mut f: Floats;
+    f.wide = 0.5;
+    let mut m: Mixed;
+    m.number = 77;
+    if (floats(f).wide != 0.5 || mixed(m).number != 77) { return 10; }
+    let mut cf: c::union_FloatUnion;
+    let mut cm: c::union_MixedUnion;
+    cf.wide = 0.5;
+    cm.number = 77;
+    if (c_floats(cf).wide != 0.5 || c_mixed(cm).number != 77) { return 11; }
+    return 0;
+}

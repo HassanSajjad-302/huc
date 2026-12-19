@@ -10,7 +10,8 @@ constexpr auto words = std::to_array<std::string_view>(
     {"module", "pub",    "import",   "fn",      "type", "impl",  "struct", "let",
      "mut",    "self",   "this",     "extern",  "init", "copy",  "take",   "old",
      "drop",   "break",  "continue", "return",  "if",   "else",  "for",    "while",
-     "as",     "ptr_as", "align_of", "size_of", "true", "false", "null"});
+     "as",     "ptr_as", "align_of", "size_of", "true", "false", "null",   "union",
+     "enum",   "switch", "case",     "label",   "goto"});
 constexpr auto builtins =
     std::to_array<std::string_view>({"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64",
                                      "usize", "c8", "bool", "f32", "f64", "void", "never"});
@@ -148,7 +149,10 @@ class Lexer {
             if (alpha(ch) || digit(ch) < 10) {
                 ++pos;
                 bool exp = hex ? (ch == 'p' || ch == 'P') : (ch == 'e' || ch == 'E');
-                if (exp && (peek() == '+' || peek() == '-'))
+                // A sign can follow an exponent marker only after a
+                // significand. Keep the operator in e.g. 1usize+2.
+                if (exp && (peek() == '+' || peek() == '-') && pos > start + 1 &&
+                    (digit(source[pos - 2]) < (hex ? 16 : 10) || source[pos - 2] == '.'))
                     ++pos;
             } else if (ch == '.')
                 ++pos;

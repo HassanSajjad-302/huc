@@ -1,0 +1,85 @@
+module native.controls;
+let mut drops: i32;
+let mut visits: i32;
+struct [norelocate] Fixed {
+    let mut home: Fixed*;
+    let n: i32;
+    fn init(&mut self, n: i32) : n = n { self.home = &self; }
+    fn drop(&mut self) -> void { drops += 1; }
+}
+fn [noinline] make(tag: i32) -> Fixed {
+    let [noinit, result] r: Fixed;
+    switch (tag) {
+        case 1, 2 { r = Fixed(42); }
+        case 3 { r = Fixed(17); }
+        else { r = Fixed(-1); }
+    }
+    return r;
+}
+fn [noinline] escape() -> Fixed {
+    {
+        let [result] r: Fixed = Fixed(1);
+        goto done;
+    }
+    label done: return Fixed(5);
+}
+fn [noinline] header() -> Fixed {
+    let mut i: i32;
+    label outer: for (; i < 2; i += 1) {
+        for (let [result] record: Fixed = Fixed(i); ; ) {
+            if (i == 0) { continue outer; }
+            return record;
+        }
+    }
+    return Fixed(-1);
+}
+fn update(i: mut usize*, n: mut i32*) -> void { *i += 1; *n += 1; }
+fn grid() -> bool {
+    let mut outer: i32;
+    let mut inner: i32;
+    label rows: for (let mut r: usize = 0; r < 4; update(&r, &outer)) {
+        for (let mut c: usize = 0; c < 2; update(&c, &inner)) {
+            let index: i32 = as<i32>(2 * r + c);
+            visits = visits * 10 + index + 1;
+            switch (index) {
+                case 0 { continue rows; }
+                case 4 { break rows; }
+                else {}
+            }
+        }
+    }
+    return outer == 2 && inner == 2 && visits == 1345;
+}
+
+fn while_grid() -> bool {
+    let mut r: i32;
+    label rows: while (r < 4) {
+        r += 1;
+        for (let mut c: i32 = 0; c < 2; c += 1) {
+            visits = visits * 10 + r;
+            if (r == 1) { continue rows; }
+            if (r == 3) { break rows; }
+        }
+    }
+    return visits == 1223;
+}
+fn main() -> i32 {
+    {
+        let a: Fixed = make(1);
+        let b: Fixed = make(3);
+        let c: Fixed = make(0);
+        if (a.n != 42 || b.n != 17 || c.n != -1) { return 1; }
+        if (a.home != &a || b.home != &b || c.home != &c || drops != 0) { return 2; }
+    }
+    if (drops != 3) { return 3; }
+    {
+        let a: Fixed = escape();
+        if (a.n != 5 || a.home != &a || drops != 4) { return 4; }
+        let b: Fixed = header();
+        if (b.n != 1 || b.home != &b || drops != 5) { return 5; }
+    }
+    if (drops != 7 || !grid()) { return 6; }
+    visits = 0;
+    if (!while_grid()) { return 7; }
+    return 0;
+}

@@ -1,4 +1,6 @@
 #include "support/Programs.h"
+#include <atomic>
+#include <thread>
 
 using namespace huc;
 TEST(analysis_overlay_revision) {
@@ -30,6 +32,11 @@ TEST(analysis_cancellation) {
     source.request_stop();
     auto snapshot = huc0_analyze(request);
     CHECK(snapshot.cancelled() && !snapshot.succeeded());
+    CHECK(!snapshot.type_at(FileId{0}, 0));
+    CHECK(!snapshot.symbol_at(FileId{0}, 0));
+    CHECK(snapshot.declarations(FileId{0}).empty());
+    CHECK(!snapshot.layout_at(FileId{0}, 0));
+    CHECK(!snapshot.control_flow_at(FileId{0}, 0));
 }
 TEST(compiler_reproducibility) {
     test::Program p(OptimizationLevel::O2);
@@ -98,4 +105,78 @@ pub fn read(x:i32)->i32 { return c::coefficient*x; })";
     CHECK(next.revision() == 52 && first.revision() == 51);
     CHECK(graph.c_files[0].digest != next.dependencies().c_files.at(0).digest);
     CHECK(graph.modules[0].digest == next.dependencies().modules[0].digest);
+}
+
+TEST(analysis_new_names) {
+    AnalysisRequest r{.root = "app.huc0"};
+    auto &src = r.overlays[r.root];
+    src = R"(module app;
+import core as api;
+struct Frame;
+let off:usize=offset_of<Frame>(.cell.value);
+struct Frame {let cell:api::Cell;}
+fn run(tag:api::Kind)->i32{
+    let done:i32=3;
+    goto done;
+    label done: switch(tag){
+        case api::Kind::on { return done; }
+        case api::Kind::off { return 0; }
+    }
+}
+fn call()->i32{return api::panic();}
+)";
+    auto &lib = r.overlays["core.huc0"];
+    lib = R"(module core;
+pub enum Kind:u8{off,on}
+pub union Cell{let mut value:i32;}
+pub fn panic()->i32{return 7;}
+)";
+    auto snapshot = huc0_analyze(r);
+    test::valid(snapshot);
+    auto file = snapshot.sources().find(r.root).value();
+    auto other = snapshot.sources().find("core.huc0").value();
+    auto label = snapshot.symbol_at(file, src.find("done;")).value();
+    CHECK(label.declaration.begin == src.find("done: switch"));
+    CHECK(snapshot.references(file, label.declaration.begin).size() == 2);
+    CHECK(snapshot.symbol_at(file, src.rfind("done;"))->declaration.begin == src.find("done:i32"));
+    auto member = snapshot.symbol_at(file, src.find("value")).value();
+    CHECK(member.definition.file == other && member.definition.begin == lib.find("value"));
+    auto tag = snapshot.symbol_at(file, src.find("on {")).value();
+    CHECK(tag.definition.file == other && tag.definition.begin == lib.find("on}"));
+    CHECK(snapshot.type_at(file, src.find("on {")).value() == "Kind");
+    CHECK(snapshot.type_at(file, src.find("offset_of")).value() == "usize");
+    CHECK(snapshot.symbol_at(file, src.find("panic"))->definition.file == other);
+    CHECK(snapshot.syntax_dump().find("switch") != std::string::npos);
+    CHECK(snapshot.mir_dump().find("switch") != std::string::npos);
+}
+
+TEST(analysis_shared_snapshot) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/debug/choices.huc0";
+    auto result = p.compile();
+    const auto file = result.analysis.sources().find(p.request.root).value();
+    auto &source = *result.analysis.sources()[file].buffer;
+    auto here = static_cast<uint32_t>(source.find("return v;"));
+    auto tag = static_cast<uint32_t>(source.find("Kind"));
+    auto use = static_cast<uint32_t>(source.find("->integer")) + 2;
+    std::atomic<unsigned> successes{0};
+    {
+        std::vector<std::jthread> readers;
+        for (unsigned i = 0; i < 8; ++i) {
+            readers.emplace_back([&, snapshot = result.analysis, map = result.instructions] {
+                for (int n = 0; n < 20; ++n) {
+                    auto matches = map.for_source({file, here, here + 9});
+                    auto symbol = snapshot.symbol_at(file, use);
+                    auto layout = snapshot.layout_at(file, tag);
+                    auto flow = snapshot.control_flow_at(file, here);
+                    if (matches.empty() || map.at(matches[0].begin) != matches[0] || !symbol ||
+                        symbol->name != "integer" || !layout || layout->size != 1 || !flow ||
+                        flow->function.name != "inspect")
+                        return;
+                }
+                ++successes;
+            });
+        }
+    }
+    CHECK(successes == 8);
 }

@@ -38,6 +38,24 @@ Span UnitState::location(SourceLocation loc) const {
     return place;
 }
 
+// Only report a declaration range when the actual name is present in
+// the HUC buffer. A header inclusion or a macro expansion may instead
+// have a useful diagnostic position but no editable identifier here.
+static Span identifier(const Sources &sources, const UnitState &unit, const NamedDecl *decl) {
+    if (!decl->getIdentifier() || decl->getLocation().isMacroID())
+        return {};
+    auto span = unit.location(decl->getLocation());
+    auto name = decl->getName();
+    if (!span || !name.size())
+        return {};
+    auto &buffer = *sources[span.file].buffer;
+    if (span.begin > buffer.size() ||
+        !std::string_view(buffer).substr(span.begin).starts_with(name.str()))
+        return {};
+    span.end = span.begin + name.size();
+    return span;
+}
+
 static std::string key(const NamedDecl *nd) {
     auto name = nd->getNameAsString();
     if (auto *tag = llvm::dyn_cast<TagDecl>(nd))
@@ -155,11 +173,13 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
         }
         if (auto it = u.definitions.find(decl->getCanonicalDecl()); it != u.definitions.end())
             ty.completed.block = it->second;
+        ty.declaration = identifier(sources, u, complete);
         auto &layout = ctx.getASTRecordLayout(complete);
         for (auto *field : complete->fields()) {
             auto ft = field->getType();
             Field f{field->getNameAsString(), convert(u, ft),
                     layout.getFieldOffset(field->getFieldIndex())};
+            f.declaration = identifier(sources, u, field);
             f.fixed = ft.isConstQualified();
             f.anonymous = field->isAnonymousStructOrUnion();
             f.is_volatile = ft.isVolatileQualified();
@@ -171,7 +191,8 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
         return id;
     else if (t->isBooleanType())
         ty.kind = Kind::Bool;
-    else if (t->isCharType() && t->isSpecificBuiltinType(BuiltinType::Char_S))
+    else if (t->isSpecificBuiltinType(BuiltinType::Char_S) ||
+             t->isSpecificBuiltinType(BuiltinType::Char_U))
         ty.kind = Kind::Char;
     else if (t->isSignedIntegerOrEnumerationType())
         ty.kind = Kind::Signed;
@@ -264,7 +285,9 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
     }
     auto q = found->type;
     Decl result{Entity::Type, std::string(name), s.convert(*u, q), u->id};
-    result.span = loc;
+    result.span = identifier(s.sources, *u, nd);
+    if (!result.span)
+        result.span = loc;
     result.fixed = q.isConstQualified();
     result.is_volatile = q.isVolatileQualified();
     if (auto *fn = llvm::dyn_cast<FunctionDecl>(nd)) {
@@ -280,8 +303,10 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
     } else if (auto *v = llvm::dyn_cast<EnumConstantDecl>(nd)) {
         result.kind = Entity::Constant;
         result.constant = v->getInitVal().extOrTrunc(64).getZExtValue();
-    } else if (llvm::isa<VarDecl>(nd))
+    } else if (auto *var = llvm::dyn_cast<VarDecl>(nd)) {
         result.kind = Entity::Global;
+        result.thread_local_storage = var->getTLSKind() != VarDecl::TLS_None;
+    }
     auto id = s.decls.add(std::move(result));
     s.raw_decls.push_back(nd);
     return id;

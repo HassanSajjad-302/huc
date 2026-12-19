@@ -87,6 +87,20 @@ TypeId Types::record(std::string name, SymbolId symbol) {
     t.declaration = symbol;
     return data_.add(std::move(t));
 }
+TypeId Types::enumeration(std::string name, SymbolId declaration, TypeId repr) {
+    auto &r = (*this)[repr];
+    Type t{Kind::Enum, std::move(name), r.size, r.align};
+    t.element = repr;
+    t.declaration = declaration;
+    t.is_signed = r.is_signed;
+    t.sealed = true;
+    return data_.add(std::move(t));
+}
+bool Types::bit_castable(TypeId id) const {
+    while ((*this)[id].kind == Kind::Array)
+        id = (*this)[id].element;
+    return (*this)[id].numeric();
+}
 bool Types::derived(TypeId type, TypeId base) const {
     for (auto t = type; t; t = (*this)[t].base)
         if (t == base)
@@ -178,7 +192,7 @@ std::string Program::dump_hir() const {
         "index",          "deref",  "address",    "unary",   "binary",   "conditional",
         "assign",         "cast",   "slice",      "array",   "call",     "construct",
         "logical_copy",   "take",   "old",        "init_at", "drop_at",  "volatile_load",
-        "volatile_store", "active", "set_active", "layout",  "type"};
+        "volatile_store", "active", "set_active", "layout",  "bit_as",   "type"};
     constexpr const char *uses[] = {"observe", "read",         "copy", "relocate",
                                     "direct",  "logical_copy", "take", "discard"};
     i = 0;

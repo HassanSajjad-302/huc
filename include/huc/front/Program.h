@@ -55,6 +55,7 @@ enum class Kind {
     Pointer,
     Array,
     Record,
+    Enum,
     Function
 };
 enum class Convention { Native, C, Slot };
@@ -78,17 +79,22 @@ struct Type {
     bool relocatable = true;
     bool complete = true;
     bool writable = false;
-    TypeId element;
+    TypeId element; // Pointee, array element or enum representation.
     uint64_t count = 0;
     Signature signature;
     foreign::TypeId foreign;
     foreign::TypeId representation;
+    Span foreign_declaration;
     SymbolId declaration;
     TypeId base;
     bool inheritable = false;
     bool dynamic = false;
     bool abstract = false;
     bool sealed = false;
+    bool is_union = false;
+    // A closed enum records every spelling in members and one original
+    // declaration per distinct representation in enumerators.
+    std::map<uint64_t, SymbolId> enumerators;
     std::vector<SymbolId> fields;
     std::map<std::string, SymbolId, std::less<>> members;
     std::vector<SymbolId> constructors;
@@ -96,6 +102,8 @@ struct Type {
     std::vector<SymbolId> slots;
     int drop_slot = -1;
     bool numeric() const { return kind == Kind::Integer || kind == Kind::Float; }
+    uint64_t mask() const { return size >= 8 ? UINT64_MAX : (uint64_t{1} << (size * 8)) - 1; }
+    bool native_union() const { return is_union && !foreign; }
     bool aggregate() const { return kind == Kind::Record || kind == Kind::Array; }
     bool pointer() const { return kind == Kind::Pointer; }
     bool callable() const { return kind == Kind::Function; }
@@ -115,6 +123,8 @@ class Types {
     TypeId array(TypeId element, uint64_t count);
     TypeId function(Signature);
     TypeId record(std::string name, SymbolId declaration);
+    TypeId enumeration(std::string name, SymbolId declaration, TypeId repr);
+    bool bit_castable(TypeId type) const;
     TypeId integer(unsigned bytes, bool sign) const;
     TypeId common(TypeId a, TypeId b);
     int rank(TypeId source, TypeId destination) const;
@@ -147,7 +157,18 @@ struct FieldInit {
     ExprId value;       // empty denotes a default
     SymbolId parameter; // fieldwise direct binding
 };
-enum class SymbolKind { Error, Type, Alias, Function, Global, Local, Parameter, Field, Constant };
+enum class SymbolKind {
+    Error,
+    Type,
+    Alias,
+    Function,
+    Global,
+    Local,
+    Parameter,
+    Field,
+    Constant,
+    Label
+};
 
 struct Symbol {
     SymbolKind kind = SymbolKind::Error;
@@ -160,6 +181,7 @@ struct Symbol {
     Attributes attrs;
     bool published = false, mut = false, volatile_ = false, under_aligned = false;
     bool constant = false;
+    bool thread_local_storage = false;
     foreign::DeclId foreign;
     uint64_t value = 0;
     uint64_t bit_offset = 0;
@@ -206,6 +228,7 @@ enum class Op {
     Active,
     SetActive,
     Layout,
+    BitCast,
     TypeName
 };
 enum class Transfer { Observe, Read, Copy, Relocate, Direct, LogicalCopy, Take, Discard };
@@ -225,16 +248,37 @@ struct HirExpr {
     TypeId result_type() const { return convert_to ? convert_to : type; }
 };
 
+struct HirArm {
+    Attributes attrs;
+    std::vector<uint64_t> values;
+};
 struct HirStmt {
     Attributes attrs, else_attrs;
     SymbolId symbol;
     SymbolId result;
+    StmtId target;                 // Resolved label or enclosing loop for an exit.
+    std::vector<SymbolId> leaving; // Declaration order, for goto cleanup.
+    std::vector<HirArm> arms;
 };
 struct Reference {
     Span span;
     SymbolId symbol;
     bool declaration = false;
 };
+// Target data for a global initializer. A relocation names storage plus
+// a byte addend. Its final address is never a host pointer. Record parts
+// follow the fieldwise initializer, including the base when present.
+struct InitialData {
+    enum Kind { Scalar, Symbol, String, Bytes, Array, Repeat, Record, Zero, Unwritten };
+    Kind kind = Scalar;
+    TypeId type;
+    uint64_t bits = 0;
+    SymbolId symbol; // Addressed declaration, or fieldwise initializer.
+    std::string bytes;
+    std::vector<InitialData> parts;
+    bool symbolic() const { return kind == Symbol || kind == String; }
+};
+
 struct Program {
     syntax::Tree tree;
     Graph graph;
@@ -242,6 +286,13 @@ struct Program {
     Table<SymbolId, Symbol> symbols;
     std::map<std::string, SymbolId, std::less<>> registry;
     std::vector<SymbolId> globals, functions;
+    std::map<SymbolId, InitialData> initializers;
+    // Preserve selected paths and checked subscripts for the warning pass.
+    std::map<ExprId, bool> constant_choices;
+    std::set<ExprId> checked_indices;
+    // C permits an incomplete record name before a later definition.
+    // Retain the point-of-use distinction after the Clang session ends.
+    std::set<Span> incomplete_c_uses;
     SymbolId entry;
     std::vector<Reference> references;
     std::vector<HirExpr> exprs;

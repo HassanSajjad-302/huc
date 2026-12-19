@@ -352,15 +352,15 @@ temporary after the call. Use `(condition ? &a : &b)->size()` to observe instead
 HUC is for programmers who want the C/C++ cost model but do not want several
 overlapping languages hiding inside one compiler. Runtime code, specialization,
 and compile-time execution share one staging model. Values manage
-resources through `drop`; `T*` observes. Mutation is explicit. Transferring
-an Advanced value means one thing: destructive relocation. Expensive duplication happens only
-when the source
-says `copy`.
+resources through `drop`, and `T*` observes. Mutation is explicit.
+Transferring an Advanced value uses destructive relocation. Expensive
+duplication happens only when the source says `copy`.
 
-The staging pipeline produces readable HUC0 that can be inspected,
-tested and passed through the public runtime translator on its own. HUC0
-is meant to be generated, not written by hand. The goal is metaprogramming
-power without making generated runtime code a private compiler secret.
+[HUC1 is designed to produce readable HUC0](docs/README.md#why-huc1-produces-readable-huc0).
+Suppose a generator emits three calls and the second one fails. You
+should be able to set a breakpoint on that call, inspect its arguments
+and trace it back to the generator. You can also isolate the problem
+by editing and compiling a copy of the generated program on its own.
 
 The planned reflection API starts with the code's immediate context.
 Reserved future syntax such as `@this` may expose the narrowest enclosing
@@ -415,8 +415,8 @@ or shutdown.
 
 ### Build from source
 
-Use Git, CMake 3.24 or later, Ninja, Python 3, a C++20 compiler, the target
-C development files, zlib development files and Node.js 22. The test suite
+Use Git, CMake 3.24 or later, Ninja, Python 3.8 or later, a C++20 compiler,
+the target C development files and zlib development files. The test suite
 also uses GCC, `timeout` and, when available, GDB. The following commands
 use Clang and LLD 20 to bootstrap the pinned LLVM 23.1.5 submodule. Adjust
 those host compiler and linker names for your machine.
@@ -561,6 +561,10 @@ arrays, globals and C interoperation. The compiler is experimental.
 The compiler reports [err-unsupported](docs/huc0/diagnostics.md#err-unsupported)
 when a direct base conversion replaces a live or possibly live Advanced
 value, or when an unqualified call to `panic` has no visible declaration.
+At `-O1` the compiler still vectorizes, unrolls and interleaves loops
+automatically. The
+[optimization policy](docs/compiler-architecture.md#137-optimization-boundary)
+switches these three off at that level.
 
 Six [HUC0 documentation examples](docs/huc0/examples) run directly.
 The `ownership` and `value-semantics` examples depend on illustrative

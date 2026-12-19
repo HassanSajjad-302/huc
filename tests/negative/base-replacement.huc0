@@ -6,7 +6,8 @@ struct Child : Parent {
     fn [fieldwise] init(&mut self);
 }
 fn replace(mut current: Parent, mut incoming: Child) -> void {
-    current = as<Parent>(incoming);            //~ err-unsupported
+    current = as<Parent>(incoming);
+    let alias: Child* = &incoming;             //~ err-inactive-root
 }
 fn first(mut incoming: Child) -> void {
     let [noinit] current: Parent;

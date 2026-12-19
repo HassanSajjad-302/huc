@@ -1,5 +1,6 @@
 #pragma once
 #include "huc/analysis/Analysis.h"
+#include "huc/huc0/InstructionMap.h"
 
 namespace huc {
 struct Huc0CompileRequest : AnalysisRequest {
@@ -15,7 +16,8 @@ struct Artifact {
 struct Huc0CompileResult {
     Analysis analysis;
     std::vector<Artifact> artifacts;
-    CSettings c_settings; // Effective values, including any restored sysroot.
+    CSettings c_settings;        // Effective values, including any restored sysroot.
+    InstructionMap instructions; // Empty when source maps are disabled or compilation failed.
     bool succeeded() const { return analysis.succeeded(); }
     std::optional<std::filesystem::path> find(ArtifactKind kind) const;
 };

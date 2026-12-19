@@ -20,7 +20,7 @@ llvm::Type *CodeGen::scalar(TypeId id) const {
         return t.size == 4 ? llvm::Type::getFloatTy(ctx) : llvm::Type::getDoubleTy(ctx);
     if (t.pointer() || t.kind == Kind::Null || (t.callable() && !t.slot()))
         return llvm::PointerType::getUnqual(ctx);
-    if (t.kind == Kind::Integer || t.slot())
+    if (t.kind == Kind::Integer || t.kind == Kind::Enum || t.slot())
         return llvm::IntegerType::get(ctx, t.size * 8);
     throw CompilerError("LLVM types", "expected scalar type, got " + t.name);
 }
@@ -54,7 +54,7 @@ foreign::TypeId CodeGen::representation(TypeId id) {
         return c.scalar(K::Pointer, 8);
     if (t.kind == Kind::Float)
         return c.scalar(K::Float, t.size);
-    if (t.kind == Kind::Integer || t.slot())
+    if (t.kind == Kind::Integer || t.kind == Kind::Enum || t.slot())
         return c.scalar(t.is_signed ? K::Signed : K::Unsigned, t.size);
     throw CompilerError("ABI", "no representation for " + t.name);
 }

@@ -15,6 +15,7 @@ struct Path {
     auto operator<=>(const Path &) const = default;
     explicit operator bool() const { return root || saved; }
     bool contains(const Path &) const;
+    bool replaces(const Path &) const;
 };
 struct Bytes {
     Span origin;

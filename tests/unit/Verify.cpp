@@ -27,6 +27,21 @@ fn choose(yes:bool)->i32 { return yes ? 42 : forever(); }
     f.valid();
     CHECK(f.ir.bodies.front().places.size() == 0);
 }
+TEST(mir_reject_broken_switch) {
+    test::Fixture f(R"(fn f(k:bool)->i32{
+        switch(k){case true{return 1;}case false{return 0;}}
+    })");
+    f.valid();
+    auto b = f.ir.bodies.front();
+    auto &dispatch = b.blocks[BlockId{0}].end;
+    CHECK(dispatch.kind == End::Switch && dispatch.arms.size() == 2 && !dispatch.yes);
+    dispatch.arms[1].values[0] = 1;
+    rejects(b, f.program, "invalid switch case");
+    dispatch.arms.pop_back();
+    rejects(b, f.program, "incomplete switch");
+    dispatch.arms[0].target = BlockId{1000};
+    rejects(b, f.program, "invalid switch arm");
+}
 TEST(mir_reject_bad_call) {
     test::Fixture f("fn identity(n:i32)->i32{return n;} fn main()->i32{return identity(3);}");
     f.valid();

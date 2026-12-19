@@ -9,26 +9,25 @@ namespace huc::backend {
 namespace {
 constexpr char origin_tag[] = "huc.source";
 
-struct Range {
-    uint64_t begin, end;
-    Span site;
-};
-
 // Use LLVM's actual printer, including multiline instructions, without
 // adding comments to the IR. Pointers live only during this final print.
 class RangeWriter final : public llvm::AssemblyAnnotationWriter {
-    std::unordered_map<const llvm::Instruction *, Span> spans;
+    struct Attribution {
+        Span site;
+        bool fallback;
+    };
+    std::unordered_map<const llvm::Instruction *, Attribution> spans;
     std::map<std::string, Span, std::less<>> fallback;
     uint64_t start = 0;
 
   public:
-    std::vector<Range> ranges;
+    std::vector<InstructionRange> ranges;
     explicit RangeWriter(CodeGen &cg) {
-        for (auto id : cg.p.functions) {
-            auto &symbol = cg.p.symbols[id];
-            fallback.emplace(cg.mangle(id), symbol.span);
-        }
-        for (auto &fn : cg.module)
+        for (auto id : cg.p.functions)
+            fallback.emplace(cg.mangle(id), cg.p.definition(id).name.span);
+        for (auto &fn : cg.module) {
+            auto found = fallback.find(fn.getName().str());
+            auto name = found != fallback.end() ? found->second : Span{};
             for (auto &block : fn)
                 for (auto &inst : block) {
                     Span span;
@@ -43,13 +42,12 @@ class RangeWriter final : public llvm::AssemblyAnnotationWriter {
                         span = {FileId{integer(0)}, integer(1), integer(2)};
                         inst.setMetadata(origin_tag, nullptr);
                     }
-                    if (!span) {
-                        if (auto it = fallback.find(fn.getName().str()); it != fallback.end())
-                            span = it->second;
-                    }
+                    if (!span)
+                        span = name;
                     if (span)
-                        spans.emplace(&inst, span);
+                        spans.emplace(&inst, Attribution{span, span == name});
                 }
+        }
     }
     void emitInstructionAnnot(const llvm::Instruction *,
                               llvm::formatted_raw_ostream &out) override {
@@ -61,11 +59,11 @@ class RangeWriter final : public llvm::AssemblyAnnotationWriter {
             return;
         auto it = spans.find(ins);
         if (it != spans.end())
-            ranges.push_back({start, out.tell(), it->second});
+            ranges.push_back({start, out.tell(), it->second.site, it->second.fallback});
     }
 };
 
-std::string source_map(const CodeGen &cg, const std::vector<Range> &ranges) {
+std::string source_map(const CodeGen &cg, const std::vector<InstructionRange> &ranges) {
     auto &sources = cg.sources;
     // No symbol, syntax or pointer IDs escape a session. File numbers
     // index the list of normalized logical paths in this sidecar.
@@ -140,5 +138,6 @@ void CodeGen::write_ir(Output &output) {
     RangeWriter writer(*this);
     module.print(out, &writer);
     output.map = source_map(*this, writer.ranges);
+    output.ranges = std::move(writer.ranges);
 }
 } // namespace huc::backend

@@ -235,11 +235,28 @@ class OptionalChecks {
                 guarded(s.expr, false, [&] { statement(s.otherwise, other); });
             intersect(state, other);
         }
+        if (s.kind == Stmt::Switch) {
+            State combined;
+            for (auto &arm : s.arms) {
+                auto branch = state;
+                statement(arm.body, branch);
+                if (&arm == &s.arms.front())
+                    combined = std::move(branch);
+                else
+                    intersect(combined, branch);
+            }
+            state = std::move(combined);
+        }
+        bool skip = false;
         for (auto child : s.statements) {
+            auto &stmt = tree.statements[child];
+            if (stmt.label)
+                state.clear(); // A jump may have supplied different pointer facts.
+            else if (skip)
+                continue;
             statement(child, state);
-            auto kind = tree.statements[child].kind;
-            if (kind == Stmt::Return || kind == Stmt::Break || kind == Stmt::Continue)
-                break;
+            skip = stmt.kind == Stmt::Return || stmt.kind == Stmt::Break ||
+                   stmt.kind == Stmt::Continue || stmt.kind == Stmt::Goto;
         }
     }
 

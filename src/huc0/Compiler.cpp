@@ -121,6 +121,8 @@ Huc0CompileResult huc0_compile(const Huc0CompileRequest &req) {
         files.push_back({{ArtifactKind::DependencyRecord, *req.write_dependency_record}, record});
     }
     publish(result, s, files, req.cancellation);
+    if (result.succeeded() && req.write_source_maps)
+        result.instructions = InstructionMap(std::move(output.ranges));
     return result;
 }
 } // namespace huc

@@ -78,14 +78,28 @@ Value *calculate(CodeGen &cg, llvm::IRBuilderBase &ir, std::string_view op, Valu
     const bool fp = a.kind == Kind::Float;
     if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") {
         bool sign = a.is_signed;
-        // For mixed signedness a single extra bit always suffices, even
-        // for an i64 compared to a u64 with its high bit set.
         if (a.kind == Kind::Integer && b.kind == Kind::Integer && lhs != rhs) {
-            auto width = std::max(a.size, b.size) * 8 + (a.is_signed != b.is_signed);
+            const bool mixed = a.is_signed != b.is_signed;
+            const bool full_unsigned = mixed && (a.is_signed ? b.size : a.size) == 8;
+            const bool ordered = op != "==" && op != "!=";
+            auto width = std::max(a.size, b.size) * 8;
+            // An extra bit represents both ranges. Avoid i65 for ordering:
+            // it breaks packed comparisons. A narrower unsigned operand
+            // already fits in i64. A u64 with bit 63 set exceeds every i64.
+            if ((mixed && width < 64) || (full_unsigned && !ordered))
+                ++width;
             auto *common = ir.getIntNTy(width);
             left = ir.CreateIntCast(left, common, a.is_signed);
             right = ir.CreateIntCast(right, common, b.is_signed);
             sign = a.is_signed || b.is_signed;
+            if (full_unsigned && ordered) {
+                auto *u = a.is_signed ? right : left;
+                auto *zero = llvm::ConstantInt::get(common, 0);
+                auto *cmp = ir.CreateICmp(predicate(op, false, true), left, right);
+                bool above = a.is_signed ? op == "<" || op == "<=" : op == ">" || op == ">=";
+                return above ? ir.CreateOr(ir.CreateICmpSLT(u, zero), cmp)
+                             : ir.CreateAnd(ir.CreateICmpSGE(u, zero), cmp);
+            }
         }
         auto cmp = predicate(op, fp, sign);
         return fp ? ir.CreateFCmp(cmp, left, right) : ir.CreateICmp(cmp, left, right);
@@ -146,12 +160,5 @@ Value *calculate(CodeGen &cg, llvm::IRBuilderBase &ir, std::string_view op, Valu
 } // namespace
 Value *Emitter::binary(std::string_view op, Value *l, TypeId a, Value *r, TypeId b, TypeId type) {
     return calculate(cg, ir, op, l, a, r, b, type);
-}
-Constant *CodeGen::operation(std::string_view op, TypeId result, Constant *l, TypeId a, Constant *r,
-                             TypeId b) {
-    llvm::IRBuilder<> ir(ctx);
-    if (auto *value = llvm::dyn_cast<Constant>(calculate(*this, ir, op, l, a, r, b, result)))
-        return value;
-    throw CompilerError("global initializer", "constant operation did not fold");
 }
 } // namespace huc::backend

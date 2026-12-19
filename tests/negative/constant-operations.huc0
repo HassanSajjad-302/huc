@@ -1,0 +1,26 @@
+module negative.constant_operations;
+enum Kind : u8 { end, name, number }
+let mut x: i32;
+let mut y: i32;
+let mut a: i32[3];
+let mut grid: u32[4][2];
+struct Packet { let mut id: i32; fn [fieldwise] init(&mut self); }
+let mut table: Packet[2];
+
+let division: i32 = 1i32 / 0i32; //~ err-constant-operation
+let remainder: i32 = 1i32 % 0i32; //~ err-constant-operation
+let overflow: i32 = 2147483647i32 + 1i32; //~ err-constant-operation
+let shift: u32 = 1u32 << 32u32; //~ err-constant-operation
+let negative_count: u8 = 1u8 >> -1i8; //~ err-constant-operation
+let ordering: bool = &x < &y; //~ err-constant-operation
+let too_far: mut i32* = &a[0] + 4; //~ err-constant-operation
+let before: mut i32* = &a[0] - 1; //~ err-constant-operation
+let huge: mut i32* = &a[0] + 0xffffffffffffffffu64; //~ err-constant-operation
+let wrong_row: mut u32* = &grid[2][0]; //~ err-constant-index
+let wrong_cell: mut u32* = &grid[0][5]; //~ err-constant-index
+let after_end: mut i32* = &table[2].id; //~ err-constant-index
+let small: u8 = as<u8>(256.0); //~ err-constant-conversion
+let nan: i32 = as<i32>(0.0 / 0.0); //~ err-constant-conversion
+let infinity: i32 = as<i32>(1.0 / 0.0); //~ err-constant-conversion
+let kind: Kind = enum_as<Kind>(1u8 + 2u8); //~ err-enum-member
+let self_read: i32 = self_read; //~ err-global-self-read

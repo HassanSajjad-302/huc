@@ -3,8 +3,7 @@
 #include <map>
 
 namespace huc::backend {
-using front::Op;
-using syntax::ExprId;
+using front::InitialData;
 
 Constant *CodeGen::string(std::string_view data) {
     auto [it, added] = strings.try_emplace(std::string(data));
@@ -32,13 +31,14 @@ Constant *bytes(llvm::LLVMContext &ctx, uint64_t count) {
 }
 } // namespace
 
-Constant *CodeGen::record_initializer(TypeId type, SymbolId init, const syntax::Expr *expr) {
+Constant *CodeGen::record_initializer(const InitialData &data) {
+    auto type = data.type;
     auto &t = types[type];
-    auto &f = p.symbols[init];
+    auto &f = p.symbols[data.symbol];
     std::map<uint64_t, Constant *> components;
     std::map<uint64_t, uint8_t> bits;
     if (t.base)
-        components[0] = initializer(t.base, {});
+        components[0] = initializer(data.parts.front());
     if (t.dynamic) {
         if (t.base) {
             // The first component of a virtual base is the same table slot.
@@ -65,14 +65,13 @@ Constant *CodeGen::record_initializer(TypeId type, SymbolId init, const syntax::
         } else
             components[0] = tables.at(type);
     }
-    size_t arg = 1;
-    for (auto entry : f.initializers) {
+    for (size_t i = 0; i < f.initializers.size(); ++i) {
+        auto &entry = f.initializers[i];
         if (!entry.field)
             continue;
         auto &s = p.symbols[entry.field];
-        auto input = entry.parameter ? expr->args.at(arg++) : entry.value;
-        auto *v = stored(initializer(s.type, input));
-        if (s.attrs.bits) {
+        auto *v = stored(initializer(data.parts.at(i)));
+        if (s.attrs.bits && !data.parts[i].symbolic()) {
             auto *number = llvm::cast<llvm::ConstantInt>(v);
             for (unsigned i = 0; i < *s.attrs.bits; ++i) {
                 auto index = s.bit_offset + i;
@@ -97,87 +96,73 @@ Constant *CodeGen::record_initializer(TypeId type, SymbolId init, const syntax::
     return llvm::ConstantStruct::getAnon(ctx, members, true);
 }
 
-Constant *CodeGen::initializer(TypeId type, ExprId id) {
-    auto &t = types[type];
-    if (!id) {
-        if (t.kind == Kind::Record && !t.foreign)
-            return record_initializer(type, p.default_init(type), nullptr);
-        if (t.kind == Kind::Array) {
-            auto *value = stored(initializer(t.element, {}));
-            if (!value->isNullValue()) {
-                auto *array = llvm::ArrayType::get(value->getType(), t.count);
-                return llvm::ConstantArray::get(array, std::vector<Constant *>(t.count, value));
-            }
-        }
-        return llvm::Constant::getNullValue(memory(type));
+Constant *CodeGen::initializer(const InitialData &data) {
+    auto &t = types[data.type];
+    switch (data.kind) {
+    case InitialData::Zero:
+        return Constant::getNullValue(memory(data.type));
+    case InitialData::Unwritten:
+        return llvm::UndefValue::get(memory(data.type));
+    case InitialData::Scalar:
+        if (t.pointer() && data.bits)
+            return llvm::ConstantExpr::getIntToPtr(number(front::usize_type, data.bits),
+                                                   scalar(data.type));
+        return number(data.type, data.bits);
+    case InitialData::Symbol:
+    case InitialData::String: {
+        Constant *base;
+        if (data.kind == InitialData::String)
+            base = string(data.bytes);
+        else if (p.symbols[data.symbol].kind == front::SymbolKind::Function)
+            base = function(data.symbol);
+        else
+            base = global(data.symbol);
+        if (data.bits)
+            base = llvm::ConstantExpr::getGetElementPtr(llvm::Type::getInt8Ty(ctx), base,
+                                                        number(front::usize_type, data.bits));
+        if (t.kind == Kind::Integer)
+            return llvm::ConstantExpr::getPtrToInt(base, scalar(data.type));
+        return base;
     }
-    auto &h = p.expr(id);
-    auto &e = p.tree.exprs[id];
-    auto arg = [&](size_t i) {
-        auto child = e.args.at(i);
-        return initializer(p.expr(child).result_type(), child);
-    };
-    Constant *value = nullptr;
-    llvm::IRBuilder<> ir(ctx);
-    switch (h.op) {
-    case Op::Value:
-    case Op::Layout:
-        value = number(h.type, h.bits);
-        break;
-    case Op::String:
-        return string(h.bytes);
-    case Op::Function:
-        return types[h.type].slot() ? number(type, h.bits) : function(h.symbol);
-    case Op::Address:
-        return global(p.expr(e.args.front()).symbol);
-    case Op::Cast: // Checked callbacks, nulls and plain address-preserving casts.
-    case Op::Old:
-        value = arg(0);
-        break;
-    case Op::Array: {
-        std::vector<Constant *> items;
-        for (auto item : e.args)
-            items.push_back(stored(initializer(t.element, item)));
-        return llvm::ConstantStruct::getAnon(ctx, items, true);
+    case InitialData::Bytes:
+        return llvm::ConstantDataArray::getString(ctx, data.bytes, false);
+    case InitialData::Record:
+        return record_initializer(data);
+    case InitialData::Array: {
+        // Individual records can use different fieldwise initializers.
+        // The packed components already occupy the complete element stride.
+        std::vector<Constant *> values;
+        for (auto &element : data.parts)
+            values.push_back(stored(initializer(element)));
+        return llvm::ConstantStruct::getAnon(ctx, values, true);
     }
-    case Op::Construct:
-        return record_initializer(type, h.symbol, &e);
-    case Op::Unary: {
-        auto *v = arg(0);
-        auto &op = e.op.text;
-        auto *x = op == "!"               ? ir.CreateIsNull(v)
-                  : op == "~"             ? ir.CreateNot(v)
-                  : op != "-"             ? v
-                  : t.kind == Kind::Float ? ir.CreateFNeg(v)
-                                          : ir.CreateNeg(v);
-        value = llvm::cast<Constant>(x);
-        break;
+    case InitialData::Repeat: {
+        auto *element = stored(initializer(data.parts.front()));
+        if (llvm::isa<llvm::UndefValue>(element))
+            return llvm::UndefValue::get(memory(data.type));
+        if (element->isNullValue())
+            return Constant::getNullValue(memory(data.type));
+        auto *array = llvm::ArrayType::get(element->getType(), t.count);
+        return llvm::ConstantArray::get(array, std::vector<Constant *>(t.count, element));
     }
-    case Op::Binary:
-        value = operation(e.op.text, h.type, arg(0), p.expr(e.args[0]).result_type(), arg(1),
-                          p.expr(e.args[1]).result_type());
-        break;
-    default:
-        throw CompilerError("globals", "invalid constant initializer", e.span);
     }
-    if (h.type == type || value->getType() == scalar(type))
-        return value;
-    if (t.kind == Kind::Float)
-        return llvm::cast<Constant>(ir.CreateFPCast(value, scalar(type)));
-    return llvm::cast<Constant>(ir.CreateIntCast(value, scalar(type), types[h.type].is_signed));
+    throw CompilerError("globals", "unexpected constant data");
 }
+
 void CodeGen::make_globals() {
     for (auto id : p.globals) {
         auto &s = p.symbols[id];
-        auto *value = s.constant && !s.attrs.noinit
-                          ? stored(initializer(s.type, p.definition(id).value))
-                          : llvm::UndefValue::get(memory(s.type));
-        if (module.getDataLayout().getTypeAllocSize(value->getType()) != types[s.type].size)
-            throw CompilerError("globals", "constant layout mismatch: " + s.name, s.span);
-        auto *g = new llvm::GlobalVariable(module, value->getType(), s.constant && !s.mut,
-                                           llvm::GlobalValue::InternalLinkage, value, mangle(id));
+        // The initializer can contain the address of this very object.
+        // Reserve its identity before building any nested relocations.
+        auto *g = new llvm::GlobalVariable(module, memory(s.type), s.constant && !s.mut,
+                                           llvm::GlobalValue::InternalLinkage, nullptr, mangle(id));
         g->setAlignment(llvm::Align(s.alignment));
         globals[id] = g;
+        auto *value = s.constant ? stored(initializer(p.initializers.at(id)))
+                                 : llvm::UndefValue::get(memory(s.type));
+        if (module.getDataLayout().getTypeAllocSize(value->getType()) != types[s.type].size)
+            throw CompilerError("globals", "constant layout mismatch: " + s.name, s.span);
+        g->replaceInitializer(value);
     }
 }
 } // namespace huc::backend

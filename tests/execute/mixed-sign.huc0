@@ -1,0 +1,56 @@
+module native.mixed_sign;
+
+fn [export, callconv(c), noinline] count_less(xs: i64*, ys: u64*, n: usize) -> usize {
+    let mut total: usize = 0;
+    for (let mut i: usize = 0; i < n; i += 1) {
+        total += (xs[i] < ys[i]) ? 1usize : 0usize;
+    }
+    return total;
+}
+fn [export, callconv(c), noinline] count_reverse(xs: i64*, ys: u64*, n: usize) -> usize {
+    let mut total: usize = 0;
+    for (let mut i: usize = 0; i < n; i += 1) {
+        total += (ys[i] < xs[i]) ? 1usize : 0usize;
+    }
+    return total;
+}
+fn [export, callconv(c), noinline] count_narrow(xs: i64*, ys: u32*, n: usize) -> usize {
+    let mut total: usize = 0;
+    for (let mut i: usize = 0; i < n; i += 1) {
+        total += (xs[i] < ys[i]) ? 1usize : 0usize;
+    }
+    return total;
+}
+
+let mut calls: i32;
+fn signed_operand() -> i64 { calls = calls * 10 + 1; return -1; }
+fn unsigned_operand() -> u64 { calls = calls * 10 + 2; return 0x8000000000000000; }
+fn [noinline] masked(x: i64, y: u64) -> bool { return x < (y & 0x7fffffffffffffff); }
+fn [noinline] positive(x: i64, y: u64) -> bool { return x >= 0 && y <= x; }
+fn main() -> i32 {
+    if (!(signed_operand() < unsigned_operand()) || calls != 12) { return 1; }
+    if (unsigned_operand() < signed_operand() || calls != 1221) { return 2; }
+    if (masked(1, 0x8000000000000001) || !masked(-1, 0x8000000000000000)) { return 3; }
+    if (!positive(4, 4) || positive(4, 0xffffffffffffffff) || positive(-1, 0)) { return 4; }
+    let mut a: i64[257];
+    let mut b: u64[257];
+    let mut c: u32[257];
+    let mut seed: u64 = 940213;
+    let mut less: usize = 0;
+    let mut reverse: usize = 0;
+    let mut narrow: usize = 0;
+    for (let mut i: usize = 0; i < 257; i += 1) {
+        seed = seed * 6364136223846793005 + 1;
+        a[i] = as<i64>(seed);
+        seed = seed * 6364136223846793005 + 1;
+        b[i] = seed;
+        c[i] = as<u32>(seed);
+        if (count_less(&a[0], &b[0], i) != less) { return 5; }
+        if (count_reverse(&a[0], &b[0], i) != reverse) { return 6; }
+        if (count_narrow(&a[0], &c[0], i) != narrow) { return 7; }
+        if (a[i] < 0 || as<u64>(a[i]) < b[i]) { less += 1; }
+        if (a[i] >= 0 && b[i] < as<u64>(a[i])) { reverse += 1; }
+        if (a[i] < as<i64>(c[i])) { narrow += 1; }
+    }
+    return 0;
+}

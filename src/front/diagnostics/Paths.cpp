@@ -8,6 +8,19 @@ bool Path::contains(const Path &b) const {
            std::equal(parts.begin(), parts.end(), b.parts.begin());
 }
 
+// Different members diverge immediately after a shared union boundary.
+// Starting one ends the entire other member, independent of their sizes.
+// Following a pointer in the destination starts a different object.
+bool Path::replaces(const Path &read) const {
+    if (contains(read))
+        return true;
+    if (!*this || root != read.root || saved != read.saved)
+        return false;
+    auto [a, b] = std::mismatch(parts.begin(), parts.end(), read.parts.begin(), read.parts.end());
+    return a != parts.begin() && a != parts.end() && b != read.parts.end() &&
+           *std::prev(a) == "union" && std::find(a, parts.end(), "*") == parts.end();
+}
+
 std::string Analyzer::fingerprint(ExprId id) const {
     auto &e = tree.exprs[id];
     auto &h = p.expr(id);
@@ -46,8 +59,11 @@ Path Analyzer::path(ExprId id, unsigned depth) const {
     if (h.op == Op::Field || h.op == Op::Index || (h.member_call && h.op == Op::Function)) {
         auto base = e.args[0];
         auto result = h.arrow ? pointee(base, depth + 1) : path(base, depth + 1);
-        if (h.op == Op::Field)
+        if (h.op == Op::Field) {
+            if (p.types[p.symbols[h.symbol].owner].native_union())
+                result.parts.push_back("union");
             result.parts.push_back("." + std::to_string(h.symbol.index));
+        }
         if (h.op == Op::Index)
             result.parts.push_back("[" + fingerprint(e.args[1]) + "]");
         return result;

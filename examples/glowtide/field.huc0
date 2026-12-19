@@ -197,10 +197,10 @@ fn header(r: d::Run*) -> void {
     let goal: i32 = boss ? r->goal() : r->route.length;
     let progress: i32 = boss ? r->song : r->index;
     let theme: i32 = boss ? o::iris : o::aqua;
-    let label: c8* = boss ? d::guardians[r->zone] : d::regions[r->zone];
+    let caption: c8* = boss ? d::guardians[r->zone] : d::regions[r->zone];
     s::fill(0, 0, s::w, 2, o::night);
     s::number(1, 0, theme, r->zone + 1, 2);
-    s::text(5, 0, o::white, label);
+    s::text(5, 0, o::white, caption);
     let span: i32 = s::w - 58;
     for (let mut x: i32 = 0; x < span; x += 1) {
         s::dot(20 + x, 1, x * goal < progress * span ? theme : track);

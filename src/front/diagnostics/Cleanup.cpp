@@ -10,6 +10,7 @@ struct Location {
     PlaceId root;
     std::vector<SymbolId> fields;
     explicit operator bool() const { return bool(root); }
+    auto operator<=>(const Location &) const = default;
     bool contains(const Location &child) const {
         return root == child.root && fields.size() <= child.fields.size() &&
                std::equal(fields.begin(), fields.end(), child.fields.begin());
@@ -26,6 +27,7 @@ struct Evidence {
 struct Paths {
     std::vector<Location> storage, points_to;
     std::vector<Evidence> events;
+    bool union_copy = false;
     Paths(const Body &body, const Program &p)
         : storage(body.places.size()), points_to(body.places.size()) {
         for (uint32_t n = 0; n < body.places.size(); ++n) {
@@ -56,6 +58,8 @@ struct Paths {
                     break;
                 case Code::Convert:
                 case Code::Copy:
+                    if (dest && p.types[slot.type].native_union())
+                        union_copy = true;
                     if (!slot.symbol || (slot.tracked && !p.symbols[slot.symbol].mut))
                         point = points_to[op.left.index];
                     break;
@@ -73,6 +77,109 @@ struct Paths {
             }
     }
 };
+
+// Recognize a destructor which immediately releases a member, possibly
+// guarded by an immutable tag set by the selected constructor. Do not
+// guess which branch runs if the tag or the receiver is unknown.
+SymbolId released_member(const Program &p, SymbolId drop, SymbolId ctor) {
+    if (!drop)
+        return {};
+    auto &fn = p.symbols[drop];
+    auto first = [&](StmtId block) -> StmtId {
+        if (!block)
+            return {};
+        auto &s = p.tree.statements[block];
+        return s.kind == syntax::Stmt::Block && !s.statements.empty() ? s.statements[0] : StmtId{};
+    };
+    auto id = first(p.definition(drop).body);
+    if (!id)
+        return {};
+    auto &s = p.tree.statements[id];
+    if (s.kind == syntax::Stmt::If) {
+        auto &tag = p.expr(s.expr);
+        if (!ctor || tag.op != Op::Field || tag.type != bool_type || p.symbols[tag.symbol].mut ||
+            p.expr(p.tree.exprs[s.expr].args[0]).symbol != fn.params[0])
+            return {};
+        id = {};
+        for (auto &init : p.symbols[ctor].initializers)
+            if (init.field == tag.symbol && init.value && p.expr(init.value).op == Op::Value)
+                id = first(p.expr(init.value).bits ? s.body : s.otherwise);
+        if (!id)
+            return {};
+    }
+    auto &release = p.tree.statements[id];
+    if (release.kind != syntax::Stmt::Expression || p.expr(release.expr).op != Op::DropAt)
+        return {};
+    auto arg = p.tree.exprs[release.expr].args[1];
+    if (p.expr(arg).op != Op::Address)
+        return {};
+    auto payload = p.tree.exprs[arg].args[0];
+    if (p.expr(payload).op != Op::Field || !p.types[p.expr(payload).type].advanced)
+        return {};
+    auto storage = p.tree.exprs[payload].args[0];
+    if (p.expr(storage).op != Op::Field || !p.types[p.expr(storage).type].native_union() ||
+        p.expr(p.tree.exprs[storage].args[0]).symbol != fn.params[0])
+        return {};
+    return p.expr(storage).symbol;
+}
+
+// A Basic union copy can never contain a live Advanced member. Keep
+// straight-line evidence only, discarding it at calls or possible repairs.
+void check_union_copies(const Body &body, const Program &p, const Paths &paths, Diagnostics &d) {
+    for (auto &bb : body.blocks) {
+        std::map<Location, Span> copies;
+        std::map<PlaceId, SymbolId> constructors;
+        for (auto &op : bb.instructions) {
+            if (op.code == Code::Call) {
+                copies.clear();
+                constructors.clear();
+                if (op.symbol && !p.symbols[op.symbol].foreign && !op.args.empty() &&
+                    p.definition(op.symbol).kind == syntax::Decl::Constructor) {
+                    auto &object = paths.points_to[op.args[0].index];
+                    if (object && object.fields.empty())
+                        constructors[object.root] = op.symbol;
+                }
+                continue;
+            }
+            if (!op.dest)
+                continue;
+            auto at = paths.storage[op.dest.index];
+            if (!at)
+                continue;
+            auto type = body.places[op.dest].type;
+            if (op.code == Code::Drop && p.types[type].advanced && !copies.empty()) {
+                auto where = at;
+                if (!at.fields.empty() && p.types[p.symbols[at.fields.back()].owner].native_union())
+                    where.fields.pop_back();
+                else if (auto field = released_member(p, p.types[type].drop, constructors[at.root]))
+                    where.fields.push_back(field);
+                auto copy = copies.find(where);
+                if (copy != copies.end()) {
+                    auto name = p.symbols[body.places[at.root].symbol].name;
+                    for (auto field : where.fields)
+                        name += "." + p.symbols[field].name;
+                    d.report(D::warn_empty_cleanup, op.span, {name})
+                        .note(D::note_ended, copy->second, {name})
+                        .note(D::note_cleanup, op.span, {name});
+                }
+                copies.clear();
+            }
+            if (op.code == Code::Copy || op.code == Code::Relocate || op.code == Code::Live ||
+                op.code == Code::Dead || op.code == Code::Drop || op.code == Code::Zero ||
+                op.code == Code::Value || op.code == Code::Activate) {
+                std::erase_if(copies, [&](auto &entry) {
+                    if (op.code == Code::Activate && at == entry.first)
+                        return false;
+                    return at.contains(entry.first) || entry.first.contains(at);
+                });
+                if (at.fields.empty() && op.code != Code::Activate)
+                    constructors.erase(at.root);
+                if (op.code == Code::Copy && p.types[type].native_union())
+                    copies[at] = op.span;
+            }
+        }
+    }
+}
 
 bool might_repair(const Program &p, SymbolId fn) {
     if (!fn || p.symbols[fn].foreign || !p.symbols[fn].definition)
@@ -99,6 +206,8 @@ void Analyzer::empty_cleanup(const mir::Body &b) {
     if (!d.enabled(D::warn_empty_cleanup))
         return;
     Paths paths(b, p);
+    if (paths.union_copy)
+        check_union_copies(b, p, paths, d);
     for (auto &event : paths.events) {
         if (old_moves.contains(event.origin->span))
             continue;
@@ -131,7 +240,16 @@ void Analyzer::empty_cleanup(const mir::Body &b) {
                 auto covers = [&] {
                     if (!loc.contains(event.at))
                         return false;
-                    if (loc.fields.size() == event.at.fields.size() || op.slot >= 0)
+                    if (loc.fields.size() == event.at.fields.size())
+                        return true;
+                    // An enclosing automatic drop never recursively cleans
+                    // through unmanaged union storage.
+                    if ((op.code == Code::Drop || op.code == Code::GuardedDrop) &&
+                        std::any_of(
+                            event.at.fields.begin() + loc.fields.size(), event.at.fields.end(),
+                            [&](SymbolId f) { return p.types[p.symbols[f].owner].native_union(); }))
+                        return false;
+                    if (op.slot >= 0)
                         return true;
                     auto child = event.at.fields[loc.fields.size()];
                     return p.types.derived(b.places[op.dest].type, p.symbols[child].owner);
@@ -181,9 +299,9 @@ void Analyzer::empty_cleanup(const mir::Body &b) {
                     promise = {};
                 }
             }
-            for (auto successor : {bb.end.yes, bb.end.no})
-                if (successor)
-                    queue.push_back({successor, active, empty, promise});
+            bb.end.each_successor([&](mir::BlockId successor) {
+                queue.push_back({successor, active, empty, promise});
+            });
         }
     }
 }

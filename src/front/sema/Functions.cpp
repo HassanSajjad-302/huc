@@ -194,6 +194,11 @@ void Checker::check_override(SymbolId id, SymbolId inherited) {
 void Checker::add_function(DeclId key, bool in_impl) {
     auto &decl = tree.decls[key];
     auto a = attributes(decl.attributes, on(decl.kind));
+    if (in_impl && types[owner].kind == Kind::Enum &&
+        (lifecycle(decl.kind) || a.virtual_ || a.abstract || a.override_)) {
+        d.report(D::err_impl_member, decl.name.span, {decl.name.text});
+        return;
+    }
     bool forward = decl.forward && !a.abstract && !a.fieldwise;
     if (a.abstract && !decl.forward)
         d.report(D::err_abstract_body, decl.name.span, {decl.name.text});

@@ -34,15 +34,15 @@ constexpr Spec specs[] = {
     {"cold", functions, &Attributes::cold},
     {"likely", control, &Attributes::likely},
     {"unlikely", control, &Attributes::unlikely},
-    {"align", bindings | structure, nullptr, &Attributes::align},
+    {"align", bindings | structure | flag(On::Union), nullptr, &Attributes::align},
     {"pack", structure, nullptr, &Attributes::pack},
     {"unroll", flag(On::Loop), nullptr, &Attributes::unroll},
     {"bits", flag(On::Field)},
     {"callconv", fn | flag(On::FunctionType)},
     {"launch_bounds", fn}};
-constexpr const char *roles[] = {"structure", "function",      "init",   "copy",
-                                 "drop",      "function type", "field",  "local",
-                                 "global",    "parameter",     "branch", "loop"};
+constexpr const char *roles[] = {"structure",     "function", "init",  "copy",   "drop",
+                                 "function type", "field",    "local", "global", "parameter",
+                                 "branch",        "loop",     "union"};
 } // namespace
 Attributes Checker::attributes(const syntax::Attributes &list, On on) {
     Attributes out;

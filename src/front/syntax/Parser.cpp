@@ -107,7 +107,8 @@ class Parser {
                 }
                 if (at("fn") || at("let") || at("module") || at("struct") || at("extern") ||
                     at("impl") || at("type") || at("pub") || at("return") || at("if") ||
-                    at("for") || at("while"))
+                    at("for") || at("while") || (at("label") && peek(2).text == ":") ||
+                    at("switch") || at("goto") || at("enum") || at("union"))
                     return;
             }
             if (at("{"))
@@ -250,6 +251,13 @@ class Parser {
         } else
             list(")", [&] { e.args.push_back(expression()); });
     }
+    ExprId symbol_path() {
+        Expr symbol{Expr::Symbol};
+        symbol.path = path();
+        symbol.op = symbol.path.parts.back();
+        symbol.span = symbol.path.span();
+        return tree.exprs.add(std::move(symbol));
+    }
     ExprId primary() {
         auto t = peek();
         auto start = t.span;
@@ -265,13 +273,29 @@ class Parser {
         if (eat("[")) {
             e.kind = Expr::Array;
             list("]", [&] { e.args.push_back(expression()); }, false);
-        } else if (at("as") || at("ptr_as") || at("size_of") || at("align_of")) {
+        } else if (at("as") || at("ptr_as") || at("size_of") || at("align_of") ||
+                   ((at("enum_as") || at("bit_as") || at("offset_of")) && peek(1).text == "<")) {
             e.kind = Expr::Intrinsic;
             e.op = name(advance());
             require("<");
             e.target = type();
             require(">");
-            arguments(e);
+            if (e.op.text == "offset_of") {
+                require("(");
+                if (!at(".")) {
+                    auto &error = diags.report(
+                        D::err_expected, peek().span,
+                        {"a field path starting with '.'", "'" + std::string(peek().text) + "'"});
+                    if (peek().kind == K::Name)
+                        error.explain("write '." + std::string(peek().text) + "' here");
+                    throw Recover{};
+                }
+                while (eat("."))
+                    e.path.parts.push_back(identifier(true));
+                eat(",");
+                require(")");
+            } else
+                arguments(e);
         } else if (t.kind == K::Integer || t.kind == K::Float || t.kind == K::Character ||
                    t.kind == K::String || at("true") || at("false") || at("null")) {
             e.kind = Expr::Literal;
@@ -292,12 +316,11 @@ class Parser {
                     t = advance();
                 }
             }
-        } else if (t.kind == K::Name || t.kind == K::Builtin || at("self")) {
+        } else if (t.kind == K::Name)
+            return symbol_path();
+        else if (t.kind == K::Builtin || at("self")) {
             e.kind = Expr::Symbol;
-            if (t.kind != K::Name)
-                e.path.parts.push_back(name(advance()));
-            else
-                e.path = path();
+            e.path.parts.push_back(name(advance()));
             e.op = e.path.parts.back();
         } else
             expected("an expression");
@@ -429,8 +452,88 @@ class Parser {
         b.span = range(first);
         return tree.statements.add(std::move(b));
     }
+    // Case values and enum initializers are deliberately smaller than
+    // ordinary expressions. Keep their spans and references for diagnostics.
+    ExprId integer_or_char() {
+        if (at("-")) {
+            Expr minus{Expr::Unary};
+            minus.op = name(advance());
+            if (peek().kind != K::Integer)
+                expected("an integer literal");
+            minus.args.push_back(primary());
+            minus.span = range(minus.op.span);
+            return tree.exprs.add(std::move(minus));
+        }
+        if (peek().kind != K::Integer && peek().kind != K::Character)
+            expected("an integer or character literal");
+        return primary();
+    }
+    DeclId enumerator(const Name &owner) {
+        Decl item{Decl::Enumerator};
+        item.name = identifier();
+        if (eat("=")) {
+            if (peek().kind == K::Name) {
+                if (peek(1).text != "::")
+                    expected("a qualified enumerator such as '" + owner.text +
+                             "::" + std::string(peek().text) + "'");
+                auto ref = symbol_path();
+                if (tree.exprs[ref].path.parts.size() != 2)
+                    expected("an enumerator of '" + owner.text + "'");
+                if (at("+") || at("-")) {
+                    Expr offset{Expr::Binary};
+                    offset.op = name(advance());
+                    if (peek().kind != K::Integer)
+                        expected("an integer offset");
+                    offset.args = {ref, primary()};
+                    offset.span = range(tree.exprs[ref].span);
+                    ref = tree.exprs.add(std::move(offset));
+                }
+                item.value = ref;
+            } else
+                item.value = integer_or_char();
+        }
+        item.span = range(item.name.span);
+        return tree.decls.add(std::move(item));
+    }
+    SwitchArm arm(bool fallback) {
+        SwitchArm arm;
+        auto first = require(fallback ? "else" : "case");
+        arm.attributes = attributes();
+        if (!fallback) {
+            do {
+                if (peek().kind == K::Name)
+                    arm.values.push_back(symbol_path());
+                else if (at("true") || at("false"))
+                    arm.values.push_back(primary());
+                else
+                    arm.values.push_back(integer_or_char());
+            } while (eat(",") && !at("{"));
+        }
+        if (!at("{"))
+            expected("a braced switch arm");
+        arm.body = block(first.text);
+        arm.span = range(first.span);
+        return arm;
+    }
     StmtId statement() {
         Guard count(*this);
+        Name label;
+        if (eat("label")) {
+            label = identifier();
+            if (label.text == "_")
+                diags.report(D::err_reserved_name, label.span, {"_", "a label"});
+            require(":");
+            if (at("label")) {
+                diags.report(D::err_multiple_labels, peek().span)
+                    .note(D::note_declaration, label.span, {label.text});
+                throw Recover{};
+            }
+        }
+        auto result = ordinary_statement();
+        tree.statements[result].label = std::move(label);
+        return result;
+    }
+    StmtId ordinary_statement() {
         auto start = peek().span;
         if (at("{"))
             return block("statement");
@@ -446,6 +549,37 @@ class Parser {
                 s.else_attributes = attributes();
                 s.otherwise = at("if") ? statement() : block("else");
             }
+        } else if (eat("switch")) {
+            s.kind = Stmt::Switch;
+            s.attributes = attributes();
+            require("(");
+            s.expr = expression();
+            require(")");
+            require("{");
+            try {
+                do {
+                    s.arms.push_back(arm(false));
+                } while (at("case"));
+                if (at("else"))
+                    s.arms.push_back(arm(true));
+                require("}");
+            } catch (Recover) {
+                // An invalid clause belongs to the switch. Do not parse
+                // later case bodies as ordinary statements in its parent.
+                unsigned level = 1;
+                while (!end() && level) {
+                    auto token = advance();
+                    if (token.text == "{")
+                        ++level;
+                    else if (token.text == "}")
+                        --level;
+                }
+                s.kind = Stmt::Error;
+            }
+        } else if (eat("goto")) {
+            s.kind = Stmt::Goto;
+            s.root = identifier();
+            require(";");
         } else if (eat("while")) {
             s.kind = Stmt::While;
             s.attributes = attributes();
@@ -494,10 +628,15 @@ class Parser {
         } else if (at("continue") || at("break")) {
             s.kind = at("continue") ? Stmt::Continue : Stmt::Break;
             advance();
+            if (peek().kind == K::Name)
+                s.root = identifier();
             require(";");
         } else {
-            if (peek().kind == K::Name && peek(1).text == ":")
+            if (peek().kind == K::Name && peek(1).text == ":") {
+                if (peek(2).kind == K::Name && (peek(3).text == "::" || peek(3).text == "("))
+                    expected("'label' before a statement label");
                 fail(D::err_binding_syntax);
+            }
             s.kind = Stmt::Expression;
             s.expr = expression();
             require(";");
@@ -601,6 +740,36 @@ class Parser {
             require("=");
             d.type = type();
             require(";");
+        } else if (eat("enum")) {
+            d.kind = Decl::Enum;
+            d.name = identifier();
+            require(":");
+            d.type = type();
+            require("{");
+            list("}", [&] { d.members.push_back(enumerator(d.name)); }, false);
+            eat(";");
+        } else if (eat("union")) {
+            d.kind = Decl::Union;
+            d.attributes = attributes();
+            d.name = identifier();
+            d.forward = eat(";");
+            if (!d.forward) {
+                require("{");
+                do {
+                    Decl member{Decl::Field};
+                    auto first = require("let");
+                    require("mut");
+                    member.mut = true;
+                    member.name = identifier();
+                    require(":");
+                    member.type = type();
+                    require(";");
+                    member.span = range(first.span);
+                    d.members.push_back(tree.decls.add(std::move(member)));
+                } while (!at("}"));
+                require("}");
+                eat(";");
+            }
         } else if (at("struct") || (!published && at("impl"))) {
             bool structure = advance().text == "struct";
             d.kind = structure ? Decl::Structure : Decl::Impl;

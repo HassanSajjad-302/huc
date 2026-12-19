@@ -1,4 +1,4 @@
-// HUC compiler messages. Run node tools/diagnostics.mjs --check after edits.
+// HUC compiler messages. Run python3 tools/diagnostics.py --check after edits.
 // The record name gives the public code, with hyphens in place of underscores.
 // Named fields are substituted once. Source ranges belong to each occurrence.
 
@@ -27,6 +27,8 @@ class OptionalWarning<string text, list<Note> notes = []>
     : Diagnostic<"OptionalWarning", text, notes>;
 
 // Related locations
+def note_case : Note<
+    "this case covers {value}">;
 def note_declaration : Note<
     "'{name}' was declared here">;
 def note_candidate : Note<
@@ -121,6 +123,8 @@ def warn_return_local_address : DefaultWarning<
     [note_return, note_source]>;
 
 // Other warnings
+def warn_startup_undefined : RecommendedWarning<
+    "{reason} has undefined behavior at startup">;
 def warn_array_bounds : RecommendedWarning<
     "index {index} is outside the valid range {range} for '{array}'",
     [note_declaration]>;
@@ -318,7 +322,30 @@ def err_result_return : Error<
     "return must name the in-scope result local '{name}'",
     [note_declaration]>;
 
+// Constant initializers
+def err_constant_conversion : Error<
+    "cannot convert {value} to '{type}' during constant evaluation">;
+def err_constant_index : Error<
+    "index {index} is outside {range} in a constant address">;
+def err_constant_operation : Error<
+    "{reason} during constant evaluation of '{operation}'">;
+def err_global_self_read : Error<
+    "global '{name}' cannot be read in its own initializer",
+    [note_declaration]>;
+
 // Types and expressions
+def err_bit_as_size : Error<
+    "'bit_as' requires equal sizes, but '{source}' has size {source_size} " #
+    "and '{target}' has size {target_size}">;
+def err_offset_field : Error<
+    "cannot use '{name}' in 'offset_of' on '{type}': {reason}",
+    [note_declaration]>;
+def err_enum_value : Error<
+    "value {value} of '{name}' is already named '{original}'",
+    [note_declaration]>;
+def err_enum_member : Error<
+    "value {value} names no member of '{type}'",
+    [note_declaration]>;
 def err_object_type : Error<
     "'{type}' cannot be used as {role}",
     [note_declaration]>;
@@ -381,6 +408,27 @@ def err_layout_query : Error<
     "'{query}' requires one complete runtime object type">;
 
 // Control flow and calls
+def err_unknown_label : Error<
+    "no label named '{name}' is visible here">;
+def err_loop_target : Error<
+    "label '{name}' must name a loop enclosing this '{statement}'",
+    [note_declaration]>;
+def err_multiple_labels : Error<
+    "a statement can have only one label",
+    [note_declaration]>;
+def err_label_shadow : Error<
+    "label '{name}' shadows a label in an enclosing block",
+    [note_declaration]>;
+def err_jump_binding : Error<
+    "jump to '{label}' skips the declaration of '{name}'",
+    [note_declaration]>;
+def err_switch_coverage : Error<
+    "switch does not cover {missing} and has no 'else'">;
+def err_duplicate_case : Error<
+    "case value {value} is already covered",
+    [note_case]>;
+def err_case_value : Error<
+    "'{value}' cannot be a case value for '{type}'">;
 def err_binding_syntax : Error<
     "expected a declaration of the form 'let name: Type'">;
 def err_initializer_required : Error<
@@ -646,8 +694,11 @@ let Phase = "Evaluator" in {
 def err_user : Error<
     "{message}",
     [note_evaluation, note_specialization]>;
+def err_eval_enum : Error<
+    "value {value} names no member of '{type}' during compiler execution",
+    [note_evaluation]>;
 def err_eval_panic : Error<
-    "compiler execution reached 'panic'",
+    "evaluated code would cause a fatal runtime error",
     [note_evaluation]>;
 def err_eval_runtime : Error<
     "cannot {operation} runtime storage '{place}' during compiler execution",

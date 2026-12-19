@@ -26,6 +26,12 @@ void Session::run(const AnalysisRequest &r) {
         if (!d.failed())
             foreign.validate();
         state->mir = mir::lower(p, state->sources, d, r.cancellation);
+        for (size_t i = 0; i < state->mir.bodies.size(); ++i) {
+            auto &body = state->mir.bodies[i];
+            if (body.symbol)
+                state->functions.add(body.span, i);
+        }
+        state->functions.finish(r.cancellation);
         front::warnings(p, state->mir, state->sources, d);
     } catch (CompilerError &error) {
         describe(error);

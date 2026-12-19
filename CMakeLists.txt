@@ -16,6 +16,8 @@ if(NOT DEFINED CMAKE_JOB_POOL_LINK)
     set(CMAKE_JOB_POOL_LINK huc_link)
 endif()
 
+find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+
 # Deliberately keep the LLVM build out of the default HUC build graph.
 include(cmake/Toolchain.cmake)
 include(cmake/Diagnostics.cmake)

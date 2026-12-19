@@ -172,7 +172,13 @@ TypeId Checker::symbol(ExprId id, TypeId expected, bool callee) {
     auto &s = symbols[sym];
     auto ty = s.type;
     auto &t = types[ty];
-    if (s.is_type()) {
+    if (t.foreign && !c.complete(t.foreign, boundary))
+        p.incomplete_c_uses.insert(e.span);
+    if (s.kind == SymbolKind::Constant) {
+        h.op = Op::Value;
+        h.constant = true;
+        h.bits = s.value;
+    } else if (s.is_type()) {
         h.op = Op::TypeName;
         if (!callee)
             d.report(D::err_type_mismatch, e.span, {"type '" + s.name + "'", "a value"});
@@ -272,6 +278,11 @@ TypeId Checker::member(ExprId id, bool callee) {
     h.symbol = sym;
     h.root = h.arrow ? SymbolId{} : obj.root;
     h.unaligned = !h.arrow && obj.unaligned;
+    if (field.kind == SymbolKind::Constant) {
+        d.report(D::err_unknown_member, last.span, {types[lookup_type].name, last.text})
+            .explain("qualify the enumerator with its type");
+        return error_type;
+    }
     if (field.kind == SymbolKind::Function) {
         h.op = Op::Function;
         h.member_call = true;
@@ -387,6 +398,7 @@ TypeId Checker::array_literal(ExprId id, TypeId expected) {
             return error_type;
         }
         expected = types.array(element, e.args.size());
+        layout(expected, e.span, false);
         require_object(expected, e.span, "an array literal");
     }
     auto &t = types[expected];

@@ -55,6 +55,22 @@ DIType *DebugInfo::type(TypeId id) {
         else
             out = builder.createPointerType(signature(t.signature), bits);
         break;
+    case Kind::Enum: {
+        auto &declaration = cg.p.symbols[t.declaration];
+        auto *f = file(declaration.span.file);
+        SmallVector<Metadata *> members;
+        for (auto child : cg.p.definition(t.declaration).members) {
+            auto &s = cg.p.symbols[cg.p.binding(child)];
+            auto value = llvm::APInt(bits, s.value);
+            members.push_back(builder.createEnumerator(
+                s.name, t.is_signed ? static_cast<uint64_t>(value.getSExtValue()) : s.value,
+                !t.is_signed));
+        }
+        out = builder.createEnumerationType(f, t.name, f, position(declaration.span).line, bits,
+                                            t.align * 8, builder.getOrCreateArray(members),
+                                            type(t.element), 0, declaration.qualified, true);
+        break;
+    }
     case Kind::Integer:
         out = builder.createBasicType(t.name, bits, t.is_signed ? DW_ATE_signed : DW_ATE_unsigned);
         break;
@@ -78,9 +94,12 @@ DIType *DebugInfo::type(TypeId id) {
         auto *f = file(span.file);
         auto line = position(span).line;
         auto identity = t.declaration ? cg.p.symbols[t.declaration].qualified : t.name;
-        auto *record = builder.createStructType(f, t.name, f, line, bits, t.align * 8,
-                                                t.complete ? flags : DINode::FlagFwdDecl, nullptr,
-                                                {}, 0, nullptr, identity);
+        auto record_flags = t.complete ? flags : DINode::FlagFwdDecl;
+        auto *record =
+            t.is_union ? builder.createUnionType(f, t.name, f, line, bits, t.align * 8,
+                                                 record_flags, {}, 0, identity)
+                       : builder.createStructType(f, t.name, f, line, bits, t.align * 8,
+                                                  record_flags, nullptr, {}, 0, nullptr, identity);
         // A pointer type can be the first reference to a recursive
         // record. Give the record an identity now and resolve its
         // members after that pointer's debug type has been interned.
@@ -143,6 +162,8 @@ void DebugInfo::walk(syntax::StmtId id, DILocalScope *parent) {
     }
     for (auto child : stmt.statements)
         walk(child, parent);
+    for (auto &arm : stmt.arms)
+        walk(arm.body, parent);
     walk(stmt.body, parent);
     walk(stmt.otherwise, parent);
 }

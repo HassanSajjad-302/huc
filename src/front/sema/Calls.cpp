@@ -164,13 +164,14 @@ TypeId Checker::call(ExprId id, TypeId) {
     auto head = e.args.front();
     auto &callee = tree.exprs[head];
     if (callee.kind == Expr::Symbol && callee.path.parts.size() == 1 &&
-        intrinsic_name(callee.op.text))
+        intrinsic_name(callee.op.text)) {
+        if (callee.op.text == "enum_as" || callee.op.text == "bit_as" ||
+            callee.op.text == "offset_of") {
+            d.report(D::err_intrinsic_name, callee.span,
+                     {callee.op.text, "a call without a type operand"});
+            return error_type;
+        }
         return storage(id, callee.op.text);
-    if (callee.kind == Expr::Symbol && callee.path.parts.size() == 1 && callee.op.text == "panic" &&
-        !lookup(callee.path, false)) {
-        d.report(D::err_unsupported, where(head), {"a built-in panic call", "HUC0"})
-            .explain("declare a function returning never with the required signature");
-        return error_type;
     }
     auto t = expression(head, {}, true);
     if (t == error_type)

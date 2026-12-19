@@ -64,8 +64,8 @@ void CodeGen::declare(const mir::Unit &unit) {
         if (s.attrs.abstract) {
             llvm::IRBuilder<> ir(llvm::BasicBlock::Create(ctx, "abstract", fn));
             // Indirect dispatch into an abstract slot during construction
-            // or destruction is a terminating panic. No unwinding occurs.
-            auto message = "HUC0 panic: abstract method " + s.qualified + "\n";
+            // or destruction is a fatal runtime error. No unwinding occurs.
+            auto message = "HUC0 fatal runtime error: abstract method " + s.qualified + "\n";
             auto write = module.getOrInsertFunction("write", ir.getInt64Ty(), ir.getInt32Ty(),
                                                     ir.getPtrTy(), ir.getInt64Ty());
             ir.CreateCall(write, {ir.getInt32(2), string(message), ir.getInt64(message.size())});

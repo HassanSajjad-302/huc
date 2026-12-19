@@ -1,0 +1,27 @@
+module evidence;
+struct Text {
+    fn init(&mut self) {}
+    fn drop(&mut self) -> void {}
+}
+union Payload { let mut code: i32; let mut text: Text; }
+struct [nocopy] Value {
+    let has_text: bool;
+    let mut data: Payload;
+    fn init(&mut self, mut t: Text) : has_text = true { init_at(&self.data.text, t); }
+    fn init(&mut self, n: i32) : has_text = false { self.data.code = n; }
+    fn drop(&mut self) -> void { if (self.has_text) { drop_at(&self.data.text); } }
+}
+fn bad() -> void {
+    let mut value: Value = Value(Text());
+    value.data = value.data;
+} //~ warn-empty-cleanup
+fn good() -> void {
+    let mut value: Value = Value(42);
+    value.data = value.data;
+}
+fn plain() -> void {
+    let mut u: Payload;
+    init_at(&u.text, Text());
+    u = u;
+    drop_at(&u.text); //~ warn-empty-cleanup
+}

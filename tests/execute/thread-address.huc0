@@ -1,0 +1,32 @@
+module native.thread_address;
+extern "C" {
+    extern _Thread_local int depth;
+    struct Counter { int field; int data[4]; };
+    extern _Thread_local struct Counter local;
+    int compare(int (*worker)(int *, int *, int *));
+}
+
+fn [inline] address() -> mut i32* { return &c::depth; }
+fn [noinline] field_address() -> mut i32* { return &c::local.field; }
+
+let saved: mut i32* = &c::depth;
+let saved_field: mut i32* = &c::local.field;
+let saved_element: mut i32* = &c::local.data[2];
+let saved_inline: mut i32* = address();
+let saved_call: mut i32* = field_address();
+
+fn [callconv(c)] worker(a: mut i32*, b: mut i32*, cptr: mut i32*) -> i32 {
+    if (a != saved || b != saved_field || cptr != saved_element) { return 3; }
+    if (saved == &c::depth || saved_field == &c::local.field || saved_element == &c::local.data[2]) {
+        return 4;
+    }
+    if (a != saved_inline || b != saved_call || a == address() || b == field_address()) { return 5; }
+    return 0;
+}
+fn main() -> i32 {
+    if (saved != &c::depth || saved_field != &c::local.field || saved_element != &c::local.data[2]) {
+        return 1;
+    }
+    if (saved_inline != &c::depth || saved_call != &c::local.field) { return 2; }
+    return c::compare(worker);
+}

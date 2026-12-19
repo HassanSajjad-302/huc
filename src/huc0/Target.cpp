@@ -71,6 +71,11 @@ bool Target::optimize(llvm::Module &m) {
     // such as the scalar multiplies left after unrolling a small loop.
     llvm::PipelineTuningOptions tuning;
     tuning.SLPVectorization = level_ >= OptimizationLevel::O2;
+    if (level_ == OptimizationLevel::O1) {
+        tuning.LoopVectorization = false;
+        tuning.LoopUnrolling = false;
+        tuning.LoopInterleaving = false;
+    }
     llvm::PassBuilder builder(machine_.get(), tuning);
     builder.registerLoopAnalyses(loops);
     builder.registerFunctionAnalyses(functions);

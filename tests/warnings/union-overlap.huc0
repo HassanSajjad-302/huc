@@ -1,0 +1,34 @@
+module warnings.union_overlap;
+struct [nocopy] Text {
+    let len: i32;
+    fn [fieldwise] init(&mut self, len: i32);
+}
+union Payload {
+    let mut code: i32;
+    let mut words: i32[8];
+    let mut text: Text;
+}
+struct Holder {
+    let mut payload: Payload;
+    let mut sibling: i32;
+}
+fn format(n: i32) -> Text { return Text(n); }
+fn address(p: i32*) -> i32 { return 2; }
+
+fn assignment(p: mut Holder*) -> void {
+    p->payload.text = format(p->payload.code); //~ warn-read-after-drop
+    p->payload.text = format(p->payload.words[7]); //~ warn-read-after-drop
+}
+fn replace(p: mut Holder*, other: Holder*) -> void {
+    let u: mut Payload* = &p->payload;
+    let late: i32* = &u->words[7];
+    init_at(&u->text, format(*late)); //~ warn-init-at-read
+    init_at(&p->payload.text, format(u->code)); //~ warn-init-at-read
+    init_at(&u->code, u->words[7]); //~ warn-init-at-read
+
+    init_at(&u->code, address(&u->words[7]));
+    init_at(&u->text, format(p->sibling));
+    init_at(&u->text, format(other->payload.code));
+    init_at(&u->text, format(old u->code));
+    init_at(&u->words[0], u->words[1]);
+}

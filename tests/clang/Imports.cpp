@@ -105,7 +105,8 @@ TEST(c_exports_checked) {
         .expect(D::err_c_prototype);
     Fixture(R"(extern "C" { int app_f(int, ...); })" + fn).expect(D::err_c_prototype);
     Fixture(R"(extern "C" { int app_f; })" + fn).expect(D::err_export);
-    Fixture("fn [callconv(c),export] union()->void{}").expect(D::err_export);
+    Fixture("fn [callconv(c),export] restrict()->void{}").expect(D::err_export);
+    Fixture("fn [callconv(c),export] union()->void{}").expect(D::err_reserved_name);
     Fixture(R"(extern "C" {void register_fn(int (*p)(int));}
         fn plain(x:i32)->i32{return x;}
         fn work()->void{c::register_fn(plain);})")

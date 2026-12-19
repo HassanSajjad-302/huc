@@ -22,15 +22,16 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
     // with no back pointers into the Clang session or the editor.
     uses.resize(program.symbols.size());
     for (auto &ref : program.references) {
-        if (!ref.span || !ref.symbol)
+        if (!ref.span || !ref.symbol || program.symbols[ref.symbol].name == "_")
             continue;
-        names.try_emplace(ref.span, Occurrence{ref.symbol, program.symbols[ref.symbol].type});
+        names.try_emplace(ref.span, Occurrence{ref.symbol, program.symbols[ref.symbol].type,
+                                               ref.span, ref.declaration});
     }
     for (auto &[span, entry] : names)
         uses.at(entry.symbol.index).push_back(span);
     auto add = [&](Span span, front::TypeId type) {
         if (span && type && type != front::error_type)
-            types[span.file].push_back({span, type});
+            types.add(span, type);
     };
     for (uint32_t i = 0; i < program.exprs.size(); ++i) {
         auto &value = program.exprs[i];
@@ -48,33 +49,42 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
     }
     for (uint32_t i = 0; i < program.type_refs.size(); ++i)
         add(program.tree.types[syntax::TypeId{i}].span, program.type_refs[i]);
-    for (auto &[file, spans] : types) {
-        poll(request.cancellation);
-        std::sort(spans.begin(), spans.end(), [](auto &x, auto &y) {
-            return x.span.begin == y.span.begin ? x.span.end > y.span.end
-                                                : x.span.begin < y.span.begin;
-        });
-        uint32_t extent = 0;
-        for (auto &s : spans)
-            s.prefix_end = extent = std::max(extent, s.span.end);
-    }
+    types.finish(request.cancellation);
 }
 
 const Analysis::State::Occurrence *Analysis::State::resolve(FileId file, uint32_t offset) const {
+    if (cancelled)
+        return nullptr;
     auto after = names.upper_bound({file, offset, UINT32_MAX});
     if (after == names.begin())
         return nullptr;
     auto &[span, entry] = *std::prev(after);
     return (span.file == file && offset < span.end) ? &entry : nullptr;
 }
-std::optional<SymbolInfo> Analysis::symbol_at(FileId file, uint32_t offset) const {
-    auto *entry = state_->resolve(file, offset);
-    if (!entry)
+front::TypeId Analysis::State::type_at(FileId file, uint32_t offset) const {
+    if (cancelled)
         return {};
-    auto &p = state_->program;
-    auto &s = p.symbols[entry->symbol];
-    auto definition = s.definition ? p.tree.decls[s.definition].name.span : s.span;
-    return SymbolInfo{s.name, s.qualified, p.types[entry->type].name, s.span, definition};
+    if (auto *entry = resolve(file, offset)) {
+        if (program.symbols[entry->symbol].kind == front::SymbolKind::Label)
+            return {};
+        return entry->type;
+    }
+    return types.innermost(file, offset).value_or(front::TypeId{});
+}
+std::optional<SymbolInfo> Analysis::symbol_at(FileId file, uint32_t offset) const {
+    if (auto *entry = state_->resolve(file, offset))
+        return state_->describe(*entry);
+    return {};
+}
+std::vector<SymbolInfo> Analysis::declarations(FileId file) const {
+    if (cancelled())
+        return {};
+    std::vector<SymbolInfo> result;
+    for (auto it = state_->names.lower_bound({file, 0, 0});
+         it != state_->names.end() && it->first.file == file; ++it)
+        if (it->second.declaration)
+            result.push_back(state_->describe(it->second));
+    return result;
 }
 std::vector<Span> Analysis::references(FileId id, uint32_t offset) const {
     if (auto *entry = state_->resolve(id, offset))
@@ -82,25 +92,8 @@ std::vector<Span> Analysis::references(FileId id, uint32_t offset) const {
     return {};
 }
 std::optional<std::string> Analysis::type_at(FileId id, uint32_t offset) const {
-    auto &p = state_->program;
-    if (auto *entry = state_->resolve(id, offset))
-        return p.types[entry->type].name;
-    auto it = state_->types.find(id);
-    if (it == state_->types.end())
-        return {};
-    auto &spans = it->second;
-    auto after = std::upper_bound(
-        spans.begin(), spans.end(), offset,
-        [](uint32_t pos, const State::TypedSpan &s) { return pos < s.span.begin; });
-    // AST ranges are nested or disjoint. The first containing range in
-    // this order is the innermost one. prefix_end skips earlier subtrees.
-    while (after != spans.begin()) {
-        auto &item = *--after;
-        if (item.prefix_end <= offset)
-            break;
-        if (offset < item.span.end)
-            return p.types[item.type].name;
-    }
+    if (auto type = state_->type_at(id, offset))
+        return state_->program.types[type].name;
     return {};
 }
 } // namespace huc

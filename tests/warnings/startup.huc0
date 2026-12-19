@@ -1,0 +1,29 @@
+module warnings.startup;
+enum Kind : u8 { end, name, number }
+let mut x: i32;
+let mut y: i32;
+let mut a: i32[3];
+fn next_byte() -> u8 { return 0; }
+fn next_kind() -> Kind { return Kind::end; }
+fn next_ptr() -> mut i32* { return &x; }
+
+let overflow: i32[2] = [2147483647i32 + 1i32, next_byte()]; //~ warn-startup-undefined
+let division: i32[2] = [1i32 / 0i32, next_byte()]; //~ warn-startup-undefined
+let shift: u32[2] = [1u32 << 32u32, next_byte()]; //~ warn-startup-undefined
+let order: bool[2] = [&x < &y, next_byte() == 0]; //~ warn-startup-undefined
+let kinds: Kind[2] = [enum_as<Kind>(1u8 + 2u8), next_kind()]; //~ warn-startup-undefined
+let pointers: mut i32*[2] = [&a[0] + 4, next_ptr()]; //~ warn-startup-undefined
+let both: i32[3] = [2147483647i32 + 1i32, next_byte(), 1i32 / 0i32]; //~ warn-startup-undefined warn-startup-undefined
+let pair: u8[2] = [next_byte(), as<u8>(256.0)]; //~ warn-startup-undefined
+let outside: mut i32*[2] = [next_ptr(), &a[4]]; //~ warn-array-bounds
+
+let inside: mut i32*[2] = [next_ptr(), &a[0] + 3];
+let valid_cast: u8[2] = [next_byte(), as<u8>(256)];
+let runtime_choice: u8 = next_byte() == 0 ? as<u8>(256.0) : 0;
+let skipped_index: mut i32* = (1i32 < 2i32) ? next_ptr() : &a[4];
+let unknown: i32 = 1i32 / next_byte();
+
+fn main() -> i32 {
+    let local: u8 = (as<u8>(256.0) == 0) ? next_byte() : 1;
+    return 0;
+}

@@ -6,12 +6,12 @@ namespace {
 constexpr const char *expressions[] = {"symbol",      "literal", "unary",  "binary", "assignment",
                                        "conditional", "call",    "member", "index",  "active",
                                        "intrinsic",   "old",     "array",  "error"};
-constexpr const char *statements[] = {"block", "binding",  "expression", "if",
-                                      "for",   "while",    "return",     "drop",
-                                      "break", "continue", "error"};
-constexpr const char *decls[] = {"module", "import",    "extern", "type", "struct",
-                                 "impl",   "fn",        "init",   "copy", "drop",
-                                 "field",  "parameter", "let",    "error"};
+constexpr const char *statements[] = {"block", "binding", "expression", "if",    "for",
+                                      "while", "return",  "drop",       "break", "continue",
+                                      "goto",  "switch",  "error"};
+constexpr const char *decls[] = {"module", "import", "extern",     "type",  "struct", "impl",
+                                 "fn",     "init",   "copy",       "drop",  "field",  "parameter",
+                                 "let",    "enum",   "enumerator", "union", "error"};
 constexpr const char *types[] = {"named", "pointer", "array", "fn", "error"};
 } // namespace
 std::string dump(const Tree &tree, const File &f) {
@@ -76,6 +76,8 @@ std::string dump(const Tree &tree, const File &f) {
         if (s.span.file != f.id)
             continue;
         out << 's' << idx << ' ' << statements[s.kind];
+        if (s.label)
+            out << " label " << s.label.text;
         if (s.root)
             out << ' ' << s.root.text;
         attrs(s.attributes);
@@ -87,6 +89,13 @@ std::string dump(const Tree &tree, const File &f) {
         link("body=s", s.body);
         attrs(s.else_attributes);
         link("else=s", s.otherwise);
+        for (auto &arm : s.arms) {
+            out << (arm.values.empty() ? " else" : " case");
+            attrs(arm.attributes);
+            for (auto value : arm.values)
+                link("e", value);
+            link("body=s", arm.body);
+        }
         for (auto item : s.statements)
             link("s", item);
         pos(s.span);
@@ -96,8 +105,11 @@ std::string dump(const Tree &tree, const File &f) {
         auto idx = n++;
         if (e.span.file != f.id)
             continue;
-        out << 'e' << idx << ' ' << expressions[e.kind] << ' '
-            << json_quote(e.path.parts.empty() ? e.op.text : e.path.str());
+        out << 'e' << idx << ' ' << expressions[e.kind] << ' ';
+        if (e.kind == Expr::Intrinsic && !e.path.parts.empty())
+            out << json_quote(e.op.text) << " ." << e.path.str(".");
+        else
+            out << json_quote(e.path.parts.empty() ? e.op.text : e.path.str());
         link("t", e.target);
         for (auto arg : e.args)
             link("e", arg);

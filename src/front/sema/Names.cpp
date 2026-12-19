@@ -6,14 +6,19 @@ using syntax::Decl;
 using syntax::Path;
 
 bool Checker::intrinsic_name(std::string_view name) const {
-    return name == "init_at" || name == "drop_at" || name == "volatile_load" ||
-           name == "volatile_store" || name == "source_file" || name == "source_line" ||
-           name == "staged_file" || name == "staged_line";
+    return name == "bit_as" || name == "offset_of" || name == "enum_as" || name == "init_at" ||
+           name == "drop_at" || name == "volatile_load" || name == "volatile_store" ||
+           name == "source_file" || name == "source_line" || name == "staged_file" ||
+           name == "staged_line";
 }
 
 void Checker::bind(DeclId decl, SymbolId id) {
     p.bindings.at(decl.index) = id;
-    p.references.push_back({tree.decls[decl].name.span, id, true});
+    auto span = tree.decls[decl].name.span;
+    p.references.push_back({span, id, true});
+    auto &type = types[symbols[id].type];
+    if (type.foreign && !c.complete(type.foreign, boundary))
+        p.incomplete_c_uses.insert(span);
 }
 void Checker::refer(Span where, SymbolId id) {
     if (id)
@@ -171,6 +176,8 @@ TypeId Checker::type(syntax::TypeId id) {
             break;
         }
         binding = symbols[sym].type;
+        if (auto record = types[binding].foreign; record && !c.complete(record, boundary))
+            p.incomplete_c_uses.insert(s.span);
         break;
     }
     case syntax::Type::Pointer: {
@@ -242,6 +249,8 @@ bool Checker::c_signature(TypeId id, bool nested) const {
     auto &t = types[id];
     if (t.kind == Kind::Invalid)
         return true;
+    if (t.kind == Kind::Enum)
+        return false;
     if (t.aggregate()) {
         if (!nested)
             return false;
@@ -315,6 +324,7 @@ SymbolId Checker::foreign_name(const syntax::Name &n, bool report) {
         s.foreign = id;
         s.mut = !fact.fixed;
         s.volatile_ = fact.is_volatile;
+        s.thread_local_storage = fact.thread_local_storage;
         s.value = fact.constant;
         s.alignment = types[type].align;
         if (type == error_type && report)
@@ -381,6 +391,8 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         c_records[ct.identity] = mapped;
         auto &t = types[mapped];
         t.foreign = t.representation = id;
+        t.is_union = ct.is_union;
+        t.foreign_declaration = ct.declaration;
         t.sealed = t.complete = ct.size != 0;
         t.size = ct.size;
         t.align = ct.align;
@@ -409,10 +421,12 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
                 }
                 continue;
             }
-            auto sym =
-                symbols.add({SymbolKind::Field, f.name, t.name + "." + f.name, {}, elem, module});
+            auto sym = symbols.add(
+                {SymbolKind::Field, f.name, t.name + "." + f.name, f.declaration, elem, module});
             auto &s = symbols[sym];
             s.owner = mapped;
+            if (s.span)
+                p.references.push_back({s.span, sym, true});
             s.mut = !f.fixed;
             s.volatile_ = f.is_volatile;
             s.bit_offset = f.bit_offset;

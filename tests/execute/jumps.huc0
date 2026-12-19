@@ -1,0 +1,81 @@
+module native.jumps;
+
+let mut log: i64;
+fn mark(n: i64) -> void { log = log * 10 + n; }
+struct Owner {
+    let id: i64;
+    fn [fieldwise] init(&mut self, id: i64);
+    fn drop(&mut self) -> void { mark(self.id); }
+    fn read(&self) -> i64 { mark(1); return self.id; }
+}
+
+fn cycle(right: bool) -> i32 {
+    let mut n: i32;
+    if (right) { goto b; }
+    label /* first */ a:
+    if (n > 3) { return n; }
+    n += 2;
+    label b: n += 1;
+    goto a;
+}
+
+fn drain(owned: Owner) -> void {}
+fn retry(move_it: bool) -> void {
+    let mut i: i64 = 0;
+    label again:
+    let [noinit] mut delayed: Owner;
+    let mut second: Owner = Owner(i + 2);
+    delayed = Owner(i + 1);
+    if (i == 0) {
+        i += 2;
+        if (move_it) { drain(delayed); }
+        { let local: Owner = Owner(5); goto again; }
+    }
+    drop second;
+}
+fn loops() -> void {
+    let mut i: i32;
+    label rows: for (let outer: Owner = Owner(1); i < 3; i += 1, mark(2)) {
+        let body: Owner = Owner(3);
+        for (let inside: Owner = Owner(4); ; mark(5)) {
+            let inner: Owner = Owner(6);
+            switch (i) {
+                case 0 { continue rows; }
+                case 1 { break rows; }
+                else { return; }
+            }
+        }
+    }
+}
+fn restart() -> void {
+    let mut i: i64;
+    label first: for (let header: Owner = Owner(i + 1); ; mark(9)) {
+        i += 1;
+        if (i < 3) { goto first; }
+        break first;
+    }
+}
+fn pick() -> void {
+    switch (Owner(2).read()) {
+        case 2 { mark(3); }
+        else { mark(4); }
+    }
+}
+fn main() -> i32 {
+    if (cycle(true) != 4 || cycle(false) != 6) { return 1; }
+    retry(false);
+    if (log != 52143) { return 2; }
+    log = 0;
+    retry(true);
+    if (log != 15243) { return 3; }
+    log = 0;
+    loops();
+    if (log != 64326431) { return 4; }
+    log = 0;
+    restart();
+    if (log != 123) { return 5; }
+    log = 0;
+    pick();
+    if (log != 123) { return 6; }
+    return 0;
+}

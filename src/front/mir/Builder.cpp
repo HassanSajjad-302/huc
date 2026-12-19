@@ -6,6 +6,12 @@ using front::SymbolKind;
 using front::Transfer;
 using syntax::Stmt;
 
+namespace {
+Span closing_brace(Span block) {
+    return {block.file, block.end - 1, block.end};
+}
+} // namespace
+
 Instruction &Builder::emit(Code code, Span site, PlaceId dest, PlaceId a, PlaceId b) {
     if (!open())
         current = block(); // e.g. an operand after a call returning never
@@ -13,7 +19,7 @@ Instruction &Builder::emit(Code code, Span site, PlaceId dest, PlaceId a, PlaceI
 }
 void Builder::end(Terminator term) {
     if (open())
-        body.blocks[current].end = term;
+        body.blocks[current].end = std::move(term);
 }
 void Builder::jump(BlockId target, Span span, unsigned unroll) {
     end({End::Jump, span, {}, target, {}, 0, unroll});
@@ -100,13 +106,24 @@ void Builder::statement(StmtId id) {
     switch (s.kind) {
     case Stmt::Block: {
         scopes.emplace_back();
+        // Reserve entries before emitting any forward jumps. A label can
+        // make a statement reachable again after an unconditional exit.
+        for (auto child : s.statements)
+            if (tree.statements[child].label)
+                labels.emplace(child, block());
         for (auto child : s.statements) {
-            if (!open())
-                break;
+            auto &stmt = tree.statements[child];
+            if (stmt.label) {
+                auto target = labels.at(child);
+                jump(target, stmt.label.span);
+                current = target;
+            } else if (!open()) {
+                current = block();
+            }
             statement(child);
         }
         if (open())
-            exit_scopes(scopes.size() - 1, {s.span.file, s.span.end - 1, s.span.end});
+            exit_scopes(scopes.size() - 1, closing_brace(s.span));
         scopes.pop_back();
         break;
     }
@@ -139,11 +156,22 @@ void Builder::statement(StmtId id) {
     case Stmt::While:
         handle_loop(id);
         break;
+    case Stmt::Switch:
+        handle_switch(id);
+        break;
+    case Stmt::Goto:
+        for (auto it = h.leaving.rbegin(); it != h.leaving.rend(); ++it)
+            clean(body.bindings.at(*it), s.span);
+        jump(labels.at(h.target), s.span);
+        break;
     case Stmt::Break:
     case Stmt::Continue: {
-        auto &loop = loops.back();
-        exit_scopes(loop.keep, s.span);
-        jump(s.kind == Stmt::Break ? loop.exit : loop.update, s.span);
+        auto loop = std::find_if(loops.rbegin(), loops.rend(),
+                                 [&](auto &candidate) { return candidate.statement == h.target; });
+        if (loop == loops.rend())
+            throw CompilerError("MIR", "missing enclosing loop for exit", s.span);
+        exit_scopes(loop->keep, s.span);
+        jump(s.kind == Stmt::Break ? loop->exit : loop->update, s.span);
         break;
     }
     case Stmt::Return:
@@ -168,15 +196,41 @@ void Builder::handle_if(StmtId id) {
     int hint = h.attrs.likely || h.else_attrs.unlikely   ? 1
                : h.attrs.unlikely || h.else_attrs.likely ? -1
                                                          : 0;
-    branch(cond, yes, no, s.span, hint);
+    branch(cond, yes, no, span(s.expr), hint);
     current = yes;
     statement(s.body);
-    jump(merge, s.span);
+    jump(merge, closing_brace(tree.statements[s.body].span));
     current = no;
     if (s.otherwise)
         statement(s.otherwise);
-    jump(merge, s.span);
+    jump(merge, closing_brace(s.span));
     current = merge;
+}
+
+void Builder::handle_switch(StmtId id) {
+    auto &s = tree.statements[id];
+    auto &arms = p.stmt(id).arms;
+    // Save the scalar value and finish the full expression before dispatch.
+    auto selector = condition(s.expr);
+    auto join = block();
+    Terminator dispatch{End::Switch, s.span.through(span(s.expr)), selector};
+    for (auto &arm : arms) {
+        int hint = arm.attrs.likely ? 1 : arm.attrs.unlikely ? -1 : 0;
+        if (arm.values.empty()) {
+            dispatch.yes = block();
+            dispatch.likely = hint;
+        } else
+            dispatch.arms.push_back({block(), arm.values, hint});
+    }
+    auto start = current;
+    end(std::move(dispatch));
+    auto &term = body.blocks[start].end;
+    for (size_t i = 0; i < s.arms.size(); ++i) {
+        current = i == term.arms.size() ? term.yes : term.arms[i].target;
+        statement(s.arms[i].body);
+        jump(join, closing_brace(s.arms[i].span));
+    }
+    current = join;
 }
 
 void Builder::handle_loop(StmtId id) {
@@ -186,17 +240,18 @@ void Builder::handle_loop(StmtId id) {
     scopes.emplace_back();
     if (s.init)
         statement(s.init);
-    jump(header, s.span);
+    auto head = Span{s.span.file, s.span.begin, tree.statements[s.body].span.begin};
+    jump(header, head);
     current = header;
     if (s.expr) {
         auto v = condition(s.expr);
-        branch(v, body_block, exit, s.span, attrs.likely ? 1 : attrs.unlikely ? -1 : 0);
+        branch(v, body_block, exit, span(s.expr), attrs.likely ? 1 : attrs.unlikely ? -1 : 0);
     } else
-        jump(body_block, s.span);
-    loops.push_back({exit, update, scopes.size()});
+        jump(body_block, head);
+    loops.push_back({exit, update, scopes.size(), id});
     current = body_block;
     statement(s.body);
-    jump(update, s.span);
+    jump(update, closing_brace(s.span));
     loops.pop_back();
     current = update;
     for (auto e : s.updates) {
@@ -204,9 +259,9 @@ void Builder::handle_loop(StmtId id) {
         value(e);
         finish_expression(span(e));
     }
-    jump(header, s.span, attrs.unroll);
+    jump(header, closing_brace(s.span), attrs.unroll);
     current = exit;
-    exit_scopes(scopes.size() - 1, s.span);
+    exit_scopes(scopes.size() - 1, closing_brace(s.span));
     scopes.pop_back();
 }
 
@@ -265,7 +320,10 @@ Body Builder::function(SymbolId id) {
             if (decl.body)
                 exit.begin = exit.end - 1;
             exit_scopes(0, exit);
-            end({signature.result == front::void_type ? End::Return : End::Fallthrough, decl.span});
+            if (signature.result == front::void_type)
+                end({End::Return, exit});
+            else
+                end({End::Fallthrough, decl.span});
         }
     }
     return std::move(body);

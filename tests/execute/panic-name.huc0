@@ -1,0 +1,9 @@
+module native.panic_name;
+extern "C" { int send_back(int (*f)(void)) { return f(); } }
+fn [callconv(c)] panic() -> i32;
+fn forward() -> i32 { return panic(); }
+fn [callconv(c)] panic() -> i32 { return 7; }
+fn main() -> i32 {
+    let f: fn [callconv(c)]() -> i32 = panic;
+    return forward() + f() + c::send_back(panic) - 21;
+}

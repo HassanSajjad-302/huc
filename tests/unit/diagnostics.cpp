@@ -1,4 +1,4 @@
-// Compile after generating DiagnosticMessages.hpp with tools/diagnostics.mjs.
+// Compile after generating DiagnosticMessages.hpp with tools/diagnostics.py.
 #include "DiagnosticMessages.hpp"
 
 #include <algorithm>

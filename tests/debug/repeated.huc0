@@ -1,0 +1,12 @@
+module debug.repeated;
+
+fn [noinline] add_twice(x: i32) -> i32 {
+    let mut total: i32 = 0;
+    total += x;
+    total += x;
+    return total;
+}
+
+fn main() -> i32 {
+    return add_twice(21) - 42;
+}

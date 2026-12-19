@@ -16,9 +16,18 @@ enum class On {
     Global,
     Parameter,
     Branch,
-    Loop
+    Loop,
+    Union
+};
+struct Label {
+    StmtId statement;
+    SymbolId symbol;
+    size_t bindings;
 };
 struct Scope {
+    std::map<std::string, Label, std::less<>> labels;
+    std::vector<DeclId> declarations;
+    size_t seen = 0;
     std::map<std::string, SymbolId, std::less<>> locals;
     SymbolId result;
 };
@@ -38,7 +47,7 @@ class Checker {
     foreign::Position boundary;
     SymbolId function;
     TypeId owner;
-    unsigned loops = 0;
+    std::vector<StmtId> loops;
     unsigned nesting = 0;
     std::vector<Scope> scopes;
     std::vector<std::function<void()>> pending;
@@ -94,6 +103,12 @@ class Checker {
     TypeId foreign_type(foreign::TypeId);
     TypeId type(syntax::TypeId);
     void structure(DeclId);
+    void enumeration(DeclId);
+    std::optional<Integer> literal_value(ExprId);
+    void collect_labels(StmtId);
+    void jump(StmtId);
+    void switch_statement(StmtId);
+    void resolve_offset(ExprId, TypeId, foreign::Position);
     void add_field(DeclId);
     void add_function(DeclId, bool in_impl = false);
     void check_override(SymbolId, SymbolId);
@@ -112,9 +127,6 @@ class Checker {
     bool runs_init(TypeId, ExprId) const;
     foreign::TypeId representation(TypeId);
     bool c_signature(TypeId, bool behind_pointer = false) const;
-    bool is_constant(ExprId) const;
-    bool constant_default(TypeId) const;
-    bool constant_init(SymbolId) const;
     void check_global_initializers();
     void check_exports();
     std::optional<Integer> exact(ExprId);

@@ -69,7 +69,7 @@ TEST(parser_recovery) {
 TEST(parser_runtime_only) {
     for (auto s : {"let1 x: i32 = 1;", "fn f<T:auto>() -> T;", "let a: auto = 1;",
                    "let a: bool = @f();", "let a: bool = is_basic<T>();",
-                   "fn f() -> void { goto next; }", "struct X { let a: u32[1+2]; }"}) {
+                   "fn f() -> void { goto next(); }", "struct X { let a: u32[1+2]; }"}) {
         Parsed p;
         p.parse(s);
         CHECK(p.d.failed());
@@ -77,11 +77,21 @@ TEST(parser_runtime_only) {
 }
 TEST(lexer_numbers) {
     for (auto s : {"0", "0xFf", "0_123u8", "0o721", "12_000usize", "0b10_10", "0xff00_ff00u32",
-                   "0.89", "0.1f32", "0x1.8p+1", "1e1_0"})
+                   "0.89", "0.1f32", "0x1.8p+1", "1e1_0", "0x1f32", "0xff32", ".5f32", "1.f32",
+                   "1e3f64", "1e1_0f64", "0x1.8p+1f32", "0x1p3f64"})
         CHECK(syntax::parse_number(s).valid);
-    for (auto s : {"089", "0x_7", "0B12", "0b", "1__2", "123_", "1_i32", "1e_3", "2._3", "3_.4",
-                   "1ef32", "1.2.3", "12u7"})
+    for (auto s :
+         {"089", "0x_7", "0B12", "0b", "1__2", "123_", "1_i32", "1e_3", "2._3", "3_.4", "1ef32",
+          "1.2.3", "12u7", "1f32", "1.0F32", "1e+f32", "0x1.8f32", "1.0_f32", "1e1_0_f64"})
         CHECK(!syntax::parse_number(s).valid);
+}
+TEST(parser_qualified_numbers) {
+    Parsed p;
+    p.parse("let x:usize=1usize+2usize-1usize; let y:f64=1e+2f64-0x1p-1f32;");
+    p.valid();
+    for (auto &e : p.tree.exprs)
+        if (e.kind == syntax::Expr::Literal)
+            CHECK(syntax::parse_number(e.op.text).valid);
 }
 TEST(parser_determinism) {
     auto load = []() {
@@ -108,5 +118,12 @@ TEST(literal_precision) {
     CHECK(!Integer("128").fits(8, true));
     CHECK(Integer("ff", 16).low_bits() == 255);
     CHECK(float_literal("0.1", true) == 0x3dcccccd);
+    CHECK(float_literal("1e-50", true) == 0);
+    CHECK(float_literal("0x1p-1075", false) == 0);
+    CHECK(float_literal("0x1p-1074", false) == 1);
+    CHECK(!float_literal("1e400", false));
+    CHECK(!syntax::parse_number("0x1f32").floating);
+    auto f = syntax::parse_number("0x1.8p+1f32");
+    CHECK(f.floating && f.digits == "0x1.8p+1" && f.suffix == "f32");
     CHECK(float_literal("0x1.8p2", false) == 0x4018000000000000ULL);
 }

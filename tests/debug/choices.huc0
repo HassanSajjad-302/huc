@@ -1,0 +1,21 @@
+module debug.choices;
+
+enum Kind : i8 { low = -1, high = 1, alias = Kind::high }
+union Cell {
+    let mut integer: i32;
+    let mut real: f32;
+}
+fn [noinline] inspect(k: Kind, cell: Cell*) -> i32 {
+    switch (k) {
+        case Kind::low {
+            let v: i32 = cell->integer;
+            return v;
+        }
+        case Kind::alias { return 0; }
+    }
+}
+fn main() -> i32 {
+    let mut cell: Cell;
+    cell.integer = 42;
+    return inspect(Kind::low, &cell) - 42;
+}

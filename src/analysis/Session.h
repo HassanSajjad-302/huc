@@ -1,4 +1,5 @@
 #pragma once
+#include "common/SpanIndex.h"
 #include "huc/analysis/Analysis.h"
 #include "huc/front/Mir.h"
 
@@ -14,15 +15,15 @@ struct Analysis::State {
     struct Occurrence {
         front::SymbolId symbol;
         front::TypeId type;
-    };
-    struct TypedSpan {
         Span span;
-        front::TypeId type;
-        uint32_t prefix_end = 0;
+        bool declaration;
     };
     std::map<Span, Occurrence> names;
     std::vector<std::vector<Span>> uses;
-    std::map<FileId, std::vector<TypedSpan>> types;
+    SpanIndex<front::TypeId> types;
+    SpanIndex<size_t> functions;
+    front::TypeId type_at(FileId, uint32_t) const;
+    SymbolInfo describe(const Occurrence &) const;
     void index(const AnalysisRequest &, const foreign::Session &);
     explicit State(const AnalysisRequest &r)
         : sources(r.overlays), diagnostics(r.warnings), revision(r.revision) {}

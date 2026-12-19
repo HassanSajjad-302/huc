@@ -101,6 +101,8 @@ void Checker::run() {
     }
 
     c.check_imports();
+    if (c.unit_count() && !d.failed())
+        types[char_type].is_signed = c.char_is_signed();
     for (auto id : p.graph.order) {
         if (!views.contains(id))
             continue;
@@ -137,7 +139,11 @@ void Checker::check_next(DeclId key) {
     case Decl::Alias:
         declare(key, SymbolKind::Alias, type(decl.type));
         break;
+    case Decl::Enum:
+        enumeration(key);
+        break;
     case Decl::Structure:
+    case Decl::Union:
     case Decl::Impl:
         structure(key);
         break;
@@ -176,7 +182,7 @@ void Checker::structure(DeclId key) {
     auto id = found == p.registry.end() ? SymbolId{} : found->second;
     if (decl.kind == Decl::Impl) {
         if (!id || symbols[id].kind != SymbolKind::Type || !symbols[id].definition ||
-            symbols[id].module != module) {
+            symbols[id].module != module || types[symbols[id].type].is_union) {
             d.report(D::err_impl_target, decl.name.span, {decl.name.text});
             return;
         }
@@ -187,13 +193,19 @@ void Checker::structure(DeclId key) {
         owner = {};
         return;
     }
-    auto attrs = attributes(decl.attributes, On::Structure);
+    const bool is_union = decl.kind == Decl::Union;
+    auto attrs = attributes(decl.attributes, is_union ? On::Union : On::Structure);
     if (decl.forward && !decl.attributes.empty())
         d.report(D::err_forward_attribute, decl.attributes[0].span, {decl.attributes[0].name.text});
     if (id) {
         if (symbols[id].kind != SymbolKind::Type || symbols[id].definition ||
             symbols[id].module != module) {
             duplicate(decl.name, id);
+            return;
+        }
+        if (types[symbols[id].type].is_union != is_union) {
+            d.report(D::err_forward_mismatch, decl.name.span, {decl.name.text, "declaration kind"})
+                .note(D::note_declaration, symbols[id].span, {decl.name.text});
             return;
         }
         if (symbols[id].published != decl.published)
@@ -203,6 +215,7 @@ void Checker::structure(DeclId key) {
     } else {
         id = declare(key, SymbolKind::Type);
         symbols[id].type = types.record(decl.name.text, id);
+        types[symbols[id].type].is_union = is_union;
     }
     if (decl.forward)
         return;

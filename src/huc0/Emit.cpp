@@ -1,5 +1,6 @@
 #include "huc0/CodeGen.h"
 #include "llvm/IR/MDBuilder.h"
+#include <algorithm>
 
 namespace huc::backend {
 using mir::Code;
@@ -7,7 +8,9 @@ using mir::Role;
 using mir::Storage;
 
 Emitter::Emitter(CodeGen &cg, const mir::Body &b, Function *f, Signature sig)
-    : cg(cg), body(b), origin(b.span),
+    // Setup instructions belong to the function name. Using its full
+    // body here would map every source breakpoint to the prologue.
+    : cg(cg), body(b), origin(b.symbol ? cg.p.definition(b.symbol).name.span : b.span),
       ir(cg.ctx, llvm::ConstantFolder{},
          llvm::IRBuilderCallbackInserter(
              [this](llvm::Instruction *ins) { this->cg.mark(ins, origin); })),
@@ -52,9 +55,14 @@ void Emitter::begin() {
             set_flag(id, false);
         }
         switch (place.storage) {
-        case Storage::Global:
-            slots[i] = cg.global(place.symbol);
+        case Storage::Global: {
+            auto *global = cg.global(place.symbol);
+            if (cg.p.symbols[place.symbol].thread_local_storage)
+                slots[i] = ir.CreateThreadLocalAddress(global);
+            else
+                slots[i] = global;
             break;
+        }
         case Storage::Result:
             slots[i] = ptr(body.result);
             break;
@@ -212,6 +220,20 @@ void Emitter::instruction(const Instruction &op) {
         store(dst, binary(op.text, lhs, type(a), rhs, type(b), type(dst)));
         break;
     }
+    case Code::BitCast: {
+        auto &to = info(type(dst)), &from = info(type(a));
+        if (!to.aggregate() && !from.aggregate())
+            store(dst, ir.CreateBitCast(load(a), cg.scalar(type(dst))));
+        else if (to.aggregate() && from.aggregate())
+            transfer(dst, a, false);
+        else if (from.aggregate())
+            store(dst, ir.CreateAlignedLoad(cg.scalar(type(dst)), ptr(a),
+                                            llvm::Align(slot(a).align), slot(a).is_volatile));
+        else
+            ir.CreateAlignedStore(load(a), ptr(dst), llvm::Align(slot(dst).align),
+                                  slot(dst).is_volatile);
+        break;
+    }
     case Code::Convert:
         store(dst, convert(load(a), type(a), type(dst)));
         break;
@@ -269,6 +291,48 @@ void Emitter::terminate(const mir::Terminator &end) {
                                                                   end.likely < 0 ? 2000 : 1);
         ir.CreateCondBr(truth(load(end.condition)), blocks.at(end.yes.index),
                         blocks.at(end.no.index), weights);
+        break;
+    }
+    case End::Switch: {
+        auto *otherwise = end.yes ? blocks.at(end.yes.index)
+                                  : llvm::BasicBlock::Create(cg.ctx, "switch.unreachable", fn);
+        if (!end.yes)
+            llvm::IRBuilder<>(otherwise).CreateUnreachable();
+        auto *value = load(end.condition);
+        bool hinted = end.likely != 0;
+        size_t largest = 1, cases = 0;
+        for (auto &arm : end.arms) {
+            cases += arm.values.size();
+            largest = std::max(largest, arm.values.size());
+            hinted |= arm.likely != 0;
+        }
+        auto *dispatch = ir.CreateSwitch(value, otherwise, cases);
+        // Use the branch hint ratio with an intermediate weight for
+        // unmarked arms. Scale together before dividing each arm's total
+        // so even a long unlikely list can share the weight evenly.
+        auto scale = std::min<size_t>(largest, UINT32_MAX / 2000);
+        auto weight = [scale](int hint) -> uint32_t {
+            return scale * (hint > 0 ? 2000 : hint < 0 ? 1 : 45);
+        };
+        llvm::SmallVector<uint32_t> weights;
+        if (hinted) {
+            weights.reserve(cases + 1);
+            weights.push_back(end.yes ? weight(end.likely) : 0u);
+        }
+        for (auto &arm : end.arms) {
+            auto total = weight(arm.likely);
+            auto count = arm.values.size();
+            for (size_t j = 0; j < count; ++j) {
+                auto *key =
+                    llvm::cast<llvm::ConstantInt>(cg.number(type(end.condition), arm.values[j]));
+                dispatch->addCase(key, blocks.at(arm.target.index));
+                if (hinted)
+                    weights.push_back(total / count + (j < total % count));
+            }
+        }
+        if (hinted)
+            dispatch->setMetadata(llvm::LLVMContext::MD_prof,
+                                  llvm::MDBuilder(cg.ctx).createBranchWeights(weights));
         break;
     }
     case End::Return:

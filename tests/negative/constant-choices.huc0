@@ -1,0 +1,8 @@
+module negative.constant_choices;
+fn next_byte() -> u8 { return 0; }
+let pick: u8 = (as<u8>(256.0) == 0) ? next_byte() : 1; //~ err-constant-conversion
+let both: bool = (as<u8>(256.0) == 0) && next_byte() != 1; //~ err-constant-conversion
+let one: bool = (as<u8>(256.0) == 0) || next_byte() != 1; //~ err-constant-conversion
+let first: u8[2] = [next_byte(), (1i32 / 0i32 == 3) ? 1 : 2]; //~ err-constant-operation
+let last: u8[2] = [(2147483647i32 + 1i32 == 3) ? 1 : 2, next_byte()]; //~ err-constant-operation
+fn main() -> i32 { return 0; }

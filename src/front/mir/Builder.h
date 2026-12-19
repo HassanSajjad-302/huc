@@ -10,6 +10,7 @@ using syntax::StmtId;
 struct Loop {
     BlockId exit, update;
     size_t keep;
+    StmtId statement;
 };
 
 class Builder {
@@ -22,6 +23,7 @@ class Builder {
     BlockId current;
     std::vector<std::vector<PlaceId>> scopes;
     std::vector<Loop> loops;
+    std::map<StmtId, BlockId> labels;
     std::vector<PlaceId> temporaries;
     std::map<ExprId, PlaceId> saved;
     unsigned depth = 0;
@@ -68,6 +70,7 @@ class Builder {
     void statement(StmtId);
     void handle_if(StmtId);
     void handle_loop(StmtId);
+    void handle_switch(StmtId);
     void handle_return(StmtId);
     PlaceId place(ExprId, bool whole_store = false);
     PlaceId variable(SymbolId, Span);

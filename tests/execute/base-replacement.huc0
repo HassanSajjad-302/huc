@@ -1,0 +1,55 @@
+module native.base_replacement;
+
+let mut log: i32;
+fn note(n: i32) -> void { log = log * 10 + n; }
+
+struct [base] Parent {
+    let id: i32;
+    fn [fieldwise] init(&mut self, id: i32);
+    fn drop(&mut self) -> void { note(self.id); }
+}
+struct Child : Parent {
+    fn init(&mut self, id: i32) : Parent(id) {}
+    fn drop(&mut self) -> void { note(2); }
+}
+fn slot(p: mut Parent*) -> mut Parent* {
+    note(3);
+    return p;
+}
+fn relay(mut v: Parent) -> Parent { return v; }
+fn replace(how: i32) -> void {
+    let mut current: Parent = Parent(1);
+    let mut incoming: Child = Child(5);
+    if (how == 0) {
+        *slot(&current) = as<Parent>(incoming);
+    } else if (how == 1) {
+        *slot(&current) = relay(as<Parent>(incoming));
+    } else if (how == 2) {
+        *slot(&current) = (old as<Parent>(incoming));
+    } else {
+        let dst: mut Parent* = slot(&current);
+        *dst = (old as<Parent>(incoming));
+    }
+}
+fn maybe(live: bool, choose: bool) -> void {
+    let [noinit] mut dst: Parent;
+    if (live) { dst = Parent(1); }
+    let mut a: Child = Child(5);
+    let mut b: Child = Child(6);
+    dst = choose ? as<Parent>(a) : as<Parent>(b);
+}
+fn main() -> i32 {
+    let expected: i32[4] = [3125, 3125, 2315, 3215];
+    for (let mut i: i32 = 0; i < 4; i += 1) {
+        log = 0;
+        replace(i);
+        if (log != expected[i]) { return 1; }
+    }
+    log = 0;
+    maybe(true, true);
+    if (log != 12265) { return 2; }
+    log = 0;
+    maybe(false, false);
+    if (log != 2256) { return 3; }
+    return 0;
+}

@@ -1,0 +1,65 @@
+module native.enums;
+
+extern "C" { enum { other = 17 }; }
+enum Kind : u8 {
+    end,
+    name = 1,
+    number = Kind::name + 1,
+    word = Kind::name,
+    again = Kind::word,
+    symbol,
+    other = Kind::again + 16,
+    tail = Kind::other - 1,
+}
+
+enum Delta : i8 { low = -128, high = 127 }
+enum Code : c8 { zero, letter = 'a', high = '\xff' }
+enum Flag : u64 { none, top = 18446744073709551615u64 }
+type Alias = Kind;
+impl Kind {
+    fn raw(&self) -> u8 { return as<u8>(self); }
+    fn decode(n: u8) -> Kind { return enum_as<Kind>(n); }
+    fn owns(self) -> bool { return self == Kind::name; }
+}
+struct Box {
+    let mut k: Kind;
+    fn [fieldwise] init(&mut self);
+}
+let mut defaults: Kind[2];
+let names: Alias[2] = [Kind::word, Kind::symbol];
+
+fn [noinline] code(k: Kind) -> i32 {
+    switch (k) {
+        case [unlikely] Kind::end { return 0; }
+        case Kind::word, Kind::other, Kind::tail, { return 1; }
+        case [likely] Kind::number { return 2; }
+        case Kind::symbol { return 3; }
+    }
+}
+fn [noinline] check(tag: i32) -> bool {
+    switch (tag) {
+        case -1u8, c::other, 'a', -128 { return true; }
+        else [unlikely] { return false; }
+    }
+}
+fn choose(b: bool) -> Flag {
+    switch (b) {
+        case true { return Flag::top; }
+        case false { return Flag::none; }
+    }
+}
+
+fn main() -> i32 {
+    let mut k: Alias;
+    if (defaults[0] != Kind::end || k != Kind::end || Box().k != Kind::end) { return 1; }
+    if (size_of<Kind>() != 1 || align_of<Flag>() != 8 || Kind::again != Kind::name) { return 2; }
+    if (!names[0].owns() || names[1].raw() != 3 || Kind::tail.raw() != 16) { return 3; }
+    k = Kind::decode(2);
+    if (code(k) != 2 || code(Kind::name) != 1 || code(Kind::symbol) != 3) { return 4; }
+    if (k <= Kind::name || k >= Kind::other || k < Kind::number || k > Kind::symbol) { return 5; }
+    if (Delta::low >= Delta::high || as<i8>(Delta::low) != -128) { return 6; }
+    if (as<c8>(Code::letter) != 'a' || as<c8>(Code::high) != -1) { return 7; }
+    if (!check(255) || !check(17) || !check(97) || !check(-128) || check(18)) { return 8; }
+    if (choose(true) <= choose(false) || as<u64>(Flag::top) != 0xffffffffffffffffu64) { return 9; }
+    return 0;
+}

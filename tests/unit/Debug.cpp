@@ -95,3 +95,57 @@ TEST(debug_gdb_hierarchy) {
                                      debug.message);
 }
 #endif
+
+TEST(debug_union_enum_metadata) {
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
+        test::Program p(level);
+        p.request.debug_info = true;
+        p.request.root = HUC_TEST_ROOT "/tests/debug/choices.huc0";
+        auto output = p.compile();
+        test::success(driver::execute({HUC_DWARFDUMP, "--verify", p.options.object.string()}));
+        auto text = test::read(*output.find(ArtifactKind::IR));
+        CHECK(text.find("DW_TAG_union_type") != text.npos);
+        CHECK(text.find("DW_TAG_enumeration_type") != text.npos);
+        CHECK(text.find("DIEnumerator(name: \"low\", value: -1") != text.npos);
+        CHECK(text.find("DIEnumerator(name: \"alias\", value: 1") != text.npos);
+        CHECK(p.run().empty());
+    }
+}
+
+#ifdef HUC_GDB
+TEST(debug_gdb_switch_arm) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.debug_info = true;
+    p.request.root = HUC_TEST_ROOT "/tests/debug/choices.huc0";
+    p.compile();
+    test::success(driver::link(p.options));
+    auto r = driver::execute({"timeout", "15s", HUC_GDB, "--batch", "-nx", "-quiet", "-iex",
+                              "set debuginfod enabled off", "-ex", "break choices.huc0:12", "-ex",
+                              "run", "-ex", "print k", "-ex", "print cell->integer", "-ex",
+                              "print v", p.options.output.string()});
+    test::success(r);
+    for (auto text : {"low", "$2 = 42", "$3 = 42"})
+        if (r.message.find(text) == std::string::npos)
+            throw std::runtime_error(r.message);
+}
+#endif
+
+#ifdef HUC_GDB
+TEST(debug_gdb_repeated_statement) {
+    // The statements have identical text and distinct source locations.
+    // A breakpoint on the second one must see the first one's effect.
+    test::Program p(OptimizationLevel::O0);
+    p.request.debug_info = true;
+    p.request.root = HUC_TEST_ROOT "/tests/debug/repeated.huc0";
+    p.compile();
+    test::success(driver::link(p.options));
+    auto result = driver::execute({"timeout", "15s", HUC_GDB, "--batch", "-nx", "-quiet", "-iex",
+                                   "set debuginfod enabled off", "-ex", "break repeated.huc0:6",
+                                   "-ex", "run", "-ex", "print total", "-ex", "next", "-ex",
+                                   "print total", p.options.output.string()});
+    test::success(result);
+    for (auto expected : {"repeated.huc0:6", "$1 = 21", "$2 = 42"})
+        if (result.message.find(expected) == std::string::npos)
+            throw std::runtime_error(result.message);
+}
+#endif

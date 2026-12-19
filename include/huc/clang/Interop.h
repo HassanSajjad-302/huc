@@ -45,6 +45,7 @@ struct Field {
     bool fixed = false;
     bool is_volatile = false;
     bool anonymous = false;
+    Span declaration;
 };
 struct Type {
     Kind kind = Kind::Invalid;
@@ -63,6 +64,7 @@ struct Type {
     bool no_return = false;
     std::string identity;
     Position completed;
+    Span declaration;
 };
 enum class Entity { Type, Function, Constant, Global };
 struct Decl {
@@ -76,6 +78,7 @@ struct Decl {
     bool no_return = false;
     uint64_t constant = 0;
     Span span;
+    bool thread_local_storage = false;
 };
 struct External {
     Span declaration;
@@ -134,6 +137,7 @@ class Session {
     // completion remain position-dependent queries on the frozen graph.
     void check_imports();
     bool keyword(std::string_view) const;
+    bool char_is_signed() const;
     bool macro(Position, std::string_view) const;
     std::vector<External> external(std::string_view link_name);
     DeclId lookup(Position where, std::string_view name, Span use, bool diagnose = true);
@@ -146,7 +150,8 @@ class Session {
     std::string serialize() const;
     void validate() const;
     TypeId scalar(Kind kind, unsigned size);
-    TypeId record(std::span<const MemberLayout> fields, unsigned pack, unsigned align);
+    TypeId record(std::span<const MemberLayout> fields, unsigned pack, unsigned align,
+                  bool is_union = false);
     TypeId array(TypeId element, uint64_t count);
     TypeId function(TypeId result, std::span<const TypeId> args, bool variadic = false);
     static std::string digest(std::string_view bytes);

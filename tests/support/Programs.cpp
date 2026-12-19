@@ -148,9 +148,15 @@ void discover() {
                 name.starts_with("optional/")) {
                 cases().push_back({name, [path] { diagnostic(path); }});
             } else
-                for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O2})
-                    cases().push_back({name + (level == huc::OptimizationLevel::O0 ? "/O0" : "/O2"),
+                for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O1,
+                                   huc::OptimizationLevel::O2, huc::OptimizationLevel::O3}) {
+                    if (level != huc::OptimizationLevel::O0 &&
+                        level != huc::OptimizationLevel::O2 && name != "execute/vectorization" &&
+                        name != "abi/results")
+                        continue;
+                    cases().push_back({name + "/O" + std::to_string(static_cast<int>(level)),
                                        [path, level] { native(path, level); }});
+                }
         }
     }
 }

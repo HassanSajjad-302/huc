@@ -71,6 +71,11 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
         emit(Code::Address, loc, dest, source);
         break;
     }
+    case Op::BitCast: {
+        auto operand = value(e.args.front());
+        emit(Code::BitCast, loc, dest, operand);
+        break;
+    }
     case Op::Unary:
     case Op::Cast: {
         auto operand = value(e.args[0]);
@@ -197,21 +202,9 @@ void Builder::assign(ExprId id, PlaceId result) {
         emit(Code::BeginStore, site, target);
     auto table = save_table(target, site, !lhs.exact);
     if (t.advanced) {
-        // Sections 4.10.8 and 6.3 disagree about a bare base conversion
-        // used as a replacement. Carry its site to the flow check: an
-        // inactive destination has no old value and no ordering conflict.
-        auto conversion = [&](auto &&find, ExprId source) -> Span {
-            if (p.expr(source).op == Op::Slice)
-                return span(source);
-            if (p.expr(source).op != Op::Conditional)
-                return {};
-            auto &args = tree.exprs[source].args;
-            if (auto left = find(find, args[1]))
-                return left;
-            return find(find, args[2]);
-        };
-        auto &cleanup = emit(tracked(target) ? Code::DropIfActive : Code::Drop, site, target);
-        cleanup.related = conversion(conversion, right);
+        // Only explicit old operands precede destination selection. Base
+        // conversions, including conditional ones, run after cleanup.
+        emit(tracked(target) ? Code::DropIfActive : Code::Drop, site, target);
         build(right, target);
     } else {
         // Basic assignment must snapshot the complete right side, including

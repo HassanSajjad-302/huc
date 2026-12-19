@@ -3,10 +3,10 @@ find_program(HUC_GDB gdb)
 find_program(HUC_GCC gcc REQUIRED)
 
 add_test(NAME docs
-    COMMAND "${HUC_NODE}" tools/check-design-docs.mjs
+    COMMAND "${Python3_EXECUTABLE}" -I tools/check-design-docs.py
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 add_test(NAME messages
-    COMMAND "${CMAKE_COMMAND}" "-DNODE=${HUC_NODE}" "-DTBLGEN=${HUC_TBLGEN}"
+    COMMAND "${CMAKE_COMMAND}" "-DPYTHON=${Python3_EXECUTABLE}" "-DTBLGEN=${HUC_TBLGEN}"
         -P cmake/CheckMessages.cmake
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 add_test(NAME boundaries
@@ -30,6 +30,10 @@ add_executable(huc_tests
     unit/Syntax.cpp
     unit/Modules.cpp
     unit/Check.cpp
+    unit/Control.cpp
+    unit/Constants.cpp
+    unit/Types.cpp
+    unit/Numeric.cpp
     unit/Verify.cpp
     unit/Analysis.cpp
     unit/Debug.cpp
@@ -55,7 +59,7 @@ set_tests_properties(compiler PROPERTIES TIMEOUT 180)
 # Exercise the built driver and measure its final object files. Keep the
 # instruction baseline separate from the ABI and execution assertions.
 set(abi_measurement
-    "${HUC_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/abi/measure.mjs"
+    "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/abi/measure.py"
     --huc "$<TARGET_FILE:huc>" --objdump "${HUC_LLVM_BUILD}/bin/llvm-objdump")
 add_test(NAME abi-counts COMMAND ${abi_measurement} --check)
 set_tests_properties(abi-counts PROPERTIES TIMEOUT 60 LABELS "abi")
@@ -64,13 +68,10 @@ add_custom_target(measure-abi
     DEPENDS huc USES_TERMINAL VERBATIM)
 
 # The terminal game has its own entry point and needs a pseudo-terminal.
-find_program(HUC_PYTHON python3)
-if(HUC_PYTHON)
-    add_test(NAME glowtide
-        COMMAND "${HUC_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/glowtide/check.py"
-            "$<TARGET_FILE:huc>" "${CMAKE_CURRENT_BINARY_DIR}")
-    set_tests_properties(glowtide PROPERTIES TIMEOUT 60 LABELS "examples")
-endif()
+add_test(NAME glowtide
+    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/glowtide/check.py"
+        "$<TARGET_FILE:huc>" "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(glowtide PROPERTIES TIMEOUT 60 LABELS "examples")
 
 option(HUC_FUZZ "Build the in-process frontend fuzzer with host Clang" OFF)
 if(HUC_FUZZ)

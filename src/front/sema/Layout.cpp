@@ -13,6 +13,8 @@ foreign::TypeId Checker::representation(TypeId id) {
         return t.representation;
     using FK = foreign::Kind;
     switch (t.kind) {
+    case Kind::Enum:
+        return t.representation = representation(t.element);
     case Kind::Integer:
         return t.representation = c.scalar(id == char_type ? FK::Char
                                            : t.is_signed   ? FK::Signed
@@ -36,6 +38,48 @@ foreign::TypeId Checker::representation(TypeId id) {
         break;
     }
     return {};
+}
+
+void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
+    auto &e = tree.exprs[id];
+    uint64_t bytes = 0;
+    SymbolId previous;
+    for (auto &part : e.path.parts) {
+        auto &record = types[target];
+        auto invalid = [&](SymbolId declaration, std::string reason) {
+            auto &msg = d.report(D::err_offset_field, part.span, {part.text, record.name, reason});
+            if (declaration && symbols[declaration].span)
+                msg.note(D::note_declaration, symbols[declaration].span,
+                         {symbols[declaration].name});
+        };
+        if (record.kind != Kind::Record) {
+            invalid(previous, "the previous field is not an inline record");
+            return;
+        }
+        if (record.foreign && !c.complete(record.foreign, view)) {
+            d.report(D::err_c_incomplete, part.span, {record.name});
+            return;
+        }
+        if (!layout(target, e.span, true))
+            return;
+        auto member = p.member(target, part.text);
+        if (!member) {
+            d.report(D::err_unknown_member, part.span, {record.name, part.text});
+            return;
+        }
+        refer(part.span, member);
+        auto &s = symbols[member];
+        if (s.kind != SymbolKind::Field || s.attrs.bits || s.type == error_type) {
+            invalid(member, s.attrs.bits           ? "a bit-field has no byte offset"
+                            : s.type == error_type ? "unsupported field type"
+                                                   : "expected a field");
+            return;
+        }
+        bytes += s.bit_offset / 8;
+        previous = member;
+        target = s.type;
+    }
+    p.expr(id).bits = bytes;
 }
 
 void Checker::require_object(TypeId id, Span span, std::string use, bool allow_abstract) {
@@ -78,7 +122,10 @@ void Checker::check_default(TypeId id, Span site, bool base) {
         check_default(t.element, site);
         return;
     }
-    if (t.kind != Kind::Record || t.foreign)
+    if (t.kind == Kind::Enum && !t.enumerators.contains(0))
+        d.report(D::err_missing_init, site, {t.name, "default initialization without a named zero"})
+            .note(D::note_declaration, symbols[t.declaration].span, {t.name});
+    if (t.kind != Kind::Record || t.foreign || t.is_union)
         return;
     auto verify = [this, id, site, base] {
         if (!p.default_init(id))
@@ -176,8 +223,10 @@ void Checker::layout_record(TypeId id) {
     for (auto member : t.fields) {
         auto &field = symbols[member];
         auto &ft = types[field.type];
-        t.advanced |= ft.advanced;
-        t.relocatable &= ft.relocatable;
+        if (!t.is_union) {
+            t.advanced |= ft.advanced;
+            t.relocatable &= ft.relocatable;
+        }
         auto explicit_align = std::max(field.attrs.align, ft.explicit_align);
         t.explicit_align = std::max(t.explicit_align, explicit_align);
         auto fail_align = [&](unsigned n) {
@@ -206,11 +255,11 @@ void Checker::layout_record(TypeId id) {
             d.report(D::err_reserved_name, field.span, {"_", "a named field"});
             return;
         }
-        if (extent > object_limit - ft.size || !representation(field.type)) {
+        if ((!t.is_union && extent > object_limit - ft.size) || !representation(field.type)) {
             d.report(D::err_layout_size, decl.span, {t.name, std::to_string(object_limit)});
             return;
         }
-        extent += ft.size;
+        extent = t.is_union ? std::max(extent, ft.size) : extent + ft.size;
         fields.push_back(
             {ft.representation, field.attrs.align, field.attrs.bits, field.name == "_"});
     }
@@ -220,7 +269,7 @@ void Checker::layout_record(TypeId id) {
     if (d.failed() &&
         !std::all_of(fields.begin(), fields.end(), [](auto &member) { return bool(member.type); }))
         return;
-    t.representation = c.record(fields, a.pack, a.align);
+    t.representation = c.record(fields, a.pack, a.align, t.is_union);
     auto &layout = c.type(t.representation);
     if (a.align && a.align < layout.align)
         d.report(D::err_alignment, decl.span, {std::to_string(a.align), t.name, req.target.triple});
@@ -241,7 +290,7 @@ bool Checker::runs_init(TypeId type, ExprId value) const {
     if (!value) {
         while (types[type].kind == Kind::Array)
             type = types[type].element;
-        return types[type].kind == Kind::Record && !types[type].foreign;
+        return types[type].kind == Kind::Record && !types[type].foreign && !types[type].is_union;
     }
     auto &args = tree.exprs[value].args;
     switch (p.expr(value).op) {
@@ -271,6 +320,18 @@ void Checker::check_projections() {
             h.unaligned = !h.arrow && p.expr(e.args.front()).unaligned;
             if (h.op == Op::Field)
                 h.unaligned |= symbols[h.symbol].under_aligned;
+        }
+        // A packed union is Basic even when one alternative owns a
+        // resource. Replacing that alternative would pass an under-aligned
+        // receiver to its destructor and possibly to a result factory.
+        if (h.op == Op::Assign || h.op == Op::Take || h.op == Op::LogicalCopy ||
+            h.op == Op::Slice) {
+            auto source = e.args.front();
+            auto &part = p.expr(source);
+            if (part.unaligned && types[part.type].advanced)
+                d.report(D::err_packed_field, where(source),
+                         {h.op == Op::Assign ? "replace" : "run a lifecycle operation on",
+                          text(source)});
         }
         bool address = h.op == Op::Address;
         if (address || (h.op == Op::Function && h.member_call && !h.arrow)) {

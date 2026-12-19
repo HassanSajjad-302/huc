@@ -1,5 +1,6 @@
 #pragma once
 #include "huc/front/Mir.h"
+#include "huc/huc0/InstructionMap.h"
 #include "huc0/Debug.h"
 #include "huc0/Target.h"
 #include "llvm/IR/IRBuilder.h"
@@ -20,6 +21,7 @@ using mir::PlaceId;
 
 struct Output {
     std::string ir, bitcode, object, map;
+    std::vector<InstructionRange> ranges;
 };
 struct Options {
     TargetConfig target;
@@ -80,9 +82,8 @@ class CodeGen {
     std::string mangle(SymbolId) const;
     Constant *string(std::string_view);
     Constant *number(TypeId, uint64_t) const;
-    Constant *operation(std::string_view, TypeId, Constant *, TypeId, Constant *, TypeId);
-    Constant *initializer(TypeId, syntax::ExprId);
-    Constant *record_initializer(TypeId, SymbolId, const syntax::Expr *);
+    Constant *initializer(const front::InitialData &);
+    Constant *record_initializer(const front::InitialData &);
 };
 
 class Emitter {

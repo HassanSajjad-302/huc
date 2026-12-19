@@ -54,7 +54,8 @@ enum class Code {
     Call,
     SetTable,
     ReadTable,
-    RestoreTable
+    RestoreTable,
+    BitCast
 };
 
 struct Instruction {
@@ -74,7 +75,12 @@ struct Instruction {
     Span related;
 };
 
-enum class End { Open, Jump, Branch, Return, Unreachable, Fallthrough };
+enum class End { Open, Jump, Branch, Return, Unreachable, Fallthrough, Switch };
+struct SwitchArm {
+    BlockId target;
+    std::vector<uint64_t> values;
+    int likely = 0;
+};
 struct Terminator {
     End kind = End::Open;
     Span span;
@@ -82,6 +88,17 @@ struct Terminator {
     BlockId yes, no;
     int likely = 0;
     unsigned unroll = 0;
+    // For a switch, yes is the explicit else edge (if any), likely
+    // describes that edge, and each listed arm is a single successor.
+    std::vector<SwitchArm> arms;
+    template <class F> void each_successor(F visit) const {
+        if (yes)
+            visit(yes);
+        if (no)
+            visit(no);
+        for (auto &arm : arms)
+            visit(arm.target);
+    }
 };
 struct Block {
     std::vector<Instruction> instructions;

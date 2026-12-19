@@ -139,6 +139,8 @@ void Builder::default_init(PlaceId dest, Span site) {
     Depth guard(*this, site);
     auto id = type(dest);
     auto &t = types[id];
+    if (t.native_union())
+        return; // The binding starts active, with no member selected or written.
     if (t.kind == Kind::Record && !t.foreign) {
         auto init = p.default_init(id);
         if (!init)
@@ -149,6 +151,8 @@ void Builder::default_init(PlaceId dest, Span site) {
         auto elem = t.element;
         while (types[elem].kind == Kind::Array)
             elem = types[elem].element;
+        if (types[elem].native_union())
+            return;
         if (types[elem].kind == Kind::Record && !types[elem].foreign) {
             repeat(id, site, false, [&](PlaceId i) { default_init(indexed(dest, i, site), site); });
         } else

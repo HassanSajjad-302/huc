@@ -142,6 +142,11 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
         require_object(lt.element, e.span, "pointer subtraction", true);
         return builtin(Builtin::ISize);
     }
+    if (compare && (lt.kind == Kind::Enum || rt.kind == Kind::Enum)) {
+        if (l != r)
+            d.report(D::err_type_mismatch, e.op.span, {rt.name, lt.name});
+        return bool_type;
+    }
     if (compare) {
         if (lt.pointer() && rt.pointer() && (order == 8 || lt.element == rt.element) &&
             types.common(l, r) != error_type)
@@ -270,7 +275,7 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
     auto target = type(e.target);
     auto &t = types[target];
     auto op = e.op.text;
-    bool layout_query = op == "size_of" || op == "align_of";
+    bool layout_query = op == "size_of" || op == "align_of" || op == "offset_of";
     if (e.args.size() != (layout_query ? 0u : 1u)) {
         d.report(D::err_intrinsic_arguments, e.span,
                  {op, layout_query ? "no values" : "one value", std::to_string(e.args.size())});
@@ -279,6 +284,21 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
     if (layout_query) {
         h.op = Op::Layout;
         h.constant = true;
+        if (target == error_type)
+            return error_type;
+        if (op == "offset_of") {
+            if (t.kind != Kind::Record) {
+                d.report(D::err_object_type, tree.types[e.target].span,
+                         {t.name, "an offset_of record"});
+                return error_type;
+            }
+            auto query = [this, id, target, view = boundary] { resolve_offset(id, target, view); };
+            if (t.foreign || t.complete)
+                query();
+            else
+                pending.push_back(query);
+            return usize_type;
+        }
         if (!t.object()) {
             d.report(D::err_layout_query, e.span, {op});
             return error_type;
@@ -298,19 +318,56 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
     auto old = pointer_cast;
     if (op == "ptr_as")
         pointer_cast = arg;
+    auto before = d.error_count();
     auto from = expression(arg, op == "as" && (t.callable() || t.pointer()) ? target : TypeId{});
     pointer_cast = old;
     auto &s = types[from];
     h.op = Op::Cast;
-    if (from == error_type || target == error_type)
+    if (from == error_type || target == error_type || d.error_count() != before)
         return error_type;
-    if (op == "ptr_as") {
+    if (op == "bit_as") {
+        h.op = Op::BitCast;
+        check_read(arg);
+        if (!types.bit_castable(from))
+            d.report(D::err_object_type, where(arg), {s.name, "a bit_as source"});
+        else if (!types.bit_castable(target))
+            d.report(D::err_object_type, tree.types[e.target].span, {t.name, "a bit_as target"});
+        else if (s.size != t.size)
+            d.report(D::err_bit_as_size, e.span,
+                     {s.name, std::to_string(s.size), t.name, std::to_string(t.size)});
+    } else if (op == "enum_as") {
+        check_read(arg);
+        if (t.kind != Kind::Enum)
+            d.report(D::err_cast, e.span, {s.name, t.name});
+        else if (from != t.element)
+            d.report(D::err_type_mismatch, where(arg), {s.name, types[t.element].name});
+        else {
+            auto operand = arg;
+            if (tree.exprs[operand].kind == Expr::Old)
+                operand = tree.exprs[operand].args[0];
+            auto &node = tree.exprs[operand];
+            if (node.kind == Expr::Literal ||
+                (node.kind == Expr::Unary && node.op.text == "-" &&
+                 tree.exprs[node.args.front()].kind == Expr::Literal)) {
+                auto n = literal_value(operand);
+                if (n && !t.enumerators.contains(n->low_bits() & t.mask()))
+                    d.report(D::err_enum_member, where(operand), {n->str(), t.name})
+                        .note(D::note_declaration, symbols[t.declaration].span, {t.name});
+            }
+        }
+    } else if (op == "ptr_as") {
         bool valid =
             (s.pointer() && (t.pointer() || target == usize_type)) ||
             (s.callable() && !s.slot() && ((t.callable() && !t.slot()) || target == usize_type)) ||
             (from == usize_type && (t.pointer() || (t.callable() && !t.slot())));
         if (!valid)
             d.report(D::err_pointer_cast, e.span, {s.name, t.name});
+    } else if (s.kind == Kind::Enum && s.element == target) {
+        check_read(arg);
+    } else if (t.kind == Kind::Enum) {
+        d.report(D::err_cast, e.span, {s.name, t.name})
+            .explain("use enum_as<" + t.name + "> with a named value of type " +
+                     types[t.element].name);
     } else if (s.kind == Kind::Record && t.kind == Kind::Record) {
         h.op = Op::Slice;
         if (!types.derived(from, target) || from == target) {

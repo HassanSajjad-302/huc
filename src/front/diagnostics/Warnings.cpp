@@ -45,6 +45,8 @@ void Analyzer::globals() {
                 scan(parent, s.expr);
             for (auto child : s.statements)
                 body(parent, child);
+            for (auto &arm : s.arms)
+                body(parent, arm.body);
             body(parent, s.init);
             body(parent, s.body);
             body(parent, s.otherwise);
@@ -68,8 +70,15 @@ void Analyzer::globals() {
                              {p.symbols[edge.from].name, p.symbols[edge.to].name});
                 msg.note(D::note_declaration, late.span, {late.name});
             }
-            for (auto arg : node.args)
-                scan(parent, arg);
+            if (auto it = p.constant_choices.find(id); it != p.constant_choices.end()) {
+                scan(parent, node.args[0]);
+                if (h.op == Op::Conditional)
+                    scan(parent, node.args[it->second ? 1 : 2]);
+                else if (it->second != (node.op.text == "||"))
+                    scan(parent, node.args[1]);
+            } else
+                for (auto arg : node.args)
+                    scan(parent, arg);
             if ((h.op == Op::Call || h.op == Op::Construct) && !h.dispatch)
                 call(parent, h.symbol, node.span);
         };
@@ -130,7 +139,7 @@ void Analyzer::expression(ExprId id, bool address) {
         return;
     case Op::Index: {
         auto base = e.args[0], idx = e.args[1];
-        if (type(base).kind == Kind::Array) {
+        if (type(base).kind == Kind::Array && !p.checked_indices.contains(id)) {
             auto length = type(base).count;
             if (auto n = number(idx);
                 n && (*n < 0 || uint64_t(*n) > length || (!address && uint64_t(*n) == length))) {
@@ -141,7 +150,7 @@ void Analyzer::expression(ExprId id, bool address) {
                 if (auto sym = p.expr(base).symbol)
                     msg.note(D::note_declaration, p.symbols[sym].span, {p.symbols[sym].name});
             }
-        } else if (!address && !type(id).aggregate())
+        } else if (type(base).pointer() && !address && !type(id).aggregate())
             check_bytes(base, h.type, e.span, idx);
         break;
     }
@@ -162,7 +171,9 @@ void Analyzer::expression(ExprId id, bool address) {
             }
         }
         expression(e.args[0]);
-        if (auto n = number(e.args[0]))
+        if (auto it = p.constant_choices.find(id); it != p.constant_choices.end())
+            expression(e.args[it->second ? 1 : 2]);
+        else if (auto n = number(e.args[0]))
             expression(e.args[*n ? 1 : 2]);
         else {
             expression(e.args[1]);
@@ -172,7 +183,10 @@ void Analyzer::expression(ExprId id, bool address) {
     case Op::Binary:
         if (e.op.text == "&&" || e.op.text == "||") {
             expression(e.args[0]);
-            if (auto n = number(e.args[0]); !n || bool(*n) != (e.op.text == "||"))
+            auto n = number(e.args[0]);
+            if (auto it = p.constant_choices.find(id); it != p.constant_choices.end())
+                n = it->second;
+            if (!n || bool(*n) != (e.op.text == "||"))
                 expression(e.args[1]);
             return;
         }
@@ -194,14 +208,18 @@ void Analyzer::statement(StmtId id) {
             check_escape(s.expr, true);
         expression(s.expr);
     }
+    bool skip = false;
     for (auto child : s.statements) {
-        statement(child);
         auto &stmt = tree.statements[child];
-        if (stmt.kind == syntax::Stmt::Return || stmt.kind == syntax::Stmt::Break ||
-            stmt.kind == syntax::Stmt::Continue ||
-            (stmt.expr && p.expr(stmt.expr).type == never_type))
-            break;
+        if (skip && !stmt.label)
+            continue;
+        statement(child);
+        skip = stmt.kind == syntax::Stmt::Return || stmt.kind == syntax::Stmt::Break ||
+               stmt.kind == syntax::Stmt::Continue || stmt.kind == syntax::Stmt::Goto ||
+               (stmt.expr && p.expr(stmt.expr).type == never_type);
     }
+    for (auto &arm : s.arms)
+        statement(arm.body);
     statement(s.init);
     auto condition = s.expr ? number(s.expr) : std::nullopt;
     if (!condition || *condition)
