@@ -374,7 +374,7 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
     }
     case FK::Array: {
         auto elem = foreign_type(ct.element);
-        if (elem == error_type)
+        if (elem == error_type || (ct.count && !ct.size))
             break;
         mapped = types.array(elem, ct.count);
         auto &t = types[mapped];
@@ -393,7 +393,8 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         t.foreign = t.representation = id;
         t.is_union = ct.is_union;
         t.foreign_declaration = ct.declaration;
-        t.sealed = t.complete = ct.size != 0;
+        t.sealed = ct.defined_record();
+        t.complete = ct.size != 0;
         t.size = ct.size;
         t.align = ct.align;
         for (auto &f : ct.fields) {

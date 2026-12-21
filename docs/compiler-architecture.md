@@ -3832,15 +3832,23 @@ call implementation using those initialized places
 ```
 
 A call of a fieldwise init has no parameter places
-(HUC0 specification section 4.6). Evaluate each argument, and initialize its
-field, before starting the next argument. Then call what is left of the init
-with the receiver alone:
+(HUC0 specification section 4.6). Evaluate each argument and initialize
+its field before starting the next argument. The MIR call passes only
+the receiver.
 
 ```text
 evaluate first(); initialize field 0 of the destination
 evaluate second(); initialize field 1 of the destination
 call the rest of the init on the destination
 ```
+
+Keep that call in MIR for [cleanup diagnostics](../src/front/diagnostics/Cleanup.cpp).
+Before emitting any caller, [identify fieldwise inits](../src/huc0/CodeGen.cpp)
+whose final MIR body is a single block with no instructions and a
+`return`. [Omit the direct call](../src/huc0/Abi.cpp) in this case.
+This lets the optimizer split a record into fields without first
+having to eliminate a call that takes its address. A base initializer,
+method table store, field initializer or zeroing still requires the call.
 
 An `old` operand is evaluated before all of this, at the start of its full
 expression (section 7).
@@ -3853,16 +3861,28 @@ the enclosing full-expression boundary. Use the native convention in the
 | Type | By value | Result |
 |---|---|---|
 | Non-relocatable | Address of final parameter place | Final result address; independent live aliases allowed |
+| Relocatable native structure without fields, base or virtual table pointer | No machine argument | No machine result |
 | Relocatable, register-eligible on this target | Register value(s) | Register value(s) |
 | Other relocatable aggregates | Address of the bound value | Reserved result address |
 
-Use the target's classification of a corresponding plain C record.
+Keep the layout, evaluation and cleanup of empty objects even when
+nothing crosses the call. For the remaining relocatable aggregates,
+use the target's result classification of a corresponding plain C
+record for each type, then assign argument registers
+([ABI section 3.1](huc0/abi.md#31-argument-classification)).
 For a native union, describe all the members as a union to the
 classifier, including in a nested aggregate. An array of bytes
 with identical size and alignment can use different registers.
 Preserve unwritten scalar bytes without evaluating them as scalars. A marked
 relocatable local can live in private storage or in the result place.
 An all-address bootstrap must preserve exactly the same source rules.
+
+**Indirect native arguments.** At call entry the callee has exclusive
+access to the [slot of a relocatable argument](huc0/abi.md#41-indirect-argument-storage).
+Convey both the exclusive access and the full readable byte count at
+definitions and calls. Bytes can still be unwritten. These guarantees
+do not extend to pointees of fields, to a borrowed receiver or to a
+non-relocatable value with a stable construction address.
 
 **Indirect native results on x86-64 Linux.** Pass the destination as the
 first ordinary pointer argument, before any receiver. The callee
@@ -4119,7 +4139,7 @@ Derive each optimization from a source guarantee or a separate proof.
 |---|---|
 | Signed overflow is undefined for addition, subtraction and multiplication | The corresponding operation at its HUC width cannot overflow in a defined execution |
 | Unsigned arithmetic wraps | Exclude wrapping only with a separate range proof |
-| Object bounds constrain pointer arithmetic | Prove the bounds and offset requirements for every relevant intermediate calculation before relying on them |
+| Object bounds constrain indexing and pointer offsets | Each defined step stays in its storage region, including its permitted end. The target index type must represent each byte displacement |
 | Access through incompatible types is restricted | Preserve compatible accesses and the byte-access exceptions for `u8` and `c8` |
 
 Arithmetic introduced by the compiler needs its own proof. A pointer
@@ -4147,7 +4167,13 @@ cleanup and floating-point rules.
 |---|---|
 | `-O0` | Use the unoptimized pipeline. Perform required lowering, including mandatory inlining. |
 | `-O1` | Favor compact code. Disable automatic loop vectorization, straight-line vectorization, loop unrolling and loop interleaving. |
-| `-O2` and `-O3` | Enable loop vectorization and superword-level parallelism (SLP) for independent straight-line operations. Let the optimizer choose profitable transformations. |
+| `-O2` and `-O3` | Enable argument promotion, loop vectorization and superword-level parallelism (SLP) for independent straight-line operations. Let the optimizer choose profitable transformations. |
+
+For private functions whose callers can all be rewritten, argument
+promotion can replace an incoming address with the fields read by
+the callee. Run it before function simplification so redundant stores,
+loads and forwarded returns can disappear. A `[noinline]` call can
+still benefit. Preserve externally callable and escaping signatures.
 
 These settings do not prohibit vector instructions for record copies.
 A source `[unroll(N)]` remains a hint. Verify the policy on
@@ -4357,6 +4383,7 @@ defines the attributes and the metadata.
 | `switch` | The `switch` instruction. List the default edge's weight first, then the shares of the arm weights in case-value order (section 13.2). Without `else` the default block ends in `unreachable` |
 | `[unroll(N)]` | Loop metadata `llvm.loop.unroll.count` |
 | `[noalias]` parameter | Parameter attribute `noalias` |
+| Native indirect argument of relocatable type | Apply [`noalias`](https://llvm.org/docs/LangRef.html#parameter-attributes) to the slot address and `dereferenceable(N)` for a slot of `N > 0` bytes |
 | `[callconv(gpu_kernel)]` | Calling convention `ptx_kernel` on NVPTX, `amdgpu_kernel` on AMDGPU |
 | `[launch_bounds(N, M, K)]` on NVPTX | Function attributes `"nvvm.maxntid"="N"`, `"nvvm.minctasm"="M"` and `"nvvm.maxclusterrank"="K"`. Omit an attribute whose value is 0 or left out |
 | `[launch_bounds(N, M, K)]` on AMDGPU | Function attribute `"amdgpu-flat-work-group-size"="1,N"` |
@@ -4376,7 +4403,7 @@ defines the attributes and the metadata.
 | Integer `as<T>(value)` | `trunc`, `zext` and `sext`. Narrowing is defined for every input. Put `nuw` or `nsw` on `trunc` only with an independent proof for each flag. Use `nneg` on `zext` only with a range proof |
 | Floating unary signs and same-type casts | Use `fneg` for unary `-`. Subtraction from zero can change the result for signed zero and NaNs. Reuse the operand for unary `+` and a same-type floating cast |
 | Numeric `as<T>(value)` involving a floating type | `fptosi`, `fptoui`, `sitofp`, `uitofp`, `fptrunc` and `fpext`. Use `nneg` on `uitofp` only with a range proof. An out-of-range `fptosi` or `fptoui` result is poison. The language leaves that conversion undefined, so no runtime check is needed |
-| Pointer arithmetic stays within object bounds | `inbounds` on `getelementptr`, once every intermediate offset is proven |
+| Indexing and pointer offsets stay within the storage region | `inbounds` on `getelementptr` for each single scaled step on x86-64 Linux |
 | Access through incompatible types is restricted | Type-based alias metadata, `!tbaa`. This is a later optimization |
 | Clang's target defaults on a HUC function | `addDefaultFunctionDefinitionAttributes` of Clang's CodeGenABITypes interface. It sets `target-cpu` and `target-features` |
 | C function definition at `-O0` (section 4.2) | Clang adds `optnone` by default. Exceptions include functions marked `always_inline` or `minsize` |
@@ -4384,6 +4411,24 @@ defines the attributes and the metadata.
 
 Every indirect native result carries `align`. The four rows after it
 apply to a nonempty relocatable result only (section 13.4).
+
+An [index](../src/huc0/Emit.cpp) and the pointer offsets `p + i`,
+`i + p` and `p - i` use the same [element address calculation](../src/huc0/Arithmetic.cpp).
+This includes `p += i` and `p -= i`. The
+[array](huc0/huc0-specification.md#474-indexing-and-addresses) and
+[pointer](huc0/huc0-specification.md#53-pointer-operations) rules keep
+the base and result of each step in the same storage region, including
+its permitted end. The region can include
+[slots without live values](huc0/huc0-specification.md#675-byte-arrays-as-object-storage).
+
+On x86-64 Linux each such byte displacement fits in a signed 64-bit
+index. Extend the integer according to its signedness before negating
+it for subtraction. Emit one
+[`getelementptr inbounds`](https://llvm.org/docs/LangRef.html#getelementptr-instruction)
+per step without a runtime check. A [step back from the end](../tests/execute/index-bounds.huc0)
+can be valid, so these rules alone do not justify `nuw`. Subtracting
+two pointers gives an element count. Arithmetic on addresses converted
+to `usize` follows the unsigned integer rules.
 
 For `trunc`, `nuw` requires the discarded bits to be zero and `nsw`
 requires them to match the retained sign bit. Violating either promise

@@ -65,6 +65,10 @@ struct Type {
     std::string identity;
     Position completed;
     Span declaration;
+
+    // A definition can have size zero. Visibility of that definition
+    // at a particular use is a separate question for Session::complete.
+    bool defined_record() const { return kind == Kind::Record && completed.block != UINT32_MAX; }
 };
 enum class Entity { Type, Function, Constant, Global };
 struct Decl {

@@ -1,0 +1,96 @@
+module abi.arguments;
+import costs.arguments as probe;
+
+// A non-relocatable argument is constructed at its final address.
+// A later argument can still supply a second path to the same object.
+struct Pinned;
+let mut saved: mut Pinned*;
+struct [norelocate] Pinned {
+    let mut x: i32;
+    fn init(&mut self) : x = 3 { saved = &self; }
+}
+
+fn [noinline] check(mut v: Pinned, p: mut Pinned*) -> i32 {
+    v.x = 5;
+    p->x = 8;
+    return v.x;
+}
+
+struct [virtual] Source {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] read(&self, r: probe::Range3) -> i64 { return r.base; }
+}
+
+fn [noinline] dispatch(s: Source*, r: probe::Range3) -> i64 {
+    return s->read(r);
+}
+
+// Only direct calls reach consume. The caller can keep the result and
+// pass the counter alone, provided cleanup still occurs exactly once.
+struct Token {
+    let drops: mut i32*;
+    let length: usize;
+    let capacity: usize;
+    fn [fieldwise] init(&mut self, drops: mut i32*, length: usize, capacity: usize);
+    fn drop(&mut self) -> void {
+        if (self.drops) {
+            *self.drops += 1;
+        }
+    }
+}
+
+fn [noinline] consume(t: Token) -> usize { return t.length; }
+
+fn [callconv(c), export] consume_length(drops: mut i32*, n: usize) -> usize {
+    return consume(Token(drops, n, n));
+}
+
+fn main() -> i32 {
+    if (check(Pinned(), saved) != 8) { return 1; }
+
+    let r: probe::Range3 = probe::Range3(7, -2, 39);
+    let source: Source = Source();
+    if (dispatch(&source, r) != 7) { return 2; }
+    let mut data: i64[41];
+    for (let mut i: usize = 0; i < 41; i += 1) {
+        data[i] = as<i64>(i);
+    }
+    probe::number(r, null, 0);
+    probe::number(r, &data[1], 39);
+    for (let mut i: usize = 1; i <= 39; i += 1) {
+        if (data[i] != 7 - as<i64>(i) * 2) { return 3; }
+    }
+    if (data[0] != 0 || data[40] != 40) { return 4; }
+
+    // The pointers overlap each other and the caller's original transform.
+    // The callee must still use the initial multiplier and bias throughout.
+    let mut t: probe::Transform;
+    t.m[0] = 2.0;
+    t.m[1] = 1.0;
+    probe::apply(t, &t.m[0], &t.m[1], 15);
+    let mut expected: f32 = 2.0;
+    for (let mut i: usize = 1; i < 16; i += 1) {
+        expected = expected * 2.0 + 1.0;
+        if (t.m[i] != expected) { return 5; }
+    }
+    let mut drops: i32;
+    if (consume_length(&drops, 47) != 47 || drops != 1) { return 6; }
+    let mut existing: Token = Token(&drops, 23, 31);
+    if (consume(existing) != 23 || drops != 2) { return 7; }
+    if (consume_length(null, 77) != 77 || drops != 2) { return 8; }
+
+    // The slot exists even if step has no value. Neither call takes the branch.
+    let mut range: probe::Range5;
+    let mut inputs: i32[1000];
+    if (probe::above(range, null, 0) != 0) { return 9; }
+    if (probe::above(range, &inputs[0], 1000) != 0) { return 10; }
+    range.step = 3;
+    let mut total: i32 = 0;
+    for (let mut i: usize = 0; i < 1000; i += 1) {
+        inputs[i] = as<i32>((i * 7919) % 101) - 50;
+        if (inputs[i] > 0) { total += 3; }
+        if (probe::above(range, &inputs[0], i + 1) != total) { return 11; }
+    }
+    if (total != 1482) { return 12; }
+    return 0;
+}

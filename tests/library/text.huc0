@@ -1,0 +1,70 @@
+module test.text;
+
+import std;
+
+fn main() -> i32 {
+    let empty: std::StringView = std::StringView(null, 0);
+    if (!empty.slice(0, 0).empty() || !empty.equals(std::StringView())) {
+        return 1;
+    }
+
+    let mut text: std::String = std::String();
+    text.append(empty);
+    if (!text.empty() || text.data()[0] != 0) {
+        return 2;
+    }
+
+    text.append(std::StringView("let answer = 42;"));
+    if (!text.view().equals(std::StringView("let answer = 42;")) ||
+        !text.view().slice(4, 6).equals(std::StringView("answer")) ||
+        text.view().at(15) != ';' || !text.view().slice(16, 0).empty()) {
+        return 3;
+    }
+
+    // Preserve an interior input across growth, then append without growth.
+    let old_capacity: usize = text.bytes.capacity;
+    text.append(text.view().slice(4, 6));
+    if (text.bytes.capacity <= old_capacity) {
+        return 10;
+    }
+    text.append(text.view().slice(13, 2));
+    if (!text.view().equals(std::StringView("let answer = 42;answer42")) ||
+        text.data()[text.size()] != 0) {
+        return 4;
+    }
+
+    let mut duplicate: std::String = copy text;
+    let moved: std::String = text;
+    duplicate.clear();
+    if (!duplicate.empty() || duplicate.data()[0] != 0 || moved.size() != 24) {
+        return 5;
+    }
+    duplicate.push('x');
+    if (moved.view().at(0) != 'l' || !duplicate.view().equals(std::StringView("x"))) {
+        return 6;
+    }
+
+    // Include the old terminator in the source range. It overlaps the write.
+    duplicate.append(std::StringView(duplicate.data(), 2));
+    duplicate.push('z');
+    let bytes: c8[4] = ['x', 'x', 0, 'z'];
+    let counted: std::StringView = std::StringView(&bytes[0], 4);
+    if (!duplicate.view().equals(counted) || duplicate.data()[4] != 0 ||
+        std::StringView(duplicate.data()).size() != 2) {
+        return 7;
+    }
+
+    let mut source: std::String = std::String(counted);
+    for (let mut n: usize = 0; n < 10; n += 1) {
+        source.append(source.view());
+    }
+    if (source.size() != 4096 || source.data()[4096] != 0) {
+        return 8;
+    }
+    for (let mut i: usize = 0; i < source.size(); i += 4) {
+        if (!source.view().slice(i, 4).equals(counted)) {
+            return 9;
+        }
+    }
+    return 0;
+}

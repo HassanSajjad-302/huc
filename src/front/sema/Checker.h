@@ -119,6 +119,7 @@ class Checker {
     SymbolId result_local() const;
     void local(SymbolId);
     void check_default(TypeId, Span, bool base = false);
+    bool require_c_layout(const Type &, foreign::Position, Span, std::string_view use);
     void require_object(TypeId, Span, std::string use, bool allow_abstract = false);
     bool layout(TypeId, Span, bool require);
     void layout_record(TypeId);

@@ -68,6 +68,7 @@ adding a tag. Only named values are valid.
 | Construct | Layout rule |
 |---|---|
 | [Structure](huc0-specification.md#46-structures) | Fields follow declaration order, with target alignment and padding. |
+| Empty native structure | One byte by default. Explicit alignment still determines size and array stride. |
 | [Array](huc0-specification.md#472-layout) `T[N]` | Size is `N * size_of<T>()`. Alignment is `align_of<T>()`. The element stride includes the element's own padding. |
 | [Base part](huc0-specification.md#4103-layout) | The base occupies offset zero. The derived fields follow it. A plain hierarchy adds no hidden pointer. |
 | Virtual structure | One hidden pointer at offset zero selects the type's read-only method table. Derived structures share the pointer. Size and alignment include it. |
@@ -93,17 +94,22 @@ object of the same size keeps its construction address.
 |---|---|---|
 | Scalar | Scalar value | Scalar value |
 | Non-relocatable aggregate | Address of the parameter's final place | Address of the caller's final destination |
-| Register-eligible relocatable aggregate | Register value or values | Register value or values |
+| Relocatable native structure with no fields, base or virtual table pointer | No machine argument | No machine result |
+| Register-eligible relocatable aggregate | One or more values in registers or on the stack | Register value or values |
 | Other relocatable aggregate | Address of storage owned by the callee for this parameter | Address of reserved result storage |
 
 ### 3.1 Argument classification
 
-The [native classifier](../../src/huc0/Abi.cpp) treats Basic and
-relocatable Advanced aggregates as plain C records with the same
-field types and layout. For an array use a record containing one
-array field. Use the corresponding union for a native union,
-including when nested. Imported C records and unions already carry
-their target classification.
+Omitting the transport of an [empty structure](../../tests/execute/empty-abi.huc0)
+preserves argument evaluation, construction, handover and cleanup.
+The value has an address when needed. This rule applies to a whole
+parameter or result and removes no fields from enclosing objects.
+
+For other relocatable aggregates the [native classifier](../../src/huc0/Abi.cpp)
+asks how the target would **return** a C record with the same fields and
+layout. It makes this decision for each type independently. For an
+array use a record containing one array field. Use the corresponding
+union for a native union, including when nested.
 
 For example, as the sole argument on x86-64 Linux, a structure
 containing only a union of `f64` and `f32` travels in `xmm0`.
@@ -111,11 +117,27 @@ Replacing that member with an equally sized and aligned eight-byte
 array changes the argument register to `rdi`. Classify using every
 declared union member, independently of which one is live.
 
-Layout and field classes matter. A naturally aligned pair of `i64`
-fields is register-eligible on x86-64 Linux. A record of three such
-fields travels by address. A longer signature can exhaust the available
-argument registers. Register packing must preserve unwritten bytes
-without evaluating them as scalar values.
+**Register allocation.** Integer and pointer arguments use `rdi`, `rsi`,
+`rdx`, `rcx`, `r8` and `r9` in order. Floating-point arguments use
+`xmm0` through `xmm7`. An indirect result uses the first integer
+register. When a register class runs out, remaining parts of that
+class go on the stack. For example, after five `i64` arguments, a
+naturally aligned pair of `i64` fields uses `r9` and one stack slot.
+The C convention puts the whole pair on the stack in this case.
+A record of three `i64` fields travels by address.
+
+Register preservation and stack alignment follow the
+[System V x86-64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex).
+The callee preserves
+`rbx`, `rbp`, `r12` through `r15` and restores `rsp`. The caller aligns
+the stack to at least 16 bytes immediately before the call.
+
+**Narrow scalars.** Only the declared bits of a native argument or
+result are significant. A consumer that needs a wider integer extends
+it. For example, a function that accepts a `u8` and returns it as a
+`u32` zero-extends the low byte. At a C boundary follow the target
+classification for the complete signature (section 7). Register packing
+must preserve unwritten scalar data without evaluating it.
 
 A by-value parameter passed by address still owns its value. A parameter
 declared `T*` receives a pointer value and observes the pointee. See
@@ -123,7 +145,9 @@ declared `T*` receives a pointer value and observes the pointee. See
 
 ### 3.2 Result classification
 
-For a register result the caller receives the value directly. For an
+For a register result the caller receives the value directly, using
+`rax` and then `rdx` for integer parts and `xmm0` and then `xmm1` for
+floating-point parts. For an
 indirect native result on x86-64 Linux, the caller passes the
 [destination address](#53-storage-for-an-indirect-result) as the first
 ordinary machine argument, before any receiver and other arguments.
@@ -131,10 +155,14 @@ The callee writes the result there and returns no value in registers.
 In particular, it need not return the destination address in `rax`.
 
 Direct calls, calls through native function values and virtual dispatch
-all use this rule. The signature determines the convention. A caller
-need not see the function body or know whether it uses `[result]`.
+all start from this signature-based convention. A caller need not see
+the body or know whether it uses `[result]`. When the compiler can
+rewrite every call to a private function, it may change the machine
+signature or remove the call. For example, a caller can
+[keep a returned field](abi-comparison.md#63-private-calls-and-inlining)
+and pass only the pointer that the callee needs for cleanup.
 
-For example, suppose a factory takes two `u64` arguments and passes
+Suppose a factory takes two `u64` arguments and passes
 both to the initializer of a record containing three `u64` words.
 The factory receives the destination in `rdi` and the integers in
 `rsi` and `rdx`. The initializer expects its receiver and arguments in
@@ -183,6 +211,27 @@ at each union. Register transport and indirect storage give the same
 result. A bare union cannot hand over an Advanced payload. A
 relocatable Advanced owner can transfer a live relocatable payload
 once. No member tag, test or scan is required.
+
+### 4.1 Indirect argument storage
+
+The caller supplies a slot of the parameter's size and alignment.
+For a relocatable by-value parameter, the callee has exclusive access
+to the entire slot from call entry. A machine load within the slot can
+precede the branch that decides whether a field is needed. Evaluating
+an unwritten scalar in HUC0 remains
+[undefined behavior](huc0-specification.md#62-destructive-relocation-initialization).
+
+The callee can share pointers derived from the parameter with helpers.
+A Basic copy leaves the original accessible.
+For a relocation, the caller's vacated storage can be reused under the
+[usual rules](huc0-specification.md#62-destructive-relocation-initialization).
+
+The guarantee covers the slot itself. Pointers stored in the value may
+still refer to data reached by other arguments. A non-relocatable
+parameter keeps its construction address, so even the slot can have a
+live alias. In the [argument test](../../tests/abi/arguments.huc0), the
+constructor saves its address and the second argument passes it back.
+Writing through that pointer must change the first parameter.
 
 ## 5. Result storage and result locals
 
@@ -262,9 +311,6 @@ rules for placing the value. For example, the
 receives a 40-byte record in aligned storage before copying it into
 a field one byte from the start of its container.
 
-When `size_of<T>()` is zero, the layout alone cannot justify even a
-one-byte access.
-
 A **non-relocatable result** requires its final address and permits
 independent access once live. The exclusive access and entry write-back
 guarantees above do not follow for that case.
@@ -317,6 +363,11 @@ through a type alias or typed pointer. It cannot be a variadic argument
 of a C call either. Pass the representation type instead and check
 incoming values before [`enum_as`](huc0-specification.md#55-casts).
 An imported C enum keeps its mapped integer type.
+
+Clang can give an empty C record size zero as an extension. HUC0
+permits a pointer to it. A use requiring its object layout gets
+[err-c-type](diagnostics.md#err-c-type). A forward declaration with
+no visible definition still gets [err-c-incomplete](diagnostics.md#err-c-incomplete).
 
 In the [boundary test](../../tests/abi/boundary.huc0), `Big` holds
 three C `long` fields. A native call on x86-64 Linux passes pointers

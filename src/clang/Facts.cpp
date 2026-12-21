@@ -224,7 +224,7 @@ bool Session::complete(TypeId id, Position where) const {
         return t.count && complete(t.element, where);
     if (t.kind != Kind::Record)
         return true;
-    if (!t.size)
+    if (!t.defined_record())
         return false;
     if (impl_->record_definitions.contains(t.identity)) {
         auto &view = impl_->unit(where.unit).complete_tags;

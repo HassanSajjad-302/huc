@@ -1,0 +1,95 @@
+// Description of the proposed compiler-supplied HUC1 module.
+// The bodies illustrate built-in behavior. The compiler executes none of
+// this file. Tooling pairs it with std.huc1 from the same compiler build.
+module meta;
+
+import std;
+
+// Retain UTF-8 bytes in compile-time constant memory. The view survives
+// an edit or drop of the source. The compiler clears and releases the
+// snapshots and origin records when the translation ends, on every exit.
+fn snapshot<>(bytes: std::StringView) -> std::StringView;
+
+// Literals in a Text context preserve their full byte count. Every write
+// to constant memory fails, whatever the access path. A mutable variable
+// can refer to a new snapshot without changing the old one.
+pub struct [base] Text : std::StringView {
+    fn init(&mut self, source: std::StringView) : snapshot(source) {}
+}
+
+// Text + Text. Check the total size and retain each input's origins.
+fn concatenate<>(left: Text, right: Text) -> Text;
+
+// Fail the translation when this call is reached.
+pub fn error<>(message: Text) -> never;
+
+// Capture the builder stack even for identical text at two sites.
+// A leaf has two null children. A join must supply both original
+// records in order, covering exactly the bytes in source.
+pub struct Origin;
+fn record<>(source: Text, left: Origin*, right: Origin*) -> Origin*;
+
+// The inherited bytes contain the text on both sides of the hole.
+// A hole has no spelling, so even an empty prefix or suffix is valid.
+pub struct Code : Text {
+    let origin: Origin*;
+    let has_hole: bool;
+    let offset: usize;
+
+    fn init(&mut self, source: Text, hole: bool, position: usize, left: Origin*, right: Origin*)
+        : source,
+          origin = record(source, left, right),
+          has_hole = hole,
+          offset = hole ? position : 0,
+    {
+        if (self.offset > self.size() ||
+            (self.offset < self.size() && (as<u8>(self.at(self.offset)) & 0xc0u8) == 0x80u8)) {
+            error("code hole must be on a UTF-8 boundary");
+        }
+    }
+
+    fn before(&self) -> std::StringView {
+        return self.slice(0, self.has_hole ? self.offset : self.size());
+    }
+
+    fn after(&self) -> std::StringView {
+        let start: usize = self.has_hole ? self.offset : self.size();
+        return self.slice(start, self.size() - start);
+    }
+}
+
+pub fn local<>(source: Text) -> Code {
+    return Code(source, false, 0, null, null);
+}
+
+pub fn around<>(before: Text, after: Text) -> Code {
+    return Code(concatenate(before, after), true, before.size(), null, null);
+}
+
+// Code + Code. Only the right operand's hole moves when text is joined.
+pub fn join<>(left: Code, right: Code) -> Code {
+    if (left.has_hole && right.has_hole) {
+        error("joined code has two holes");
+    }
+    let text: Text = concatenate(as<Text>(left), as<Text>(right));
+    let offset: usize = right.has_hole ? left.size() + right.offset : left.offset;
+    return Code(text, left.has_hole || right.has_hole, offset, left.origin, right.origin);
+}
+
+// These operations use the current preparation or evaluation frame.
+// A query inspects its operand without evaluating the represented code.
+pub fn emitting<>() -> bool;
+pub fn is_expr_param<T: auto>(parameter: T) -> bool;
+pub fn expr<T: auto>(parameter: T) -> Text;
+pub fn is_writable<T: auto>(parameter: T) -> bool;
+
+// Each allocation starts with count inactive slots. End every live
+// element before releasing the original pointer with the same count.
+// Leaks are translation errors, even though the compiler frees its heap.
+pub fn allocate<T: auto>(count: usize) -> mut T*;
+pub fn deallocate<T: auto>(slots: mut T*, count: usize) -> void;
+
+// Direct actions at a program preparation site, never ordinary calls
+// inside a builder. The interpreter recognizes the contextual name module.
+pub fn module<>(source: Text) -> void;
+pub fn module_before<>(source: Text) -> void;

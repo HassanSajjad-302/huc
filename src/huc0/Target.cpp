@@ -6,6 +6,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/IPO/ArgumentPromotion.h"
 
 namespace huc::backend {
 Target::Target(foreign::Bridge &foreign, Diagnostics &diagnostics, const TargetConfig &config,
@@ -77,6 +78,13 @@ bool Target::optimize(llvm::Module &m) {
         tuning.LoopInterleaving = false;
     }
     llvm::PassBuilder builder(machine_.get(), tuning);
+    // Promote eligible private calls before function simplification so
+    // unused fields and forwarded results can disappear. O3 already does it.
+    builder.registerCGSCCOptimizerLateEPCallback(
+        [](llvm::CGSCCPassManager &passes, llvm::OptimizationLevel level) {
+            if (level == llvm::OptimizationLevel::O2)
+                passes.addPass(llvm::ArgumentPromotionPass());
+        });
     builder.registerLoopAnalyses(loops);
     builder.registerFunctionAnalyses(functions);
     builder.registerCGSCCAnalyses(components);

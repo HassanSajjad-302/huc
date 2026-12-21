@@ -28,7 +28,7 @@ def run(*command):
     return subprocess.check_output(command, stdin=subprocess.DEVNULL, encoding="utf-8")
 
 
-def read_functions(listing, module):
+def read_functions(listing, module, inlined=()):
     if "file format elf64-x86-64" not in listing:
         raise ValueError("expected an x86-64 ELF object")
     symbols = {}
@@ -63,6 +63,10 @@ def read_functions(listing, module):
             if reloc and last.pc <= int(reloc[1], 16) < last.pc + last.size:
                 last.target = reloc[2]
 
+    for name in inlined:
+        if name in symbols:
+            raise ValueError(f"expected {prefix}{name} to be fully inlined")
+
     def body(name):
         # A label may include padding. Account for every byte in the ELF symbol only.
         start, size = symbols.get(name, (0, 0))
@@ -81,7 +85,7 @@ def read_functions(listing, module):
     return body
 
 
-def loop_length(body, name, helper):
+def loop_body(body, name, helper):
     """R3 counts one iteration, from the branch target through the back edge."""
     positions = {ins.pc: i for i, ins in enumerate(body)}
     loops = []
@@ -102,7 +106,23 @@ def loop_length(body, name, helper):
     if len(loops) != 1 or sum(1 for ins in loops[0] if calls_helper(ins)) != 1:
         listing = "\n".join(f"{ins.pc:x}: {ins.text}" for ins in body)
         raise ValueError(f"{name}: expected one loop with one call to {helper}\n{listing}")
-    return len(loops[0])
+    return loops[0]
+
+
+def buffer_variant(module, output):
+    """Keep the measured callers visible but make all calls to consume and keep direct."""
+    text = (SOURCES / "buffers.huc0").read_text(encoding="utf-8")
+    text = text.replace("module buffers;", f"module {module};", 1)
+    for callee in ("consume", "keep"):
+        address = f"return ptr_as<usize>({callee});"
+        if text.count(address) != 1:
+            raise ValueError(f"expected one address lookup for {callee}")
+        text = "".join(line for line in text.splitlines(keepends=True) if address not in line)
+        if module == "buffers_inline":
+            text = text.replace(f"fn [noinline] {callee}(", f"fn {callee}(")
+    source = output / f"{module}.huc0"
+    source.write_text(text, encoding="utf-8")
+    return source
 
 
 def measure(args, baseline, output):
@@ -114,25 +134,32 @@ def measure(args, baseline, output):
     for module, cases in baseline["modules"].items():
         parts = module.split(".")
         source = SOURCES / (parts[-1] + ".huc0")
+        if module in ("buffers_private", "buffers_inline"):
+            source = buffer_variant(module, output)
         run(args.huc, "lower", source, "--target", target, "--cpu", cpu, level,
             "--emit-obj", "--out-dir", output)
         base = output.joinpath(*parts)
         listing = run(args.objdump, "-drt", base.with_suffix(".o"))
         if args.keep:
             base.with_suffix(".asm").write_text(listing, encoding="utf-8")
-        body = read_functions(listing, module)
+        inlined = ("consume", "keep") if module == "buffers_inline" else ()
+        body = read_functions(listing, module, inlined)
         for row, expected in cases.items():
             helper = baseline.get("loopCalls", {}).get(row)
             counts = {}
+            code_bytes = 0
             for name, count in expected.items():
                 instructions = body(name)
-                n = loop_length(instructions, name, helper) if helper else len(instructions)
+                if helper:
+                    instructions = loop_body(instructions, name, helper)
+                code_bytes += sum(ins.size for ins in instructions)
+                n = len(instructions)
                 counts[name] = n
                 if n != count:
                     differences.append(f"{row} {name}: expected {count}, got {n}")
             actual, reference = sum(counts.values()), sum(expected.values())
             result = dict(row=row, functions=counts, reference=reference, actual=actual,
-                          delta=actual - reference)
+                          delta=actual - reference, codeBytes=code_bytes)
             if helper:
                 result["loopCall"] = helper
             rows.append(result)
@@ -153,13 +180,13 @@ def report(args, output):
         print(data["compiler"], "|", data["disassembler"])
         print(data["target"], data["cpu"], data["optimization"],
               "| baseline LLVM", baseline["llvm"])
-        print("Row          Expected   Actual   Delta   Functions")
+        print("Row          Expected   Actual   Delta   Bytes   Functions")
         for row in data["rows"]:
             parts = " + ".join(f"{name} {count}" for name, count in row["functions"].items())
             if "loopCall" in row:
                 parts += " (loop)"
             print(f"{row['row']:<12} {row['reference']:8} {row['actual']:8} "
-                  f"{row['delta']:7}   {parts}")
+                  f"{row['delta']:7} {row['codeBytes']:7}   {parts}")
         if args.keep:
             print("Artifacts in", output)
         for difference in data["differences"]:

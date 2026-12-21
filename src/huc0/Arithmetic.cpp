@@ -71,8 +71,21 @@ CmpInst::Predicate predicate(std::string_view op, bool fp, bool sign) {
         return sign ? CmpInst::ICMP_SGT : CmpInst::ICMP_UGT;
     return sign ? CmpInst::ICMP_SGE : CmpInst::ICMP_UGE;
 }
-Value *calculate(CodeGen &cg, llvm::IRBuilderBase &ir, std::string_view op, Value *left, TypeId lhs,
-                 Value *right, TypeId rhs, TypeId result) {
+} // namespace
+
+Value *Emitter::element_address(TypeId element, Value *base, Value *index, TypeId index_type,
+                                bool subtract) {
+    // Widen before negating. Subtracting an i8 index of -128 advances by 128.
+    auto *n = ir.CreateIntCast(index, ir.getInt64Ty(), info(index_type).is_signed);
+    if (subtract)
+        n = ir.CreateNeg(n);
+    // Both indexing and pointer offsets stay in the same storage region,
+    // including its permitted end. A step can go backwards.
+    return ir.CreateInBoundsGEP(cg.memory(element), base, n);
+}
+
+Value *Emitter::binary(std::string_view op, Value *left, TypeId lhs, Value *right, TypeId rhs,
+                       TypeId result) {
     auto &a = cg.types[lhs];
     auto &b = cg.types[rhs];
     const bool fp = a.kind == Kind::Float;
@@ -115,12 +128,9 @@ Value *calculate(CodeGen &cg, llvm::IRBuilderBase &ir, std::string_view op, Valu
                                       ir.CreatePtrToInt(right, ir.getInt64Ty()));
             return ir.CreateSDiv(diff, ir.getInt64(cg.types[a.element].size));
         }
-        auto *n = ir.CreateIntCast(a.pointer() ? right : left, ir.getInt64Ty(),
-                                   a.pointer() ? b.is_signed : a.is_signed);
-        if (op == "-")
-            n = ir.CreateNeg(n);
-        return ir.CreateGEP(cg.memory(a.pointer() ? a.element : b.element),
-                            a.pointer() ? left : right, n);
+        if (a.pointer())
+            return element_address(a.element, left, right, rhs, op == "-");
+        return element_address(b.element, right, left, lhs);
     }
     if (fp) {
         if (op == "+")
@@ -156,9 +166,5 @@ Value *calculate(CodeGen &cg, llvm::IRBuilderBase &ir, std::string_view op, Valu
         return sign ? ir.CreateAShr(left, right) : ir.CreateLShr(left, right);
     }
     throw CompilerError("operators", "unexpected binary operator " + std::string(op));
-}
-} // namespace
-Value *Emitter::binary(std::string_view op, Value *l, TypeId a, Value *r, TypeId b, TypeId type) {
-    return calculate(cg, ir, op, l, a, r, b, type);
 }
 } // namespace huc::backend

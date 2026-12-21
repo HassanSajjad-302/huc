@@ -10,18 +10,25 @@ How much code does it take to transfer ownership across a call? This
 study examines small resource owners, a three-word buffer descriptor
 and functions that build their results in several steps.
 
-On x86-64 Linux, returning, reading and closing the file (H1) takes
+On **x86-64 Linux**, returning, reading and closing a file (H1) takes
 14 instructions in HUC0, 24 in ordinary C++ and 14 in Rust. Clang's
-`trivial_abi` variant also takes 14. Passing a fresh 24-byte text owner
-to a consumer (T3) takes 19 instructions in ordinary C++ and 21 each
-in HUC0 and Rust. The file's register representation helps in H1. In T3
-the placement of the destructor matters even when the owner travels
-by address in all three languages.
+`trivial_abi` variant also takes 14. The file fits in a register.
 
-These are **static instruction counts**. They describe the code emitted
-for specific functions. They give no overall ranking of runtime speed.
-The HUC0 compiler measurements cover **x86-64 Linux**. The comparison
-across x86-64, AArch64 and RISC-V 64 uses **C models of HUC0**.
+All three languages pass a fresh 24-byte text owner (T3) by address.
+Which compiler emits the fewest instructions depends on
+[what it can do with the call](#63-private-calls-and-inlining).
+
+| T3 on x86-64 Linux | HUC0 | C++ | Rust | Fewest instructions |
+|---|---:|---:|---:|---|
+| Fixed signature, `-O2` | 21 | 19 | 21 | C++ |
+| Private, no inlining, `-O2` | 15 | 19 | 21 | HUC0 |
+| Private, no inlining, `-O3` | 15 | 14 | 16 | C++ |
+| Private, inlining allowed, `-O2` or `-O3` | 14 | 14 | 14 | Tie |
+
+These **static instruction counts** describe the code emitted for
+specific functions. They give no overall ranking of runtime speed.
+The [three-target comparison](#102-comparing-the-three-target-models)
+uses **C models of HUC0** on x86-64, AArch64 and RISC-V 64.
 
 ## 2. Research questions
 
@@ -44,13 +51,15 @@ For the sources and commands, see [reproduction](#13-reproduction-and-source-pro
 | Evidence | Source of the HUC0 column | Other columns |
 |---|---|---|
 | Native x86-64, sections 5.1, 6.1 and 7.1 | Instructions decoded from object files emitted by `huc lower` at `-O2` | The single-target C++ and Rust counts in sections 5.1 and 6.1 use the x86-64 entries of the corresponding comparison probes. |
+| Private calls and argument loops, sections 6.3 and 6.4 | Native x86-64 objects at `-O2`, plus `-O3` for private calls | C++ and Rust objects at the same levels, with the same symbol boundaries. |
 | Three Linux targets, sections 4–8 | A C model of HUC0's native convention, compiled for each target | Clang compiles the C and C++ probes. `rustc` compiles the Rust probes. |
 | Observable behavior, section 9 | Consequences of the HUC0 lifetime rules | An x86-64 C++ program run with Clang and GCC, with and without optional copy elision. |
 
-Every triple reads **x86-64 / AArch64 / RISC-V 64**. A dash indicates
-an unmeasured variant. A single HUC0 count in the native tables comes
-from the [tracked probes](../../tests/abi/README.md). Those probes
-cover 13 call-cost rows, the unmarked T6 control and both forms of five
+Triples in the model tables read **x86-64 / AArch64 / RISC-V 64**.
+A dash indicates an unmeasured variant. The
+[tracked HUC0 probes](../../tests/abi/README.md) cover 13 call-cost
+rows, the unmarked T6 control, two additional builds of T2–T4,
+three argument loops and both forms of five
 result-placement rows. The [toolchain versions](#131-compilers-and-flags)
 and compilation boundaries differ across languages.
 
@@ -61,25 +70,27 @@ The instruction counts cover the functions named for each row. H1 includes
 count, and a jump or call to an external helper counts once. The
 helper's body is outside the measurement.
 
-- **Native HUC0 objects.** The [runner](../../tests/abi/measure.py)
+- **Native objects.** The [HUC0 runner](../../tests/abi/measure.py)
   reads `llvm-objdump -drt` output. It counts decoded instructions from
   the start of each ELF function symbol up to its declared byte length.
   Relocations and alignment padding between functions contribute nothing.
   For each R3 function, count from the target of the backward conditional
   branch through that branch, inclusive. The loop must contain one call
   to `weigh`. Missing symbols, incomplete disassembly and an ambiguous
-  loop fail the run.
+  loop fail the run. The [C++ and Rust controls](#137-private-calls-and-loop-controls)
+  in sections 6.3 and 6.4 use the same ELF symbol rule.
 - **Assembly listings.** Count instruction lines in the compiler's assembly
   listing, excluding blanks, labels, directives and comments. A
   pseudo-instruction counts as printed even if it expands to multiple
   machine instructions. R3 counts one loop body, from the label named
   by a backward branch through that branch.
 
-Each HUC0 input is one translation unit. The measured functions use
-`[noinline]`. An exported function returns their addresses to keep their
-native signatures available. The lookup function contributes no
-instructions to the rows. The runner counts the emitted objects directly,
-without translating the sources to C or editing LLVM IR.
+Each HUC0 input is one translation unit. The baseline uses `[noinline]`
+and an exported address lookup to keep the native signatures available.
+The lookup function contributes no instructions to the rows.
+[Section 6.3](#63-private-calls-and-inlining) varies these two controls.
+The runner counts the emitted objects directly, without translating
+the sources to C or editing LLVM IR.
 
 ### 3.3 Constructing the three-target models
 
@@ -369,6 +380,81 @@ Section 8 isolates the cost of that order. In T6 both the unmarked
 model and the Rust probe transfer the three-word descriptor from local
 storage. The heap characters remain in their allocation.
 
+### 6.3 Private calls and inlining
+
+What if the compiler can see every call to `consume` and `keep`?
+The [HUC0 probes](../../tests/abi/costs/buffers.huc0) remove the two
+callee address lookups. In the [C++ and Rust controls](#137-private-calls-and-loop-controls)
+the same functions are private to one file or crate. Each compiler
+sees caller and callee together. The callers stay externally visible.
+
+Each cell gives **instructions / code bytes** on x86-64 Linux.
+**Bold** marks the fewest instructions in each row, including ties.
+Count the caller and any surviving callee. With inlining allowed,
+`-O2` and `-O3` give the same counts.
+
+| Operation | Private callee | HUC0 | C++ | Rust |
+|---|---|---:|---:|---:|
+| T2, existing text | `-O2`, no inlining | **18** / 67 | 32 / 121 | 27 / 95 |
+| T2 | `-O3`, no inlining | **18** / 67 | 22 / 86 | 19 / 71 |
+| T2 | Inlining allowed | **17** / 62 | 22 / 86 | **17** / 65 |
+| T3, fresh text | `-O2`, no inlining | **15** / 56 | 19 / 65 | 21 / 67 |
+| T3 | `-O3`, no inlining | 15 / 56 | **14** / 51 | 16 / 59 |
+| T3 | Inlining allowed | **14** / 51 | **14** / 51 | **14** / 53 |
+| T4, replace a field | `-O2`, no inlining | 33 / 98 | **29** / 100 | 33 / 100 |
+| T4 | `-O3`, no inlining | 33 / 98 | **29** / 100 | 33 / 100 |
+| T4 | Inlining allowed | **18** / 66 | 22 / 87 | **18** / 68 |
+
+**T2 and T3.** With the [callee addresses exposed](#61-x86-64-linux-compiler-results),
+HUC0 emits 27 / 92 for T2 and 21 / 65 for T3. With private calls,
+argument promotion at `-O2` lets the caller keep the length and pass
+only the data pointer to `consume`. The callee releases the buffer and
+returns no machine value. In T2 the caller reads the length **after**
+the opaque `touch` call.
+
+The C++ count for T2 is 32 at `-O2`, compared with 30 in section 6.1.
+Here the caller keeps the data pointer in `r14` across the call.
+Saving and restoring that register adds two instructions.
+
+At `-O3` Rust also shortens the private calls. Clang eliminates
+`consume` altogether. Its only job in C++ is to return the length,
+since the caller runs the destructor. Forbidding inlining still
+allows the optimizer to remove a redundant call.
+
+**T4.** HUC0 needs all three fields. It emits 33 / 98 with the address
+exposed or private, and 18 / 66 after inlining. The
+[order of replacement and cleanup](#82-t4-and-the-timing-of-cleanup)
+differs between the C++ and HUC0 probes.
+
+### 6.4 Reading an argument in a loop
+
+The [loop probes](../../tests/abi/costs/arguments.huc0) take a record
+by value. Each cell counts **instructions / code bytes** for the whole
+function on x86-64 Linux at `-O2`, including checks and scalar tails.
+
+| Probe | Operation | HUC0 | C++ | Rust |
+|---|---|---:|---:|---:|
+| A1, three `i64` fields | Update an integer array in place | 54 / 225 | 55 / 225 | 54 / 225 |
+| A2, sixteen `f32` elements | Transform two possibly overlapping arrays | 72 / 280 | 73 / 280 | 72 / 280 |
+| A3, five `i32` fields | Add `r.step` for each positive element | 45 / 162 | 46 / 162 | 45 / 162 |
+
+HUC0 and Rust tie in every row. C++ uses one extra instruction to
+locate the argument on the stack. The code sizes match in each row.
+
+**A1 and A2.** The callee has exclusive access to the
+[argument slot](abi.md#41-indirect-argument-storage). Writes to the
+array in A1 cannot change the record. The scalar loop reuses both
+fields and the main vector loop takes 27 instructions. In A2 the
+compiler still has to check for overlap between the two arrays.
+
+**A3.** The 20-byte slot is readable at entry. The compiler can load
+`r.step` once before testing any elements. All three vector loops use
+**11 instructions per eight elements**. For the 1,000-element input in
+the [argument test](../../tests/abi/arguments.huc0), the loop runs 125
+times with no scalar tail. Counting just this path through `above`
+gives 1,400 instructions in HUC0 and Rust (125 × 11 + 25) and 1,401 in
+C++ (125 × 11 + 26). This excludes the caller and test harness.
+
 ## 7. Result placement and return-value optimization
 
 The [result-local rules](abi.md#52-returning-a-named-local) give the
@@ -577,61 +663,68 @@ address. The label “the caller's object” denotes a match. The
 ### 10.1 Comparing the x86-64 Linux measurements
 
 The table summarizes the [seven small-value rows](#51-x86-64-linux-compiler-results)
-and [six text rows](#61-x86-64-linux-compiler-results). Each cell counts
-rows. The comparison uses the C++ constructor form in T5 and the marked
-HUC0 local in T6. The extra T6 control and R1–R5 are outside these totals.
+and [six text rows](#61-x86-64-linux-compiler-results) at `-O2`.
+Bold numbers count the probes in each group.
 
 | Comparison on x86-64 | Fewer HUC0 instructions | Equal | More HUC0 instructions |
-|---|---:|---:|---:|
-| C++ (13 rows) | 9 | 2 | 2 |
-| C++ with `trivial_abi` (H1–H5 only) | 0 | 4 | 1 |
-| Rust (13 rows) | 3 | 10 | 0 |
+|---|---|---|---|
+| C++ | **9** · H1–H5, T1–T2, T5–T6 | **2** · P1–P2 | **2** · T3–T4 |
+| C++ with `trivial_abi` | **0** | **4** · H1, H3–H5 | **1** · H2 |
+| Rust | **3** · T1, T5–T6 | **10** · H1–H5, P1–P2, T2–T4 | **0** |
 
-The HUC0 counts exceed ordinary C++ in T3 and T4. They tie the C++
-aggregate form of T5. Against Rust the lower counts are T1, T5 and T6.
-Clang's `trivial_abi` ties HUC0 in four of the five handle probes and
-uses fewer instructions in H2.
+T5 uses the C++ constructor. Aggregate initialization ties HUC0.
+T6 uses the marked HUC0 local. The [private calls](#63-private-calls-and-inlining),
+[argument loops](#64-reading-an-argument-in-a-loop), unmarked T6 and
+R1–R5 are outside these totals.
+
+**Memory accesses.** The next table covers the same functions. Count
+each instruction that reads or writes memory once. Leave out pushes,
+pops and all calls, including calls that read their target from memory.
+
+| Comparison on x86-64 | Fewer HUC0 accesses | Equal | More HUC0 accesses |
+|---|---|---|---|
+| C++ | **9** · H1–H5, T1–T2, T4–T5 | **4** · P1–P2, T3, T6 | **0** |
+| C++ with `trivial_abi` | **0** | **5** · H1–H5 | **0** |
+| Rust | **2** · T1, T6 | **11** · H1–H5, P1–P2, T2–T5 | **0** |
+
+H1 takes no access in HUC0 and Rust. It takes three in C++, where the
+file travels through memory. T4 takes five accesses in HUC0 and Rust
+and seven in C++, although C++ uses fewer instructions there. HUC0 uses
+more pushes and pops than C++ in H2 and T2–T4.
 
 ### 10.2 Comparing the three-target models
 
-The ratings below combine the HUC0 models and the C++ and Rust probes
+These ratings compare the **HUC0 C model** with each compiled probe
 in [section 5.2](#52-three-target-models-for-small-values) and
-[section 6.2](#62-three-target-models-for-text). Each rating compares
-one row across all three targets.
+[section 6.2](#62-three-target-models-for-text). HUC0 compiler results
+are available [on x86-64 Linux](#101-comparing-the-x86-64-linux-measurements).
 
-| Rating | HUC0 model relative to the other probe |
-|---|---|
-| Level | The counts are equal on every target. |
-| Ahead | The count is lower on at least one target and never higher. |
-| Behind | The count is higher on at least one target and never lower. |
-| Mixed | The count is lower on one target and higher on another. |
-
-Row T5 uses the constructor-based C++ comparison. T6 uses the marked
-HUC0 model. A dash means that this comparison did not include that
-variant. The ratings apply to the instruction counts of the specified
-functions. A change in model, source idiom, or target can change a rating.
+**Fewer** and **more** refer to HUC0 instructions. **Tie** means equal
+counts on all three targets. When a cell names specific targets, the
+others tie. RV64 means RISC-V 64. A dash means the variant was not
+measured.
 
 | Row | Against C++ | Against C++ with `trivial_abi` | Against Rust |
 |---|---|---|---|
-| H1 | Ahead | Ahead | Ahead |
-| H2 | Ahead | Mixed | Ahead |
-| H3 | Ahead | Ahead | Ahead |
-| H4 | Ahead | Level | Level |
-| H5 | Ahead | Ahead | Ahead |
-| P1 | Level | — | Level |
-| P2 | Level | — | Level |
-| T1 | Ahead | — | Ahead |
-| T2 | Ahead | — | Level |
-| T3 | Behind | — | Level |
-| T4 | Behind | — | Level |
-| T5 | Ahead | — | Mixed |
-| T6 | Ahead | — | Ahead |
+| H1, return and close | **Fewer on all** | Fewer on RV64 only | Fewer on RV64 only |
+| H2, replace a file | **Fewer on all** | More on x86-64, fewer on AArch64 and RV64 | Fewer on AArch64 and RV64 |
+| H3, pass a returned file | **Fewer on all** | Fewer on RV64 only | Fewer on RV64 only |
+| H4, pass a box | **Fewer on all** | Tie | Tie |
+| H5, return a named file | Fewer on x86-64 and RV64 | Fewer on RV64 only | Fewer on RV64 only |
+| P1, pass a pair | Tie | — | Tie |
+| P2, return a pair | Tie | — | Tie |
+| T1, replace text | **Fewer on all** | — | **Fewer on all** |
+| T2, consume existing text | **Fewer on all** | — | Tie |
+| T3, consume fresh text | **More on all** | — | Tie |
+| T4, replace a field | **More on all** | — | Tie |
+| T5, construct a packet | **Fewer on all** | — | Fewer on x86-64, more on AArch64 |
+| T6, return a marked local | **Fewer on all** | — | **Fewer on all** |
 
-In H1, H3 and H5 the HUC0 model ties Rust and `trivial_abi` on x86-64
-and AArch64. The RISC-V 64 model's scalar convention determines the
-“Ahead” rating. Conversely, T5 is mixed against Rust because the model
-has a lower count on x86-64, a higher count on AArch64 and the same
-count on RISC-V 64.
+H1, H3 and H5 **tie Rust and `trivial_abi` on x86-64 and AArch64**.
+Their RV64 counts depend on the
+[model's scalar return type](#52-three-target-models-for-small-values).
+T5 uses the C++ constructor. With aggregate initialization it ties the
+model on all three targets. T6 uses the marked HUC0 local.
 
 ## 11. Limitations
 
@@ -654,9 +747,10 @@ count on RISC-V 64.
   translation unit (HUC0 specification section 2). Seeing the callee
   can let the optimizer inline a function or prove that an address
   never escapes. Either can eliminate work counted in these probes.
-- **Toolchains matter.** HUC0, Clang and Rust use different LLVM versions.
-  The native HUC0 functions share a translation unit. The modeled
-  and foreign call-cost probes use separate compilation.
+- **Toolchains matter.** HUC0 and Clang use LLVM 23 on x86-64, the
+  other Clang targets use LLVM 20 and Rust uses LLVM 22. The model
+  comparisons compile caller and callee separately. The private-call
+  comparisons put both in one translation unit or crate.
 - **Target coverage differs.** Native HUC0 measurements cover x86-64
   Linux. The three-target tables explore other calling conventions.
   Section 4.3 gives an additional C example on Windows.
@@ -695,15 +789,12 @@ alone does not determine the generated code.
 
 | Tool | Version | Used for |
 |---|---|---|
-| HUC0 | `huc` 0.1.0 at `3e1406a`, LLVM/Clang 23.1.5 | Native HUC0 objects in sections 5.1, 6.1 and 7.1 |
+| HUC0 | `huc` 0.1.0, LLVM/Clang 23.1.5 | Native HUC0 objects in sections 5.1, 6.1, 6.3, 6.4 and 7.1 |
 | `llvm-objdump` | 23.1.5 | Disassembly and symbol sizes for those objects |
-| Clang | 24.0.0git, local build at `fcc02241c15c` | C, C++, and the HUC0 models, on x86-64 |
+| Clang | 23.1.5, from the HUC build | C, C++, and the HUC0 models on x86-64 |
 | Clang | 20.1.8 | The same, on AArch64 and RISC-V 64 |
 | rustc | 1.97.0, with LLVM 22.1.6 | Rust |
 | GCC | 15.2.0 | The second C++ compiler of section 9.2 |
-
-The Clang 24 build includes only the x86 backend. The AArch64 and
-RISC-V 64 probes use Clang 20.1.8.
 
 For the native probes the runner invokes `huc lower` once per input file with
 `--target x86_64-unknown-linux-gnu --cpu x86-64 -O2 --emit-obj` and a
@@ -729,8 +820,8 @@ The three-target comparison uses the following settings.
 
 ### 13.2 Running the measurements
 
-**HUC0 on x86-64 Linux.** To reproduce the 24 counts in sections 5.1,
-6.1 and 7.1, use a [configured release build](../../README.md#building-the-compiler)
+**HUC0 on x86-64 Linux.** To reproduce the 33 `-O2` counts in sections 5.1,
+6.1, 6.3, 6.4 and 7.1, use a [configured release build](../../README.md#building-the-compiler)
 with testing enabled. Run these commands from the repository root.
 
 ```sh
@@ -750,6 +841,9 @@ needs Python 3.8 or later, a prebuilt `huc` and `llvm-objdump`. With the two
 executables on `PATH`, run `python3 tests/abi/measure.py --check`.
 There is no dependency on the LLVM source tree or on another language's
 compiler for this check.
+
+For the `-O3` runs and the C++ and Rust comparison method, see
+[section 13.7](#137-private-calls-and-loop-controls).
 
 **Three-target comparison.** The repository contains the HUC0
 measurement suite. The comparison driver and the C, C++ and Rust
@@ -1092,6 +1186,53 @@ fn make_count() -> i64 {
 Handover ends `count` before the cleanup of `stamp`. The helper must not
 access the ended local through the pointer. The compiler may defer the
 result load until after cleanup.
+
+### 13.7 Private calls and loop controls
+
+**HUC0.** The runner saves both variants of the
+[private calls](#63-private-calls-and-inlining) at `-O2` along with
+the [argument loops](#64-reading-an-argument-in-a-loop). To compile
+the same private calls at `-O3`, run these commands from the repository
+root on x86-64 Linux with `huc` and `llvm-objdump` on `PATH`.
+
+```sh
+out=$(mktemp -d)
+python3 -I tests/abi/measure.py --check --keep "$out"
+for source in "$out"/huc-abi-*/buffers_*.huc0
+do
+    huc lower "$source" --target x86_64-unknown-linux-gnu --cpu x86-64 \
+        -O3 --emit-obj --out-dir "$out/o3"
+done
+llvm-objdump -dt "$out"/o3/*.o
+```
+
+**C++ and Rust.** The comparison programs are maintained separately.
+Use one C++20 translation unit or one Rust 2021 library crate with the
+external helpers in [buffers.huc0](../../tests/abi/costs/buffers.huc0).
+Keep the callers visible and make `consume` and `keep` private. Compile
+at levels 2 and 3, once with inlining disabled on just those two
+functions and once with inlining allowed. Use `-fno-exceptions -fno-rtti`
+for C++ and `-C panic=abort -C codegen-units=1` for Rust.
+
+For A1–A3 use the record layouts and loop bodies in
+[arguments.huc0](../../tests/abi/costs/arguments.huc0). Allow the two
+array pointers in A2 to overlap. The Rust probes use wrapping integer
+arithmetic. Compare inputs on which the HUC0 signed operations are defined.
+
+**Counting.** Sum the following symbols, using each symbol's own section,
+start and size. Rust functions can start at offset zero in separate
+sections. A callee eliminated by the optimizer contributes zero.
+
+| Probe | Symbols to count |
+|---|---|
+| T2 | `existing` and `consume` |
+| T3 | `fresh` and `consume` |
+| T4 | `store` and `keep` |
+| A1, A2, A3 | `number`, `apply`, `above` respectively at `-O2` |
+
+For the A3 path count, follow the branches for `n = 1000` from entry
+to return. Count the vector loop through its backward branch 125
+times. The path skips the empty-input return and the scalar body.
 
 ## Sources
 

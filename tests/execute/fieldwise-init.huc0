@@ -1,0 +1,72 @@
+module native.fieldwise_init;
+
+// The caller precedes both overloads in MIR.
+struct Level;
+fn [noinline] set(slot: mut Level*, price: u32, shares: u32) -> void {
+    *slot = Level(price, shares);
+}
+
+struct Level {
+    let price: u32;
+    let shares: u32 = 7;
+    fn [fieldwise] init(&mut self, price: u32, shares: u32);
+    fn [fieldwise] init(&mut self, price: u32);
+}
+
+let mut events: i32;
+fn note(n: i32) -> i32 {
+    events = events * 10 + n;
+    return n;
+}
+
+struct Owner {
+    let first: i32;
+    let second: i32;
+    let [noinit] mut spare: i32;
+    fn [fieldwise] init(&mut self, first: i32, second: i32);
+    fn drop(&mut self) -> void { note(3); }
+}
+
+struct Zero {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self);
+}
+struct [base] Parent {
+    let n: i32 = note(4);
+    fn [fieldwise] init(&mut self);
+}
+struct Child : Parent {
+    fn [fieldwise] init(&mut self);
+}
+struct [virtual] Shape {
+    let n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn [virtual] read(&self) -> i32 { return self.n; }
+}
+fn [noinline] read(s: Shape*) -> i32 { return s->read(); }
+
+struct Ordinary {
+    fn init(&mut self) {}
+}
+
+fn main() -> i32 {
+    let mut level: Level = Level(5);
+    if (level.price != 5 || level.shares != 7) { return 1; }
+    set(&level, 11, 19);
+    if (level.price != 11 || level.shares != 19) { return 2; }
+
+    // Both arguments run once, in order. The unwritten field needs no work.
+    {
+        let owner: Owner = Owner(note(1), note(2));
+        if (events != 12 || owner.first != 1 || owner.second != 2) { return 3; }
+    }
+    if (events != 123) { return 4; }
+    let zero: Zero = Zero();
+    if (zero.n != 0) { return 5; }
+    let child: Child = Child();
+    if (child.n != 4 || events != 1234) { return 6; }
+    let shape: Shape = Shape(23);
+    if (read(&shape) != 23) { return 7; }
+    let ordinary: Ordinary = Ordinary();
+    return 0;
+}

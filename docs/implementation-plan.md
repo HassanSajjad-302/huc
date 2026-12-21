@@ -1972,10 +1972,17 @@ optimization must be accompanied by checks of the source semantics.
 - Preserve signed overflow assumptions only for the corresponding
   operations at their HUC widths. Prove any stronger bounds separately.
 - Keep unsigned wrapping unless a range proof excludes it.
-- Prove every relevant intermediate offset before assuming an address
-  calculation remains within an object. A cast alone proves no bounds.
+- Use the same bounds guarantee for
+  [indexing and pointer offsets](../tests/execute/index-bounds.huc0).
+  Check negative steps, one-past addresses and subtraction of a narrow
+  signed index. Prove each intermediate offset introduced by the
+  compiler separately. A cast alone proves no bounds.
 - Preserve compatible accesses and the `u8` and `c8` byte-access
   exceptions when reasoning about aliases.
+- Convey exclusive access and the readable size of the
+  [argument slot](huc0/abi.md#41-indirect-argument-storage) only
+  for a native, relocatable by-value parameter. A separately
+  allocated buffer reached through a field can still have aliases.
 - For a native indirect result, enforce the
   [result storage rules](huc0/abi.md#53-storage-for-an-indirect-result)
   at definitions and calls, including forwarding through a function
@@ -1985,7 +1992,8 @@ optimization must be accompanied by checks of the source semantics.
 [architecture section 13.7](compiler-architecture.md#137-optimization-boundary)
 on x86-64 Linux. At `-O1` the [pipeline](../src/huc0/Target.cpp) disables
 automatic loop and straight-line vectorization, unrolling and interleaving.
-At `-O2` and `-O3` it enables both forms of vectorization. Check the
+At `-O2` and `-O3` it enables argument promotion for eligible internal
+calls and both forms of vectorization. Check the
 generated operations and numerical results at all three levels on the
 [variable-length loop](../tests/execute/vectorization.huc0) and
 [R4](../tests/abi/costs/results.huc0).
@@ -4032,6 +4040,13 @@ through a fieldwise init are in section 13.7.
   default.
 - A `[noinit]` field with a parameter is built. One without a parameter is
   left alone, with no store.
+- [Check the calls](../tests/unit/CodeGen.cpp) before optimization.
+  Keep every fieldwise init call in MIR. Omit the machine call when
+  only a return remains. Cover a fully supplied overload and one with
+  a `[noinit]` field. Keep calls for a default value, a zeroed field,
+  a base part, a method table and an ordinary empty constructor.
+  Verify [argument order and cleanup](../tests/execute/fieldwise-init.huc0)
+  at `-O0` and `-O2`.
 - A fieldwise init with the receiver alone default-initializes every
   field. In a derived structure, a fieldwise init default-initializes the
   base part.
@@ -4396,12 +4411,21 @@ in the first argument position, before any receiver. Check the same
 three-word record on both sides of the [C boundary](../tests/abi/boundary.huc0).
 Keep the platform's stack copy and address return on the C call.
 
-Run the [24 static instruction counts](../tests/abi/README.md) at `-O2`
+Run the [33 static instruction counts](../tests/abi/README.md) at `-O2`
 with the recorded toolchain. Check both T6 wrappers and both versions of
 each [result-placement probe](huc0/abi-comparison.md#71-x86-64-linux-compiler-results).
 For T6 with `[result]`, both helpers must receive the same destination.
 Count only the loop body in R3. Keep the measurements specific to their
 toolchain and target.
+
+Check the [private calls](huc0/abi-comparison.md#63-private-calls-and-inlining)
+against the same source with the callee addresses exposed. Verify
+[argument cleanup and aliasing](../tests/abi/arguments.huc0) and
+[empty structures](../tests/execute/empty-abi.huc0) separately.
+Check that the loop with a conditional field read
+([A3](huc0/abi-comparison.md#64-reading-an-argument-in-a-loop))
+vectorizes at `-O2` and `-O3`. Include a run where the field is
+unwritten and no element takes the branch.
 
 Independently check [the resulting values and effects](../tests/abi/results.huc0)
 at `-O0` and `-O2`. Cover both cleanup orders in R2, the sequence of calls

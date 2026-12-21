@@ -29,6 +29,7 @@ add_executable(huc_tests
     unit/Source.cpp
     unit/Syntax.cpp
     unit/Modules.cpp
+    unit/Library.cpp
     unit/Check.cpp
     unit/Control.cpp
     unit/Constants.cpp

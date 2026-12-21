@@ -6,6 +6,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/SourceMgr.h"
+#include <algorithm>
 
 namespace {
 using namespace huc;
@@ -52,6 +53,13 @@ void native_result(llvm::AttributeList attrs, unsigned align, uint64_t size, boo
     CHECK(attrs.getParamDereferenceableBytes(0) == (relocatable ? size : 0));
 }
 
+// Zero denotes a parameter without the native relocatable slot guarantee.
+void argument_storage(llvm::AttributeList attrs, unsigned index, uint64_t bytes) {
+    CHECK(attrs.hasParamAttr(index, llvm::Attribute::NoAlias) == (bytes != 0));
+    CHECK(attrs.getParamDereferenceableBytes(index) == bytes);
+    CHECK(!attrs.hasParamAttr(index, llvm::Attribute::Writable));
+}
+
 std::string_view function(std::string_view ir, std::string_view name) {
     auto from = ir.find("::" + std::string(name) + "\"(");
     CHECK(from != ir.npos);
@@ -60,6 +68,29 @@ std::string_view function(std::string_view ir, std::string_view name) {
     CHECK(begin != ir.npos && end != ir.npos);
     return ir.substr(begin, end - begin);
 }
+TEST(fieldwise_init_calls) {
+    // Inspect the calls before the optimizer can inline the remaining work.
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/fieldwise-init.huc0";
+    auto result = p.compile();
+    auto mir = result.analysis.mir_dump();
+    CompiledIR ir(result);
+    auto called = [&](std::string_view name) {
+        auto init = "native.fieldwise_init::" + std::string(name);
+        CHECK(mir.find("call " + init + " ") != mir.npos);
+        auto *fn = ir.module->getFunction("__huc." + init);
+        return fn && !fn->use_empty();
+    };
+    CHECK(!called("Level::init.0")); // Both fields supplied.
+    CHECK(!called("Owner::init.0")); // Only a [noinit] field left.
+    CHECK(called("Level::init.1"));  // The other overload supplies a default.
+    CHECK(called("Zero::init.0"));
+    CHECK(called("Child::init.0"));
+    CHECK(called("Parent::init.0"));
+    CHECK(called("Shape::init.0"));
+    CHECK(called("Ordinary::init.0"));
+}
+
 TEST(native_abi) {
     test::Program p(OptimizationLevel::O0);
     p.request.root = HUC_TEST_ROOT "/tests/execute/aggregate-abi.huc0";
@@ -80,8 +111,7 @@ TEST(native_abi) {
         CHECK(fn->getArg(1)->getType()->isPointerTy());
         CHECK(fn->getParamAlign(1) == llvm::Align(4));
         CHECK(!fn->hasParamAttribute(1, llvm::Attribute::ByVal));
-        CHECK(!fn->hasParamAttribute(1, llvm::Attribute::NoAlias));
-        CHECK(!fn->hasParamAttribute(1, llvm::Attribute::Writable));
+        argument_storage(fn->getAttributes(), 1, fn == &big ? 4100 : 0);
     }
     auto chain = function(ir, "chain");
     CHECK(chain.find("alloca [4100 x i8]") == chain.npos);
@@ -104,6 +134,7 @@ TEST(c_abi_indirect_result) {
     auto check_c = [](llvm::AttributeList attrs) {
         CHECK(attrs.hasParamAttr(0, llvm::Attribute::StructRet));
         CHECK(attrs.hasParamAttr(1, llvm::Attribute::ByVal));
+        argument_storage(attrs, 1, 0);
         CHECK(attrs.getParamDereferenceableBytes(0) == 0);
     };
     check_c(ir.get("exchange").getAttributes());
@@ -118,6 +149,86 @@ TEST(c_abi_indirect_result) {
     CHECK(!indirect.paramHasAttr(1, llvm::Attribute::ByVal));
     CHECK(!reverse.hasParamAttribute(1, llvm::Attribute::ByVal));
     CHECK(reverse.getParamAlign(1) == llvm::Align(8));
+    argument_storage(reverse.getAttributes(), 1, 24);
+    argument_storage(apply.getAttributes(), 1, 0);
+    argument_storage(apply.getAttributes(), 2, 24);
+    argument_storage(call_to(main, apply.getName()).getAttributes(), 2, 24);
+    argument_storage(indirect.getAttributes(), 1, 24);
+}
+TEST(native_abi_argument_storage) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/abi/arguments.huc0";
+    CompiledIR ir(p.compile());
+    auto &main = ir.get("__huc.abi.arguments::main");
+    auto &loop = ir.get("__huc.costs.arguments::apply");
+    auto &above = ir.get("__huc.costs.arguments::above");
+    auto &pinned = ir.get("__huc.abi.arguments::check");
+    for (auto attrs : {loop.getAttributes(), call_to(main, loop.getName()).getAttributes()}) {
+        argument_storage(attrs, 0, 64);
+        argument_storage(attrs, 1, 0);
+        argument_storage(attrs, 2, 0);
+    }
+    argument_storage(above.getAttributes(), 0, 20);
+    argument_storage(call_to(main, above.getName()).getAttributes(), 0, 20);
+    argument_storage(pinned.getAttributes(), 0, 0);
+    argument_storage(call_to(main, pinned.getName()).getAttributes(), 0, 0);
+    auto &method = ir.get("__huc.abi.arguments::Source::read");
+    auto &dispatch = ir.get("__huc.abi.arguments::dispatch");
+    for (auto attrs : {method.getAttributes(), call_to(dispatch).getAttributes()}) {
+        argument_storage(attrs, 0, 0);
+        argument_storage(attrs, 1, 24);
+    }
+    CHECK(p.run().empty());
+}
+TEST(native_argument_promotion) {
+    for (auto level : {OptimizationLevel::O1, OptimizationLevel::O2, OptimizationLevel::O3}) {
+        test::Program p(level);
+        p.request.root = HUC_TEST_ROOT "/tests/abi/arguments.huc0";
+        CompiledIR ir(p.compile());
+        auto &entry = ir.get("consume_length");
+        auto &consumer = ir.get("__huc.abi.arguments::consume");
+        auto &call = call_to(entry, consumer.getName());
+        CHECK(entry.arg_size() == 2);
+        CHECK(entry.getReturnType()->isIntegerTy(64));
+        CHECK(consumer.arg_size() == 1);
+        if (level == OptimizationLevel::O1) {
+            CHECK(consumer.getReturnType()->isIntegerTy(64));
+        } else {
+            // The original argument slot is gone. The pointer stored in it
+            // reaches the caller's counter, so it must not inherit noalias.
+            CHECK(consumer.getReturnType()->isVoidTy());
+            CHECK(call.getArgOperand(0) == entry.getArg(0));
+            argument_storage(consumer.getAttributes(), 0, 0);
+        }
+        // Unlike consume, above keeps its by-value argument. The conditional
+        // load of step must not prevent vectorizing the input loop.
+        auto &above = ir.get("__huc.costs.arguments::above");
+        bool vector_load =
+            std::any_of(llvm::inst_begin(above), llvm::inst_end(above), [](auto &op) {
+                return llvm::isa<llvm::LoadInst>(op) && op.getType()->isVectorTy();
+            });
+        CHECK(vector_load == (level >= OptimizationLevel::O2));
+        CHECK(p.run().empty());
+    }
+}
+TEST(native_abi_empty) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/empty-abi.huc0";
+    p.request.debug_info = true;
+    CompiledIR ir(p.compile());
+    auto &pass = ir.get("__huc.native.empty_abi::pass");
+    CHECK(pass.arg_empty());
+    CHECK(pass.getReturnType()->isVoidTy());
+    for (auto name : {"combine", "skip", "inherited"}) {
+        auto &fn = ir.get(std::string("__huc.native.empty_abi::") + name);
+        CHECK(fn.arg_size() == 1);
+        CHECK(fn.getArg(0)->getType()->isIntegerTy(32));
+    }
+    auto &via = ir.get("__huc.native.empty_abi::via");
+    CHECK(call_to(via, pass.getName()).arg_empty());
+    CHECK(call_to(via).arg_size() == 1);
+    CHECK(ir.get("__huc.native.empty_abi::fixed").arg_size() == 2);
+    CHECK(ir.get("__huc.native.empty_abi::dynamic_value").getArg(0)->getType()->isPointerTy());
 }
 TEST(native_abi_virtual_result) {
     test::Program p(OptimizationLevel::O0);
@@ -274,6 +385,30 @@ TEST(native_abi_block_forwarding) {
         for (auto &op : llvm::instructions(fn))
             CHECK(!llvm::isa<llvm::AllocaInst>(op));
     }
+}
+
+TEST(index_address_bounds) {
+    // Inspect lowering before optimization can infer additional facts.
+    test::Program p(OptimizationLevel::O0);
+    p.request.root = HUC_TEST_ROOT "/tests/execute/index-bounds.huc0";
+    CompiledIR ir(p.compile());
+    auto check = [&](std::string_view name, unsigned expected) {
+        auto &fn = ir.get("__huc.native.index_bounds::" + std::string(name));
+        unsigned count = 0;
+        for (auto &op : llvm::instructions(fn)) {
+            if (auto *gep = llvm::dyn_cast<llvm::GetElementPtrInst>(&op)) {
+                CHECK(gep->isInBounds());
+                CHECK(!gep->hasNoUnsignedWrap());
+                ++count;
+            }
+        }
+        CHECK(count == expected);
+    };
+    for (auto name : {"element", "address", "advance", "offset", "retreat"})
+        check(name, 1);
+    check("adjust", 2);
+    check("distance", 0);
+    check("add_bytes", 0);
 }
 
 unsigned packed_multiplies(const llvm::Function &fn) {

@@ -248,8 +248,7 @@ void Emitter::instruction(const Instruction &op) {
         break;
     case Code::Index: {
         auto *base = op.bits ? load(a) : ptr(a);
-        auto *n = ir.CreateIntCast(load(b), ir.getInt64Ty(), info(type(b)).is_signed);
-        slots[dst.index] = ir.CreateGEP(cg.memory(type(dst)), base, n);
+        slots[dst.index] = element_address(type(dst), base, load(b), type(b));
         break;
     }
     case Code::Call:

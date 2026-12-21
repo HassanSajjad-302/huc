@@ -64,8 +64,7 @@ Signature CodeGen::classify(TypeId sig_id, SymbolId sym, std::span<const TypeId>
     auto span = sym ? p.symbols[sym].span : Span{};
     Signature desc;
     desc.parameters = sig.parameters;
-    if (sym && p.symbols[sym].attrs.fieldwise &&
-        p.definition(sym).kind == syntax::Decl::Constructor)
+    if (fieldwise_init(sym))
         desc.parameters.resize(1);
     size_t fixed = desc.parameters.size();
     desc.parameters.insert(desc.parameters.end(), extra.begin(), extra.end());
@@ -90,14 +89,21 @@ Signature CodeGen::classify(TypeId sig_id, SymbolId sym, std::span<const TypeId>
         auto native = [&](TypeId t) {
             if (t == front::void_type || t == front::never_type)
                 return Passing{Pass::Ignore};
-            if (!types[t].aggregate())
+            auto &type = types[t];
+            if (!type.aggregate())
                 return Passing{Pass::Direct, scalar(t)};
-            if (types[t].relocatable) {
+            if (type.relocatable) {
+                // A fieldless native structure still has addressable storage.
+                // Its padding carries no value across a call. A base or a
+                // virtual table pointer can carry data even without fields.
+                if (type.kind == Kind::Record && !type.foreign && !type.base && !type.dynamic &&
+                    type.fields.empty())
+                    return Passing{Pass::Ignore};
                 auto info = bridge.classify(c.function(representation(t), {})).result;
                 if (info.kind == Pass::Direct || info.kind == Pass::Ignore)
                     return info;
             }
-            return Passing{Pass::Indirect, nullptr, 0, types[t].align};
+            return Passing{Pass::Indirect, nullptr, 0, type.align};
         };
         desc.result = native(sig.result);
         for (auto param : desc.parameters)
@@ -160,11 +166,20 @@ Signature CodeGen::classify(TypeId sig_id, SymbolId sym, std::span<const TypeId>
             continue;
         if (pass.kind == Pass::Indirect) {
             arguments.push_back(pointer);
+            llvm::AttrBuilder in(ctx);
+            in.addAlignmentAttr(llvm::Align(pass.alignment));
             if (pass.byval)
-                attrs = attrs.addParamAttribute(
-                    ctx, index, llvm::Attribute::getWithByValType(ctx, aggregate(param)));
-            attrs = attrs.addParamAttribute(
-                ctx, index, llvm::Attribute::getWithAlignment(ctx, llvm::Align(pass.alignment)));
+                in.addByValAttr(aggregate(param));
+            // The caller provides the entire native parameter slot at entry,
+            // even when some bytes are unwritten. These facts cover only
+            // the slot. A non-relocatable value can retain earlier aliases.
+            const auto &type = types[param];
+            if (sig.calling != Convention::C && type.relocatable) {
+                in.addAttribute(llvm::Attribute::NoAlias);
+                if (type.size)
+                    in.addDereferenceableAttr(type.size);
+            }
+            attrs = attrs.addParamAttributes(ctx, index, in);
         } else if (pass.flatten && llvm::isa<llvm::StructType>(pass.coerce)) {
             auto fields = llvm::cast<llvm::StructType>(pass.coerce)->elements();
             arguments.insert(arguments.end(), fields.begin(), fields.end());
@@ -242,6 +257,13 @@ Value *Emitter::virtual_method(Value *receiver, Value *off) {
 }
 
 void Emitter::call(const Instruction &op) {
+    // The caller has already bound the arguments to their fields. Keep
+    // the call in MIR for diagnostics, but avoid exposing the receiver's
+    // address to an empty function before scalar replacement.
+    const bool direct = op.symbol && op.slot < 0;
+    if (direct && cg.empty_fieldwise_inits.contains(op.symbol))
+        return;
+
     auto &sig = cg.types[op.signature].signature;
     auto extra = sig.variadic ? op.args.size() - sig.parameters.size() : 0;
     std::vector<TypeId> extra_types;
@@ -282,7 +304,7 @@ void Emitter::call(const Instruction &op) {
     }
     auto *call = ir.CreateCall(layout.ir, target, args);
     call->setAttributes(layout.attrs);
-    if (op.symbol && op.slot < 0)
+    if (direct)
         cg.require_inline(call, op.symbol, op.span);
     if (sig.result == front::never_type)
         call->setDoesNotReturn();

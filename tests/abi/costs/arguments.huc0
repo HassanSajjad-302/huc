@@ -1,0 +1,55 @@
+module costs.arguments;
+
+// Only selected fields are read. Taking each function's address keeps the
+// by-value boundary even when the compiler can see every call in a test.
+pub struct Range3 {
+    let base: i64;
+    let step: i64;
+    let limit: i64;
+    fn [fieldwise] init(&mut self, base: i64, step: i64, limit: i64);
+}
+
+pub struct Transform {
+    let mut m: f32[16];
+    fn [fieldwise] init(&mut self);
+}
+
+pub struct Range5 {
+    let mut base: i32;
+    let [noinit] mut step: i32;
+    let mut limit: i32;
+    let mut lower: i32;
+    let mut upper: i32;
+    fn [fieldwise] init(&mut self);
+}
+
+// A1. The callee owns r. Writes to out cannot alter r.base or r.step.
+pub fn [noinline] number(r: Range3, out: mut i64*, n: usize) -> void {
+    for (let mut i: usize = 0; i < n; i += 1) {
+        out[i] = r.base + out[i] * r.step;
+    }
+}
+
+// A2. The same guarantee for t still permits source and out to overlap.
+pub fn [noinline] apply(t: Transform, source: f32*, out: mut f32*, n: usize) -> void {
+    for (let mut i: usize = 0; i < n; i += 1) {
+        out[i] = source[i] * t.m[0] + t.m[1];
+    }
+}
+
+// A3. Only the positive elements require the value of r.step.
+pub fn [noinline] above(r: Range5, p: i32*, n: usize) -> i32 {
+    let mut total: i32 = 0;
+    for (let mut i: usize = 0; i < n; i += 1) {
+        if (p[i] > 0) {
+            total += r.step;
+        }
+    }
+    return total;
+}
+
+fn [callconv(c), export] arguments_address(i: i32) -> usize {
+    if (i == 0) { return ptr_as<usize>(apply); }
+    if (i == 1) { return ptr_as<usize>(number); }
+    return ptr_as<usize>(above);
+}

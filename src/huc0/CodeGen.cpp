@@ -39,6 +39,11 @@ GlobalVariable *CodeGen::global(SymbolId id) {
         throw CompilerError("LLVM declaration", "missing global " + s.name, s.span);
     return globals[id] = llvm::cast<GlobalVariable>(bridge.reference(s.foreign, module));
 }
+bool CodeGen::fieldwise_init(SymbolId id) const {
+    return id && p.symbols[id].attrs.fieldwise &&
+           p.definition(id).kind == syntax::Decl::Constructor;
+}
+
 void CodeGen::declare(const mir::Unit &unit) {
     for (auto id : p.functions) {
         auto &s = p.symbols[id];
@@ -89,8 +94,16 @@ void CodeGen::declare(const mir::Unit &unit) {
         }
     }
     for (auto &body : unit.bodies) {
-        if (body.role == Role::Function)
+        if (body.role == Role::Function) {
+            // Inspect the final body before emitting any caller, including
+            // callers that precede the constructor in the source.
+            if (body.blocks.size() == 1 && fieldwise_init(body.symbol)) {
+                const auto &entry = body.blocks[mir::BlockId{0}];
+                if (entry.instructions.empty() && entry.end.kind == mir::End::Return)
+                    empty_fieldwise_inits.insert(body.symbol);
+            }
             continue;
+        }
         bool destroy = body.role == Role::Destructor;
         auto *type = llvm::FunctionType::get(
             llvm::Type::getVoidTy(ctx),

@@ -1,0 +1,261 @@
+// The standard library for both HUC1 evaluation and generated programs.
+module std;
+
+// The compiler keeps this C unit private to std, including its macros.
+extern "C" {
+    #include <stdio.h>
+    #include <stdlib.h>
+}
+
+fn fail(message: c8*) -> never;
+
+// Raw slots start inactive. The caller ends every live element before
+// returning the original pointer and count to deallocate.
+pub fn allocate<T: auto>(count: usize) -> mut T* {
+    if (count == 0) {
+        return null;
+    }
+    if (count > as<usize>(-1) / size_of<T>()) {
+        fail("allocation size overflow");
+    }
+    if1 (meta::emitting()) {
+        let bytes: usize = count * size_of<T>();
+        let data: mut u8* = align_of<T>() > align_of<usize>()
+            ? c::aligned_alloc(align_of<T>(), bytes) : c::malloc(bytes);
+        if (!data) {
+            fail("allocation failed");
+        }
+        return ptr_as<mut T*>(data);
+    } else {
+        return meta::allocate<T>(count);
+    }
+}
+
+pub fn deallocate<T: auto>(slots: mut T*, count: usize) -> void {
+    // Only the empty pair returned by allocate(0) has no allocation.
+    if (slots == null && count == 0) {
+        return;
+    }
+    if1 (meta::emitting()) {
+        c::free(ptr_as<mut u8*>(slots));
+    } else {
+        meta::deallocate<T>(slots, count);
+    }
+}
+
+// A read-only borrow. A subspan never extends the storage lifetime.
+pub struct [base] Slice<T: auto> {
+    let first: T*;
+    let length: usize;
+
+    fn init(&mut self, data: T*, count: usize) : first = data, length = count {
+        if (!data && count != 0) {
+            fail("null slice with nonzero length");
+        }
+    }
+
+    fn data(&self) -> T* { return self.first; }
+    fn size(&self) -> usize { return self.length; }
+    fn empty(&self) -> bool { return self.length == 0; }
+
+    fn get(&self, index: usize) -> T* {
+        if (index >= self.length) {
+            fail("slice index out of range");
+        }
+        return self.first + index;
+    }
+
+    fn subspan(&self, start: usize, count: usize) -> Slice<T> {
+        if (start > self.length || count > self.length - start) {
+            fail("slice out of range");
+        }
+        return Slice<T>(start == 0 ? self.first : self.first + start, count);
+    }
+}
+
+// Only slots [0, length) are live. Growth invalidates all existing views.
+pub struct Vector<T: auto> {
+    if1 (!is_relocatable<T>()) {
+        @meta::error("Vector requires a relocatable element type");
+    }
+
+    let mut slots: mut T*;
+    let mut length: usize;
+    let mut capacity: usize;
+
+    fn init(&mut self) {}
+    fn size(&self) -> usize { return self.length; }
+    fn empty(&self) -> bool { return self.length == 0; }
+    fn view(&self) -> Slice<T> { return Slice<T>(self.slots, self.length); }
+
+    fn growth(&self, needed: usize) -> usize {
+        let limit: usize = as<usize>(-1) / size_of<T>();
+        if (needed > limit) {
+            fail("vector size overflow");
+        }
+        let doubled: usize = self.capacity <= limit / 2 ? self.capacity * 2 : limit;
+        return needed > doubled ? needed : doubled;
+    }
+
+    fn reserve(&mut self, count: usize) -> void {
+        if (count <= self.capacity) {
+            return;
+        }
+        let next: mut T* = allocate<T>(count);
+        for (let mut i: usize = 0; i < self.length; i += 1) {
+            init_at(next + i, self.slots[i]);
+            if1 (is_basic<T>()) {
+                drop_at(self.slots + i);
+            }
+        }
+        deallocate<T>(self.slots, self.capacity);
+        self.slots = next;
+        self.capacity = count;
+    }
+
+    fn push(&mut self, mut value: T) -> void {
+        if (self.length == self.capacity) {
+            if (self.length == as<usize>(-1)) {
+                fail("vector size overflow");
+            }
+            self.reserve(self.growth(self.length + 1));
+        }
+        init_at(self.slots + self.length, value);
+        self.length += 1;
+    }
+
+    fn pop(&mut self) -> T {
+        if (self.empty()) {
+            fail("pop from empty vector");
+        }
+        self.length -= 1;
+        let [result] mut value: T = self.slots[self.length];
+        if1 (is_basic<T>()) {
+            drop_at(self.slots + self.length);
+        }
+        return value;
+    }
+
+    fn clear(&mut self) -> void {
+        while (self.length != 0) {
+            self.length -= 1;
+            drop_at(self.slots + self.length);
+        }
+    }
+
+    if1 (is_copyable<T>()) {
+        fn copy(&self) -> Vector<T> {
+            let [result] mut duplicate: Vector<T> = Vector<T>();
+            duplicate.reserve(self.length);
+            while (duplicate.length < self.length) {
+                duplicate.push(copy self.slots[duplicate.length]);
+            }
+            return duplicate;
+        }
+    }
+
+    fn drop(&mut self) -> void {
+        self.clear();
+        deallocate<T>(self.slots, self.capacity);
+    }
+}
+
+fn length_of(text: c8*) -> usize {
+    if (!text) {
+        fail("null string");
+    }
+    let mut length: usize = 0;
+    while (text[length] != 0) {
+        length += 1;
+    }
+    return length;
+}
+
+// Only the pointer-only constructor scans for a zero. Slices count bytes.
+pub struct [base] StringView : Slice<c8> {
+    fn init(&mut self) : Slice<c8>("", 0) {}
+    fn init(&mut self, text: c8*) : Slice<c8>(text, length_of(text)) {}
+    fn init(&mut self, data: c8*, count: usize) : Slice<c8>(data, count) {}
+    fn init(&mut self, bytes: Slice<c8>) : bytes {}
+
+    fn view(&self) -> StringView { return StringView(self.first, self.length); }
+    fn at(&self, index: usize) -> c8 { return *self.get(index); }
+
+    fn slice(&self, start: usize, count: usize) -> StringView {
+        return StringView(self.subspan(start, count));
+    }
+
+    fn equals(&self, other: StringView) -> bool {
+        if (self.length != other.length) {
+            return false;
+        }
+        for (let mut i: usize = 0; i < self.length; i += 1) {
+            if (self.first[i] != other.first[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+fn fail(message: c8*) -> never {
+    if1 (meta::emitting()) {
+        c::fputs(message, c::stderr);
+        c::fputc('\n', c::stderr);
+        c::abort();
+    } else {
+        meta::error(meta::Text(StringView(message)));
+    }
+}
+
+// A nonempty vector includes one live trailing zero. size() excludes it.
+pub struct String {
+    let mut bytes: Vector<c8>;
+
+    fn size(&self) -> usize { return self.bytes.empty() ? 0 : self.bytes.size() - 1; }
+    fn empty(&self) -> bool { return self.size() == 0; }
+    fn data(&self) -> c8* {
+        if (self.bytes.empty()) {
+            return "";
+        }
+        return self.bytes.slots;
+    }
+    fn view(&self) -> StringView { return StringView(self.data(), self.size()); }
+    fn clear(&mut self) -> void { self.bytes.clear(); }
+
+    fn append(&mut self, text: StringView) -> void {
+        if (text.empty()) {
+            return;
+        }
+        let length: usize = self.size();
+        if (text.size() >= as<usize>(-1) - length) {
+            fail("string length overflow");
+        }
+        let end: usize = length + text.size();
+        // text may borrow this buffer. Keep it alive until the last read.
+        let mut previous: Vector<c8>;
+        if (end + 1 > self.bytes.capacity) {
+            let next: usize = self.bytes.growth(end + 1);
+            previous = take self.bytes;
+            self.bytes.reserve(next);
+            for (let mut i: usize = 0; i < length; i += 1) {
+                self.bytes.slots[i] = previous.slots[i];
+            }
+        }
+
+        // Copy backwards in case the input includes our old terminator.
+        let mut i: usize = text.size();
+        while (i != 0) {
+            i -= 1;
+            self.bytes.slots[length + i] = text.first[i];
+        }
+        self.bytes.slots[end] = 0;
+        self.bytes.length = end + 1;
+    }
+
+    fn push(&mut self, byte: c8) -> void { self.append(StringView(&byte, 1)); }
+    fn init(&mut self) {}
+    fn init(&mut self, text: c8*) { self.append(StringView(text)); }
+    fn init(&mut self, text: StringView) { self.append(text); }
+    fn [fieldwise] copy(&self) -> String;
+}

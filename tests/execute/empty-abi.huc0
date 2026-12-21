@@ -1,0 +1,45 @@
+module native.empty_abi;
+
+let mut events: i32;
+struct Empty {
+    fn init(&mut self) { events = events * 10 + 1; }
+    fn drop(&mut self) -> void { events = events * 10 + 2; }
+}
+struct [align(32)] Aligned {
+    fn [fieldwise] init(&mut self);
+}
+struct [norelocate] Fixed {
+    fn [fieldwise] init(&mut self);
+}
+struct [base] Base {
+    let n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct Child : Base {
+    fn init(&mut self) : Base(42) {}
+}
+struct [virtual] Dynamic {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] value(&self) -> i32 { return 42; }
+}
+
+fn [noinline] pass(mut x: Empty) -> Empty { return x; }
+fn [noinline] combine(a: Empty, n: i32, b: Empty) -> i32 {
+    if (&a == &b) { return 0; }
+    return n;
+}
+fn [noinline] skip(x: Aligned, n: i32) -> i32 { return n; }
+fn [noinline] fixed(x: Fixed, n: i32) -> i32 { return n; }
+fn [noinline] inherited(x: Child) -> i32 { return x.n; }
+fn [noinline] dynamic_value(x: Dynamic) -> i32 { return x.value(); }
+
+type Combine = fn(Empty, i32, Empty) -> i32;
+fn [noinline] via(f: Combine) -> i32 { return f(pass(Empty()), 42, Empty()); }
+
+fn main() -> i32 {
+    if (size_of<Empty>() != 1 || size_of<Aligned>() != 32) { return 1; }
+    if (via(combine) != 42 || events != 1122) { return 2; }
+    if (skip(Aligned(), 7) != 7 || fixed(Fixed(), 8) != 8) { return 3; }
+    if (inherited(Child()) != 42 || dynamic_value(Dynamic()) != 42) { return 4; }
+    return 0;
+}

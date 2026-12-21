@@ -587,6 +587,9 @@ Section 5.2 explains how to publish a macro value as an enumeration constant.
 
 HUC never recomputes a C layout. Sizes, alignments, field offsets, and
 bit-field positions always come from Clang.
+If an extension gives a defined record size zero, HUC can pass a
+pointer to it. A use requiring an object layout, such as `size_of`,
+gets [err-c-type](diagnostics.md#err-c-type).
 
 ### 4.1 Type mapping rules
 

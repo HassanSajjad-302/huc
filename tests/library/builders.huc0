@@ -1,0 +1,99 @@
+// The test supplies snapshot storage for the HUC bodies in meta.huc1.
+module test.builders;
+
+import std;
+import meta;
+
+fn text(source: c8*) -> meta::Text {
+    return meta::Text(std::StringView(source));
+}
+
+fn build() -> meta::Code {
+    let mut before: std::String = std::String("if (");
+    before.append(std::StringView("ready"));
+    before.append(std::StringView(") {"));
+    let captured: meta::Text = meta::Text(before.view());
+    before.clear();
+    before.append(std::StringView("changed"));
+    return meta::around(captured, text("}"));
+}
+
+fn exercise() -> i32 {
+    let guard: meta::Code = build();
+    if (!guard.has_hole || guard.offset != 12 || guard.size() != 13 ||
+        !guard.before().equals(std::StringView("if (ready) {")) ||
+        !guard.after().equals(std::StringView("}"))) {
+        return 1;
+    }
+
+    let start: meta::Code = meta::local(text("start();"));
+    let end: meta::Code = meta::local(text("end();"));
+    let outer: meta::Code = meta::join(meta::join(start, guard), end);
+    let inner: meta::Code = meta::join(start, meta::join(guard, end));
+    if (!outer.has_hole || outer.offset != 20 || inner.offset != outer.offset ||
+        !outer.before().equals(std::StringView("start();if (ready) {")) ||
+        !outer.after().equals(std::StringView("}end();")) ||
+        !outer.equals(inner.view())) {
+        return 2;
+    }
+
+    let plain: meta::Code = meta::join(start, end);
+    if (plain.has_hole || !plain.after().empty() ||
+        !plain.before().equals(std::StringView("start();end();"))) {
+        return 3;
+    }
+    let hole: meta::Code = meta::around(text(""), text(""));
+    if (!hole.empty() || !hole.has_hole || !hole.before().empty() || !hole.after().empty()) {
+        return 4;
+    }
+    let first: meta::Code = meta::join(hole, start);
+    let last: meta::Code = meta::join(start, hole);
+    if (first.offset != 0 || last.offset != start.size() ||
+        !first.before().empty() || !last.after().empty() ||
+        !first.after().equals(last.before())) {
+        return 5;
+    }
+
+    // The fixture exposes the links that the debugger needs. Reusing
+    // text at two sites preserves two separate origins through a join.
+    let shared: meta::Text = text("f();");
+    let a: meta::Code = meta::local(shared);
+    let b: meta::Code = meta::local(shared);
+    let pair: meta::Code = meta::join(a, b);
+    if (a.origin == b.origin || pair.origin->left != a.origin ||
+        pair.origin->right != b.origin || pair.origin->left->length != 4 ||
+        pair.origin->length != 8) {
+        return 6;
+    }
+
+    // Reading a base and editing a separate view leave the snapshot intact.
+    let mut slot: meta::Code = guard;
+    let base: std::StringView* = &slot;
+    let mut view: std::StringView = *base;
+    view = std::StringView("x");
+    if (view.size() != 1 || slot.origin != guard.origin || slot.offset != 12 ||
+        !slot.equals(std::StringView("if (ready) {}"))) {
+        return 7;
+    }
+    // Rebinding a slot leaves the saved view of the old bytes valid.
+    let saved: std::StringView = slot.view();
+    let whole: mut meta::Code* = &slot;
+    *whole = plain;
+    if (slot.origin != plain.origin || slot.has_hole || !slot.equals(plain.view()) ||
+        !saved.equals(std::StringView("if (ready) {}"))) {
+        return 8;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    // Together the runs exceed both fixture pools. Each must start fresh.
+    for (let mut i: usize = 0; i < 32; i += 1) {
+        let status: i32 = exercise();
+        meta::clear_fixture();
+        if (status != 0) {
+            return status;
+        }
+    }
+    return 0;
+}

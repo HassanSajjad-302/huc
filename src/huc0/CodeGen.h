@@ -5,6 +5,7 @@
 #include "huc0/Target.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
+#include <set>
 
 namespace huc::backend {
 using foreign::Pass;
@@ -55,6 +56,7 @@ class CodeGen {
     std::unique_ptr<DebugInfo> debug;
     std::map<SymbolId, Function *> functions;
     std::map<SymbolId, Signature> signatures;
+    std::set<SymbolId> empty_fieldwise_inits;
     std::map<SymbolId, llvm::GlobalVariable *> globals;
     std::map<TypeId, Function *> destructors;
     std::map<TypeId, llvm::GlobalVariable *> tables;
@@ -71,6 +73,7 @@ class CodeGen {
     llvm::Type *scalar(TypeId id) const;
     llvm::Type *memory(TypeId id) const;
     foreign::TypeId representation(TypeId id);
+    bool fieldwise_init(SymbolId id) const;
     Signature classify(TypeId sig, SymbolId sym = {}, std::span<const TypeId> extra = {});
     Function *function(SymbolId sym);
     llvm::GlobalVariable *global(SymbolId sym);
@@ -115,6 +118,8 @@ class Emitter {
     void pack(PlaceId, const Passing &, Value *);
     Value *truth(Value *);
     Value *convert(Value *, TypeId, TypeId);
+    Value *element_address(TypeId element, Value *base, Value *index, TypeId index_type,
+                           bool subtract = false);
     Value *binary(std::string_view, Value *, TypeId, Value *, TypeId, TypeId);
 
   public:

@@ -56,10 +56,8 @@ void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
             invalid(previous, "the previous field is not an inline record");
             return;
         }
-        if (record.foreign && !c.complete(record.foreign, view)) {
-            d.report(D::err_c_incomplete, part.span, {record.name});
+        if (record.foreign && !require_c_layout(record, view, part.span, "offset_of"))
             return;
-        }
         if (!layout(target, e.span, true))
             return;
         auto member = p.member(target, part.text);
@@ -82,6 +80,18 @@ void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
     p.expr(id).bits = bytes;
 }
 
+bool Checker::require_c_layout(const Type &t, foreign::Position view, Span span,
+                               std::string_view use) {
+    if (!c.complete(t.foreign, view))
+        d.report(D::err_c_incomplete, span, {t.name});
+    else if (!t.size)
+        d.report(D::err_c_type, span, {t.name, std::string(use)})
+            .explain("the target gives this C record a size of zero");
+    else
+        return true;
+    return false;
+}
+
 void Checker::require_object(TypeId id, Span span, std::string use, bool allow_abstract) {
     if (id == error_type || !id)
         return;
@@ -90,8 +100,8 @@ void Checker::require_object(TypeId id, Span span, std::string use, bool allow_a
         d.report(D::err_object_type, span, {t.name, use});
         return;
     }
-    if (t.foreign && !c.complete(t.foreign, boundary)) {
-        d.report(D::err_c_incomplete, span, {t.name});
+    if (t.foreign) {
+        require_c_layout(t, boundary, span, use);
         return;
     }
     if (!t.complete || t.declaration) {
@@ -144,11 +154,10 @@ bool Checker::layout(TypeId id, Span use, bool require) {
     Type &t = types[id];
     if (t.complete)
         return true;
-    if (t.foreign) {
-        if (require)
-            d.report(D::err_c_incomplete, use, {t.name});
+    // Each C layout use was checked in its original C context. A later
+    // attempt to finish a containing type cannot provide a new definition.
+    if (t.foreign)
         return false;
-    }
     if (t.kind == Kind::Record && !t.sealed) {
         if (require)
             d.report(D::err_incomplete_type, use, {"object layout", t.name})

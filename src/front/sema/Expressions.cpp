@@ -256,10 +256,8 @@ TypeId Checker::member(ExprId id, bool callee) {
         lookup_type = symbols[decl].type;
         exact = true;
     }
-    if (types[actual].foreign && !c.complete(types[actual].foreign, boundary)) {
-        d.report(D::err_c_incomplete, e.span, {types[actual].name});
+    if (types[actual].foreign && !require_c_layout(types[actual], boundary, e.span, "field access"))
         return error_type;
-    }
     auto sym = p.member(lookup_type, last.text);
     if (!types[actual].foreign &&
         (last.text == "copy" || last.text == "drop" || last.text == "init")) {

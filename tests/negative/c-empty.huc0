@@ -1,0 +1,29 @@
+module negative.c_empty;
+
+extern "C" { struct none; }
+fn early() -> usize {
+    return size_of<c::struct_none>(); //~ err-c-incomplete
+}
+
+extern "C" {
+    struct none {};
+    typedef struct none Alias;
+    typedef Alias Zeros[2];
+    union empty {};
+}
+fn opaque(p: c::struct_none*) -> bool { return p != null; }
+fn later() -> usize {
+    return size_of<c::struct_none>(); //~ err-c-type
+}
+fn alias() -> usize {
+    return align_of<c::Alias>(); //~ err-c-type
+}
+fn no_value() -> void {
+    let mut value: c::union_empty; //~ err-c-type
+}
+struct Outer {
+    let item: c::Alias; //~ err-c-type
+}
+fn array_size() -> usize {
+    return size_of<c::Zeros>(); //~ err-c-type
+}

@@ -2210,7 +2210,9 @@ uses it. Supply the definition in that unit.
 
 Report an unsupported foreign construct at use, such as an atomic type,
 volatile bit-field, or pointer to under-aligned storage. A large unused header
-alone need not fail.
+alone need not fail. A defined C record with size zero can be named
+through a pointer, but using its layout gives this error. A missing
+definition gives [err-c-incomplete](#err-c-incomplete).
 
 **Notes** [note-declaration](#note-declaration)
 
