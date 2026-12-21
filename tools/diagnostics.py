@@ -91,15 +91,7 @@ def render_entry(messages, entry, heading, part):
     if entry.kind.endswith("Warning") and "`" not in body:
         raise ValueError(f"{entry.code}: missing example")
 
-    # The evaluator guide still quotes the previous wording alongside its replacement.
-    text = entry.text
-    change = re.search(r"^> (.+)\n\nThe specified message is `([^`]+)`\.", part, re.M)
-    if change:
-        if text != change[2]:
-            raise ValueError(f"{entry.code}: stale specified message")
-        text = change[1]
-
-    parts = [heading, wrap(text, "> "), body]
+    parts = [heading, wrap(entry.text, "> "), body]
     links = []
     for code in entry.notes:
         target = "" if messages[code].guide == entry.guide else "../huc0/diagnostics.md"
@@ -118,13 +110,6 @@ def check_guide(file, messages, seen, sync):
         return entry
 
     original = (ROOT / file).read_text(encoding="utf-8")
-    # Check entries still in tables or inline quotes without rewriting their prose.
-    for pattern in (r"^\| `((?:err|warn|note)-[\w-]+)` \| (.+?) \| ",
-                    r"`(err-eval-[\w-]+)`\.[^`]*?message catalog is pending\.\n\n> ([^\n]+)"):
-        for code, text in re.findall(pattern, original, re.M):
-            if lookup(code).text != text:
-                raise ValueError(f"{code}: stale diagnostic text")
-
     section = ""
     parts = re.split(r"(?=^#{2,3} )", original, flags=re.M)
     for i, part in enumerate(parts):

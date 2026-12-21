@@ -3515,7 +3515,7 @@ conversion the context determines the diagnostic.
 | Context | Action |
 |---|---|
 | Required constant evaluation | Reject a reached invalid cast with its value and target type, as in standalone HUC0 |
-| Compiler execution | Report `err-eval-enum` or [err-eval-overflow](diagnostics.md#err-eval-overflow) only when execution reaches the operation |
+| Compiler execution | Report [err-eval-enum](diagnostics.md#err-eval-enum) or [err-eval-overflow](diagnostics.md#err-eval-overflow) only when execution reaches the operation |
 | Ordinary runtime code | Retain the conversion and its precondition. Apply the [startup warning](../huc0/diagnostics.md#constant-initializers) in runtime initializers. Add no implicit test |
 
 **Addresses.** Given the `table` declaration in
@@ -3534,11 +3534,16 @@ check bounds and permissions and emit the target relocation.
 Report `cell<4>` at the index with the request site. The direct
 end pointer `&table[4]` remains valid.
 
-Never substitute a host address. Converting a symbolic address
-to `usize` leaves its bits unresolved. Preserve operations such as
-`adjacent` that depend on final placement for runtime initialization.
-A self-link uses the concrete global being emitted. Its type must
-be known without reading its value. Evaluating the address of runtime
+Never substitute a host address. Preserve the pointer or integer
+operands of `adjacent`, `tail` and `gap` from
+HUC0 specification section 2.2.3. After conversion to `usize`,
+comparison and subtraction use unsigned integer rules even when
+the address bits require startup.
+
+A self-link uses the concrete global being emitted. Its type must be
+known without reading its value. Preserve a runtime index in the
+generated address expression. The ordinary rules for choices determine
+whether the index runs at startup. Evaluating the address of runtime
 storage in compiler execution gives
 [err-eval-runtime](diagnostics.md#err-eval-runtime). Printing a
 reference to that storage reads no object.

@@ -16,7 +16,8 @@ Each heading is a stable code. The quote is the primary text, with
 named arguments in braces. A note belongs to the preceding warning or
 error. Examples are fragments with the necessary declarations in scope.
 The [compiler messages](../../include/huc/common/Diagnostics.td)
-supply the templates used in both references.
+supply the templates used in both references. The HUC1 translator
+and evaluator are planned.
 
 ## Reading a staged report
 
@@ -83,10 +84,11 @@ Apply the [union checks](../huc0/diagnostics.md#native-unions)
 and [constant initializer checks](../huc0/diagnostics.md#constant-initializers)
 after substitution. Show the request or insertion that supplied
 the failing operation or operand. For a selected global, apply
-the same errors and `warn-startup-undefined` as in standalone
-HUC0. For ordinary code executed by the compiler use the
-[evaluator errors](#operations-in-the-evaluator) only on the path
-taken.
+the same errors and
+[warn-startup-undefined](../huc0/diagnostics.md#warn-startup-undefined)
+as in standalone HUC0. For ordinary code executed by the compiler
+use the [evaluator errors](#operations-in-the-evaluator) only on
+the path taken.
 
 The standalone translator and staging use the same runtime checker.
 The links below open the entry with the message, example and remedy.
@@ -973,16 +975,17 @@ Apply the
 to actual calls, including generated bodies. Stop at a reached failure. An
 untaken ordinary branch can still contain a source error.
 
-When an executed `enum_as` produces an unnamed value, or an executed
-read encounters one, stop evaluation with `err-eval-enum`. Show the
-value, the enum type and the
-[evaluation trace](#origins-and-evaluation-notes). Its entry in the
-message catalog is pending.
+### err-eval-enum
 
 > value {value} names no member of '{type}' during compiler execution
 
-For a computed input the check applies only to the path taken. A
-generated runtime conversion has no implicit membership test.
+When an executed `enum_as` produces an unnamed value or a read
+encounters one, stop evaluation. Show the value, the enum type and
+the [evaluation trace](#origins-and-evaluation-notes). For a computed
+input the check applies only to the path taken. A generated runtime
+conversion has no implicit membership test.
+
+**Notes** [note-evaluation](#note-evaluation)
 
 ### err-user
 
@@ -1007,10 +1010,7 @@ The discarded branch for `Count == 64` reports nothing.
 
 ### err-eval-panic
 
-> compiler execution reached 'panic'
-
-The specified message is `evaluated code would cause a fatal runtime error`.
-The quote above reflects the current message catalog.
+> evaluated code would cause a fatal runtime error
 
 Report this at the executed expression that would cause a
 [fatal runtime error](../huc0/huc0-specification.md#65-destruction-order),

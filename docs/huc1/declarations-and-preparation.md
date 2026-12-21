@@ -175,7 +175,8 @@ defined later, declare it first (sections 3.2 and 3.3, and
 section 4.1 for methods), or move its definition up.
 
 An ordinary global can name its own storage to form a
-[constant address](huc1-specification.md#585-constant-initializers).
+[self-link](huc1-specification.md#585-constant-initializers), including
+one whose index runs at startup.
 For a selected generic global, bind the self-link to that concrete
 object as soon as its type is known. An inferred type cannot depend
 on reading the object being initialized. This exception gives no

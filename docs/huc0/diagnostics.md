@@ -202,6 +202,9 @@ Declare `limit` before `first`. A constant initializer still has a
 place in the initialization order. Naming a later declaration directly
 gives [err-unknown-name](#err-unknown-name).
 
+For `&ring[which()]`, follow the call to `which` when checking for
+early reads. Forming the address uses only the storage of `ring`.
+
 **Notes** [note-call](#note-call), [note-declaration](#note-declaration)
 
 ### warn-empty-cleanup
@@ -291,8 +294,25 @@ an owned parameter. A method returning a view may hide the dependency.
 These recommendations have no specified default setting. See
 [array bounds](huc0-specification.md#474-indexing-and-addresses) and
 [lifetime warnings](huc0-specification.md#84-warnings-and-checking-builds).
-For `warn-startup-undefined` see the
-[constant initializer checks](#constant-initializers).
+
+### warn-startup-undefined
+
+> {reason} has undefined behavior at startup
+
+A [runtime initializer](huc0-specification.md#222-globals) reaches an
+operation of constant form whose operands make it undefined. For example,
+`let pair: u8[2] = [as<u8>(256.0), next_byte()];` requires startup
+because of the call. Warn at the cast, with the value and target type.
+
+Report each reached operation once. This covers signed overflow, a
+zero integer divisor, invalid shifts and conversions, ordering unrelated
+pointers and pointer arithmetic beyond the end pointer. A computed
+`enum_as` value with no matching enumerator is an invalid conversion.
+
+Skip operations with unknown operands, on an untaken path or guarded by
+a runtime choice. During [required constant evaluation](#constant-initializers)
+give only the error. For an out-of-range index outside required constant
+evaluation, use only [warn-array-bounds](#warn-array-bounds).
 
 ### warn-array-bounds
 
@@ -755,7 +775,8 @@ A build without a runtime entry would need startup or shutdown code. A
 [constant initializer](huc0-specification.md#223-constant-initializers)
 with no cleanup can be emitted as data. Show the first runtime step,
 such as a stored pointer read, a relocation unsupported by the target
-or an address of a C thread-local object.
+or an address of a C thread-local object. For a self-link such as
+`&ring[which()]`, point to the call that computes the index.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1226,45 +1247,57 @@ aliases resolve before the check. No value argument is evaluated.
 
 Apply the [constant rules](huc0-specification.md#223-constant-initializers)
 at every optimization level. That section defines required constant
-evaluation. The following messages await catalog entries.
+evaluation. Reject an unknown name even in a skipped arm. A valid
+initializer requiring startup gets [err-global-startup](#err-global-startup)
+only in a build without `main`. A comparison such as
+`&"abc"[1] == &"bc"[0]` needs startup even when the compiler stores
+the literals separately. For a runtime operation with known invalid
+operands see
+[warn-startup-undefined](#warn-startup-undefined).
 
-| Code | Primary message | Location |
-|---|---|---|
-| `err-constant-conversion` | cannot convert {value} to '{type}' during constant evaluation | The reached cast, including an out-of-range floating conversion |
-| `err-constant-index` | index {index} is outside {range} in a constant address | The failing index, with the bounds of that dimension |
-| `err-constant-operation` | {reason} during constant evaluation of '{operation}' | The operation, with its operand values and types, when no more specific error applies |
-| `warn-startup-undefined` | {reason} has undefined behavior at startup | The operation in a runtime initializer, with its operand values and types |
-| `err-global-self-read` | global '{name}' cannot be read in its own initializer | The use that needs the value. Add that only the address is available there |
+### err-constant-conversion
 
-Use `err-constant-operation` for signed overflow, a zero integer
-divisor or an invalid shift count in typed arithmetic. Use it also
-for ordering unrelated pointers and for pointer arithmetic beyond
-the end pointer. Literal-only expressions keep
+> cannot convert {value} to '{type}' during constant evaluation
+
+Point to the reached cast. In `let small: u8 = as<u8>(256.0);` the
+floating value is outside the range of `u8`. For a conversion to an
+unnamed enum value use [err-enum-member](#err-enum-member).
+
+### err-constant-index
+
+> index {index} is outside {range} in a constant address
+
+Point to the failing index and give the bounds of that dimension.
+For `grid: u32[4][2]`, `&grid[1][4]` is a valid end pointer.
+In `&grid[2][0]` the first index is already out of range.
+
+### err-constant-operation
+
+> {reason} during constant evaluation of '{operation}'
+
+Use this error when no more specific one applies. Show the operation,
+operand values and types. Examples include signed overflow, a zero
+integer divisor, an invalid shift count, ordering unrelated pointers
+and arithmetic beyond the end pointer. In a constant global,
+`1i32 / 0i32` fails here. Literal-only expressions keep
 [err-literal-division](#err-literal-division) and
-[err-literal-shift](#err-literal-shift). For an unnamed enum value
-rejected at compile time use `err-enum-member` from
-[closed enums](#closed-enums).
+[err-literal-shift](#err-literal-shift).
 
-In a [runtime initializer](huc0-specification.md#222-globals), issue
-`warn-startup-undefined` once for each selected operation of constant
-form whose operands make it undefined. Examples include signed
-overflow, a zero integer divisor, invalid shifts and conversions,
-ordering unrelated pointers and pointer arithmetic beyond the
-end pointer. An invalid conversion includes `enum_as` with a
-computed value that names no enumerator.
+### err-global-self-read
 
-Omit the warning if the operation is skipped, its execution depends
-on a runtime choice or an operand is unknown. If an operation requires
-an error, give only the error. For an out-of-range index outside
-required constant evaluation, use only [warn-array-bounds](#warn-array-bounds).
+> global '{name}' cannot be read in its own initializer
 
-Reject an unknown name even in a skipped arm. A global's name can
-form its own constant address. A use that needs the value, as in
-`let n: i32 = n;`, gets `err-global-self-read`.
+Both `let n: i32 = n;` and `let n: i32 = *&n + 1;` read the value
+being initialized. Point to the name that supplies the value, even
+in a skipped operand.
 
-A valid initializer requiring startup gets
-[err-global-startup](#err-global-startup) only in a build without
-`main`. Do not use that message for an invalid constant operation.
+For [self-links](huc0-specification.md#223-constant-initializers),
+check the index separately. In `&ring[ring[0].index]` the second
+`ring` reads a field. In `&ring[which()]` the array supplies only
+storage. If the call must run in a build without `main`, report
+[err-global-startup](#err-global-startup).
+
+**Notes** [note-declaration](#note-declaration)
 
 ## Native unions
 
@@ -1291,14 +1324,7 @@ code remain unchecked.
 Check [`bit_as`](huc0-specification.md#551-reinterpreting-bits-with-bit_as)
 after typing the operand independently. Check the
 [`offset_of` path](huc0-specification.md#674-target-layout-queries)
-one field at a time. The following messages await catalog entries.
-
-| Code | Primary message | Location |
-|---|---|---|
-| `err-bit-as-size` | 'bit_as' requires equal sizes, but '{source}' has size {source_size} and '{target}' has size {target_size} | The cast, with both sizes in target bytes |
-| `err-offset-field` | cannot use '{name}' in 'offset_of' on '{type}': {reason} | The first invalid field, with [note-declaration](#note-declaration) where available. Identify a bit-field, method or invalid intermediate type |
-
-Use existing diagnostics for the other failures.
+one field at a time. Use these diagnostics for syntax and type errors.
 
 | Failure | Diagnostic |
 |---|---|
@@ -1310,31 +1336,36 @@ Use existing diagnostics for the other failures.
 | Unknown field in a complete record | [err-unknown-member](#err-unknown-member) on the first missing name in the original path, using the type reached so far |
 | Incomplete record at the completion boundary | [err-incomplete-type](#err-incomplete-type) or [err-c-incomplete](#err-c-incomplete) |
 
-For `bit_as<u32>(1.0)` show `f64` (8 bytes) and `u32` (4 bytes).
-Use `1.0f32` if the intent is to read a single-precision pattern.
 For `offset_of<Packet>(header.length)` suggest `.header.length`.
 An under-aligned field alone is valid here. No address is taken.
+
+### err-bit-as-size
+
+> 'bit_as' requires equal sizes, but '{source}' has size {source_size} and
+> '{target}' has size {target_size}
+
+Show both types and sizes in target bytes. For `bit_as<u32>(1.0)`,
+the operand is `f64` (8 bytes) and `u32` needs 4 bytes.
+Use `1.0f32` to read a single-precision pattern.
+
+### err-offset-field
+
+> cannot use '{name}' in 'offset_of' on '{type}': {reason}
+
+Point to the first invalid field in the path. Identify a bit-field,
+a method or an intermediate type through which the path cannot
+continue. Suppose that `header` in `Packet` had the type `Header*`.
+Then `offset_of<Packet>(.header.length)` could not follow that
+pointer, and the error would point to `length`. Show the declaration
+when available.
+
+**Notes** [note-declaration](#note-declaration)
 
 ## Labels, jumps and switches
 
 The [label rules](huc0-specification.md#732-labels-and-goto) require
-checking declarations before resolving jumps. The following
-diagnostics are specified for compiler implementation. Their entries
-in the message catalog are pending.
-
-| Code | Primary message | Location |
-|---|---|---|
-| `err-unknown-label` | no label named '{name}' is visible here | The name after `goto`, `break` or `continue`, even if an ordinary variable has that name |
-| `err-loop-target` | label '{name}' must name a loop enclosing this '{statement}' | The name after `break` or `continue`, with [note-declaration](#note-declaration) at the visible label |
-| `err-multiple-labels` | a statement can have only one label | The second prefix, with [note-declaration](#note-declaration) at the first |
-| `err-label-shadow` | label '{name}' shadows a label in an enclosing block | The inner name, with [note-declaration](#note-declaration) at the outer declaration, even if it comes later |
-| `err-jump-binding` | jump to '{label}' skips the declaration of '{name}' | The name in `goto name;`, with [note-declaration](#note-declaration) at the skipped `let` and at the label |
-| `err-switch-coverage` | switch does not cover {missing} and has no 'else' | The `switch` keyword. `{missing}` names the original enumerator of an omitted value, or one missing integer or boolean |
-| `err-duplicate-case` | case value {value} is already covered | The second occurrence, with `note-case` at the first |
-| `note-case` | this case covers {value} | The earlier case, also when both stand in one list |
-| `err-case-value` | '{value}' cannot be a case value for '{type}' | A case that is no literal or constant permitted for the selector's type, such as a fixed global or a member of another enum |
-
-The other checks reuse existing messages.
+checking declarations before resolving jumps. These checks also apply
+when no jump uses the label. The following rules use existing messages.
 
 | Rule | Message |
 |---|---|
@@ -1347,16 +1378,25 @@ The other checks reuse existing messages.
 | `break;` or `continue;` in an arm with no enclosing loop | [err-loop-control](#err-loop-control). A `switch` supplies no loop |
 | A use that fails after a legal jump, or where the arms join | [err-inactive-root](#err-inactive-root) at the use, with [note-moved](#note-moved) or [note-branch](#note-branch) |
 
-Diagnose two prefixes on one statement once, even for identical names.
-Report a declaration conflict even when no jump uses the label. Avoid
-repeating the same conflict at each jump.
+For `retry: client::open();` suggest `label retry: client::open();`.
+For `x: i32 = 1;` suggest a `let` declaration (see
+[err-binding-syntax](#err-binding-syntax)). An empty target is
+`label done: {}`.
+
+### err-unknown-label
+
+> no label named '{name}' is visible here
+
+Point to the name after `goto`, `break` or `continue`. In
+`let rows: i32 = 0; break rows;` the variable supplies no label.
+
+### err-loop-target
+
+> label '{name}' must name a loop enclosing this '{statement}'
 
 For [a named loop exit](huc0-specification.md#733-labeled-loop-exits)
-resolve the name first, then check the statement it labels. Report
-one error at the exit. In `let rows: i32 = 0; break rows;` with no
-visible label, use `err-unknown-label`. In the following example
-`err-loop-target` points to `rows` in the exit and the note points
-to the label on the block.
+resolve the name first, then check the statement it labels. Point
+to `rows` in the exit and show the label on the block.
 
 ```huc
 label rows: {
@@ -1367,7 +1407,35 @@ label rows: {
 ```
 
 To select the loop, put `label rows:` directly before `while`.
-A label on a loop that has already ended also gives `err-loop-target`.
+A label on a loop that has already ended also gives this error.
+
+**Notes** [note-declaration](#note-declaration)
+
+### err-multiple-labels
+
+> a statement can have only one label
+
+Report the second prefix once, even if the names are the same.
+In `label a: label b: {}` show the first prefix in the note.
+
+**Notes** [note-declaration](#note-declaration)
+
+### err-label-shadow
+
+> label '{name}' shadows a label in an enclosing block
+
+A label in an inner block has the same name as an enclosing label.
+Report the inner label and show the outer declaration, even if it
+comes later. Avoid repeating the conflict at each jump.
+
+**Notes** [note-declaration](#note-declaration)
+
+### err-jump-binding
+
+> jump to '{label}' skips the declaration of '{name}'
+
+Point to the label name in `goto`. Show the skipped declaration and
+the target, even for an uninitialized binding.
 
 ```huc
 if (skip()) { goto ready; }   // error, skips the binding of file
@@ -1375,33 +1443,42 @@ let [noinit] mut file: File;
 label ready: file = open(path);
 ```
 
-`err-jump-binding` shows the jump, the target and the skipped
-declaration. Move the declaration above the `if` to bring the slot
-into scope on both paths.
+Move the declaration above the `if` to bring the slot into scope on
+both paths.
 
-For `retry: client::open();` suggest `label retry: client::open();`.
-For `x: i32 = 1;` suggest a `let` declaration (see
-[err-binding-syntax](#err-binding-syntax)). An empty target is
-`label done: {}`.
+**Notes** [note-declaration](#note-declaration)
 
-In [switch cases](huc0-specification.md#731-switch-statements) report
-`case -128i8` at `128i8`. For `case -1` on a `u8` selector, show the
-whole signed value. With an `i32` selector, `case -1u8, 255` gives
-`err-duplicate-case` at `255` and `note-case` at `-1u8`. With
-`err-switch-coverage`, suggest a case or a final `else`.
+### err-switch-coverage
+
+> switch does not cover {missing} and has no 'else'
+
+Point to `switch`. Give one missing integer or boolean value, or the
+original name of an omitted enumerator. Suggest a case or a final `else`.
+
+### err-duplicate-case
+
+> case value {value} is already covered
+
+Point to the second occurrence, even within one list. With an `i32`
+selector, `case -1u8, 255` repeats the value 255. The note points to
+`-1u8`.
+
+**Notes** [note-case](#note-case)
+
+### err-case-value
+
+> '{value}' cannot be a case value for '{type}'
+
+The [case](huc0-specification.md#731-switch-statements) requires a
+permitted literal or constant for the selector type. A fixed global
+or a member of another enum fails this check. For `case -128i8`
+report [err-literal-range](#err-literal-range) at `128i8`. For
+`case -1` on a `u8` selector show the whole signed value.
 
 ## Closed enums
 
 Check the [enumerators](huc0-specification.md#411-closed-enums) in
-declaration order. The following diagnostics are specified for compiler
-implementation. Their entries in the message catalog are pending.
-
-| Code | Primary message | Location |
-|---|---|---|
-| `err-enum-value` | value {value} of '{name}' is already named '{original}' | The new initializer or, for an implicit value, the new name, with [note-declaration](#note-declaration) at the original declaration |
-| `err-enum-member` | value {value} names no member of '{type}' | The literal operand or reached constant conversion in `enum_as`, with [note-declaration](#note-declaration) at the enum |
-
-The other checks reuse existing messages.
+declaration order. The following rules use existing messages.
 
 | Rule | Message |
 |---|---|
@@ -1421,12 +1498,32 @@ The other checks reuse existing messages.
 | A native enum in a `callconv(c)` signature | [err-c-signature](#err-c-signature) |
 | A native enum as a variadic argument | [err-c-variadic](#err-c-variadic) |
 
-For `name = 1, word = 1` suggest `word = Kind::name` if the author
-intended an alias. An offset such as `Kind::name + 0` also requests a
-distinct value. For `as<Kind>(raw)` explain that
-[`enum_as<Kind>(raw)`](huc0-specification.md#55-casts) requires a named
-value of the exact representation type. For untrusted input, check
+For `as<Kind>(raw)` explain that
+[`enum_as<Kind>(raw)`](huc0-specification.md#55-casts) requires a
+named value of the exact representation type.
+
+### err-enum-value
+
+> value {value} of '{name}' is already named '{original}'
+
+Show the original declaration in the note. For `name = 1, word = 1`
+point to the second initializer and suggest `word = Kind::name` if
+an alias was intended. An offset such as `Kind::name + 0` requests a
+distinct value. For `name = 1, end = 0, word` the implicit value of
+`word` is already taken. Point to `word` and suggest assigning an
+unused value.
+
+**Notes** [note-declaration](#note-declaration)
+
+### err-enum-member
+
+> value {value} names no member of '{type}'
+
+Point to the literal operand or reached constant conversion in
+`enum_as` and show the enum declaration. For untrusted input, check
 membership before converting.
+
+**Notes** [note-declaration](#note-declaration)
 
 ## Control flow and calls
 
@@ -2280,6 +2377,14 @@ available.
 
 Use notes to show the evidence for a primary message. Suppressing the primary
 also suppresses its notes. Show the shortest useful chain.
+
+### note-case
+
+> this case covers {value}
+
+Point to the first occurrence of the value in
+[err-duplicate-case](#err-duplicate-case), even if both values
+appear in one list.
 
 ### note-declaration
 

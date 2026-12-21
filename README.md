@@ -555,16 +555,19 @@ ctest --test-dir build/sanitized --output-on-failure
 
 ## Status
 
-HUC0 supports standalone runtime translation, including modules,
+The experimental HUC0 compiler targets x86-64 Linux. It supports modules,
 constructors, value transfer, cleanup, inheritance, function values,
-arrays, globals and C interoperation. The compiler is experimental.
-The compiler reports [err-unsupported](docs/huc0/diagnostics.md#err-unsupported)
-when a direct base conversion replaces a live or possibly live Advanced
-value, or when an unqualified call to `panic` has no visible declaration.
-At `-O1` the compiler still vectorizes, unrolls and interleaves loops
-automatically. The
-[optimization policy](docs/compiler-architecture.md#137-optimization-boundary)
-switches these three off at that level.
+arrays, globals and C integration. It checks restricted jumps, labeled
+loop exits and exhaustive switches over closed enums. Native unions
+provide overlapping storage. `bit_as` and the three layout queries
+expose target representations.
+
+Advanced assignment destroys the old destination before a base
+conversion unless `old` requests early evaluation. A call to `panic`
+requires a visible declaration. At `-O1` the compiler favors compact
+code. It disables automatic loop and straight-line vectorization,
+unrolling and interleaving. See the
+[optimization policy](docs/compiler-architecture.md#137-optimization-boundary).
 
 Six [HUC0 documentation examples](docs/huc0/examples) run directly.
 The `ownership` and `value-semantics` examples depend on illustrative

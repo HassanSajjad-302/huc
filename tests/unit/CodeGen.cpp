@@ -380,6 +380,30 @@ TEST(volatile_access) {
     CHECK(ir.find("store volatile i32 9,") != ir.npos);
     CHECK(ir.find("load volatile i32,") != ir.npos);
 }
+TEST(string_address_identity) {
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
+        test::Program p(level);
+        p.request.require_entry = false;
+        p.source(R"(module literals;
+let saved: c8* = "a" "bc";
+fn [export, callconv(c)] from_global() -> c8* { return saved; }
+fn [export, callconv(c)] from_literal() -> c8* { return "abc"; }
+)");
+        CompiledIR ir(p.compile());
+        unsigned copies = 0;
+        for (auto &g : ir.module->globals()) {
+            if (!g.hasInitializer())
+                continue;
+            auto *data = llvm::dyn_cast<llvm::ConstantDataArray>(g.getInitializer());
+            if (!data || !data->isCString() || data->getAsCString() != "abc")
+                continue;
+            CHECK(g.isConstant());
+            CHECK(!g.hasGlobalUnnamedAddr());
+            ++copies;
+        }
+        CHECK(copies == 1);
+    }
+}
 TEST(no_runtime_globals) {
     for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
         test::Program p(level);

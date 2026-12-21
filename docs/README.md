@@ -114,22 +114,24 @@ those guarantees to the target calling convention and
 [optimization policy](compiler-architecture.md#137-optimization-boundary).
 A generator needs no target-specific calling sequence.
 
-## Features awaiting compiler support
+## Compiler support
 
-The HUC0 design includes labels, `goto`, labeled loop exits, closed
-enums, `switch`, `bit_as`, `offset_of` and native unions. These await
-compiler support. The
-[global constant rules](huc0/huc0-specification.md#223-constant-initializers)
-are partly implemented. The compiler still accepts `1i32 / 0i32` and
-`2147483647i32 + 1i32` in constant globals. Some conversions,
-`?:` choices and field and element addresses still need startup code,
-so they fail in libraries without `main`. A self-link is rejected in
-every build. Capturing an imported C thread-local address in a global
-can give the wrong pointer. See the
+The x86-64 Linux compiler supports the HUC0 features above. It checks
+[constant initializers](huc0/huc0-specification.md#223-constant-initializers)
+at every optimization level. During required constant evaluation, a
+reached operation such as `1i32 / 0i32` is an error. Constant choices,
+supported symbolic addresses and constant self-links can initialize
+data without `main`. A self-link with a runtime index needs startup
+when evaluated. See the
 [regression cases](implementation-plan.md#constant-initializers).
 
-The HUC1 translator and synchronized debugger views are planned.
-See the [implementation status](../README.md#status).
+A global that captures an
+[imported C thread-local address](huc0/c-integration.md#42-foreign-places)
+needs startup. The saved pointer continues to refer to the startup
+thread's instance when another thread reads it.
+
+The HUC1 translator, its evaluator and synchronized debugger views
+are planned. See the [implementation status](../README.md#status).
 
 ## HUC0
 

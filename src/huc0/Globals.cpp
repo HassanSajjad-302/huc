@@ -11,7 +11,8 @@ Constant *CodeGen::string(std::string_view data) {
         auto *value = llvm::ConstantDataArray::getString(ctx, data);
         auto *storage = new llvm::GlobalVariable(module, value->getType(), true,
                                                  llvm::GlobalValue::PrivateLinkage, value, ".str");
-        storage->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        // Pool equal bytes here. The address can escape or be compared
+        // across startup and later calls, so LLVM must not duplicate it.
         storage->setAlignment(llvm::Align(1));
         it->second = storage;
     }

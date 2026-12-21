@@ -338,7 +338,7 @@ every declaration. Callers need `callconv` before the definition; a
 #### 2.2.2 Globals
 
 A module-level `let` accepts the types and initializers of a
-local. Its name can also supply its own constant address.
+local. Its name can also supply the address of its own storage.
 
 ```huc
 let commands: Command[2] = [
@@ -363,7 +363,7 @@ let cache: Cache = Cache(&logger);
   global marked `[noinit]` is not initialized at all; see below.
 - **Names.** Use only names declared earlier, with one exception.
   A global may name its own storage to form a
-  [constant address](#223-constant-initializers).
+  [self-link](#223-constant-initializers), including at startup.
 
 `pub`, `mut`, and attributes such as `align` keep their meaning. The rule to
 remember: **declare what you depend on first. It is initialized first and
@@ -409,7 +409,7 @@ chain of direct calls. It adds no runtime check and preserves declaration
 order. The rule is the same for every global, also for one
 with a constant initializer such as `limit`. The bytes `42` may already be in
 the program's data, but that is a detail of the build. Forming a
-constant address of storage grants no right to access the object early.
+storage address grants no right to access the object early.
 
 **Temporaries.** Each global's initializer is one full expression
 (section 6.5.1). Its remaining temporaries are destroyed after that global
@@ -666,6 +666,8 @@ let page: usize = ptr_as<usize>(&x) >> 12;
 let mixed: usize = ptr_as<usize>(&x) ^ ptr_as<usize>(&y);
 let before_end: bool = &x < (&x + 1);
 let adjacent: bool = (&x + 1) == &y;
+let tail: bool = &"abc"[1] == &"bc"[0];
+let gap: usize = ptr_as<usize>(&"abc"[1]) - ptr_as<usize>(&"bc"[0]);
 ```
 
 - On x86-64 Linux, `address` and `next` use `x` with byte offsets
@@ -678,14 +680,28 @@ let adjacent: bool = (&x + 1) == &y;
   unresolved bits. A numeric address such as
   `ptr_as<mut u32*>(0x40000000usize)` is already known. The cast
   grants no permission to access that storage.
-- A valid comparison is constant when object identity and offsets
-  determine its result. `before_end` is true. `adjacent` depends
-  on final placement and requires startup. Ordering unrelated
-  objects with `&x < &y` is undefined, whatever the placement. So
-  the comparison has constant form, and required constant evaluation
-  rejects it. At runtime it is undefined behavior.
+- For ordinary globals a valid comparison is constant when object
+  identity and offsets determine its result. `before_end` is true.
+  `adjacent` depends on final placement and requires startup.
+  Ordering unrelated objects with `&x < &y` is undefined, whatever
+  the placement. The comparison has constant form, so required
+  constant evaluation rejects it.
+- For [string literals](#32-literals) with different bytes, a reached
+  `==` or `!=` between their addresses requires startup, including
+  after conversion to `usize`. This rule applies even when the compiler
+  stores the literals separately. An implementation may share a
+  suffix such as `"bc"` in `"abc"`. Either way, `tail` must agree with
+  the same comparison later in the program. When equal literal bytes
+  share one object, its offsets can be compared at translation.
+- Different literal byte sequences denote distinct objects even if
+  their storage overlaps. Ordering or subtracting their **pointers**
+  is undefined. Converting both pointers to `usize` first gives
+  **integer** operations. Ordering compares unsigned values and
+  subtraction wraps at the target width. Both operations need startup
+  for these two literals. Thus `gap` is valid, while
+  `&"abc"[1] - &"bc"[0]` is an error in a constant initializer.
 
-**Addresses within a global.** Form the address without fetching
+**Addresses within a global.** Form a constant address without fetching
 a stored value. The [addressability rules](#44-pointer-layering)
 apply at every step.
 
@@ -732,9 +748,10 @@ Only a final direct index can use the
 For `grid: u32[4][2]`, `&grid[1][4]` is valid. `&grid[2][0]` and
 `&table[4].value` are invalid. Taking an address starts no lifetime.
 
-**Self-links.** Once its type and storage are known, a global
-can name its own storage in its initializer to form a constant
-address. The name gives no access to the value being built.
+**Self-links.** Once its type and storage are known, a global can
+name that storage in its initializer to take its address or the
+address of an inline field or array element. The name gives no
+access to the value being built.
 
 ```huc
 struct Node {
@@ -746,10 +763,41 @@ let mut sentinel: Node = Node(&sentinel);
 let mut ring: Node[2] = [Node(&ring[1]), Node(&ring[0])];
 ```
 
-Reserve the symbol before emitting its initializer. Both links in
-`ring` target the original array even after a copy. Reject
-`let n: i32 = n;`. A read through an alias before initialization
-still has undefined behavior. A later global remains out of scope.
+Reserve the symbol before emitting its initializer. These links are
+constant. Both links in `ring` target the original array even after
+a copy.
+
+An index can also be computed at startup. For example, let `choose()`
+return `bool` and `which()` return an in-range `usize`. Both are
+ordinary calls.
+
+```huc
+let mut links: Node[2] = [
+    Node(&links[choose() ? which() : 0usize]),
+    Node(choose() ? &links[which()] : &links[0]),
+];
+```
+
+Each element calls `choose()` once. If it returns true, that element
+calls `which()` once. Both forms need startup and get
+[err-global-startup](diagnostics.md#err-global-startup) without `main`.
+A constant choice such as `false ? &links[which()] : &links[0]` skips
+the call and yields a constant address.
+
+Check direct uses of the name even in skipped operands. Report
+[err-global-self-read](diagnostics.md#err-global-self-read) for
+`let n: i32 = n;` or an index that reads the global itself. In the
+initializer of `ring`, `&ring[0].next[0]` also fails because it reads
+a stored pointer.
+
+Let `t` be a global array of type `u32[2]`.
+For this check, `*&n`, `(&ring[1])->next` and `(&t[0])[1]` read
+`n`, `ring[1].next` and `t[1]` respectively. Forming `&*&n` or
+`&(&t[0])[1]` uses only storage. For a load, including `volatile_load`,
+follow the address through pointer casts, `old`, pointer arithmetic
+and either value arm of `?:`. An early read through a saved pointer
+or a call still has undefined behavior. A later global remains out
+of scope.
 
 ## 3. Lexical structure
 
@@ -879,7 +927,11 @@ in source order into one compile-time string value. This is lexical
 concatenation and performs no runtime allocation.
 
 A string literal converts to `c8*`. Its bytes are read-only, and a zero byte
-always follows its last byte, so it is a valid C string.
+always follows its last byte, so it is a valid C string. The storage
+lasts for the program's lifetime. A literal has the same address at
+startup and in every later use. An implementation may share storage
+between literals, but each literal keeps its own bounds. See
+[address comparisons](#223-constant-initializers).
 
 ### 3.3 List punctuation
 
@@ -4906,6 +4958,11 @@ or `c8*`. A pointer to a base of the object's structure is compatible
 The compiler shall not infer non-aliasing merely because a structure manages
 a resource; raw observers may exist.
 
+Equality and inequality can compare pointers into unrelated objects.
+Ordering or subtracting those pointers is undefined. After converting
+both operands to `usize`, [integer arithmetic and comparisons](#52-arithmetic)
+apply. See the [string address example](#223-constant-initializers).
+
 ### 5.4 Member access
 
 `.` accesses a member of an inline value. `->` accesses a member through a raw
@@ -8050,9 +8107,9 @@ The following warnings retain their separate recommendations.
 
 - [warn-array-bounds](diagnostics.md#warn-array-bounds) covers constant
   indices outside the applicable bounds (section 4.7.4).
-- `warn-startup-undefined` covers a
-  [provably undefined operation](diagnostics.md#constant-initializers)
-  in a runtime initializer (section 2.2.3).
+- [warn-startup-undefined](diagnostics.md#warn-startup-undefined)
+  covers a provably undefined operation in a runtime initializer
+  (section 2.2.3).
 - [warn-conditional-move](diagnostics.md#warn-conditional-move) covers a
   conditional that consumes an Advanced local or parameter only to
   observe or discard the selected value (section 5.1).

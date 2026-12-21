@@ -40,7 +40,6 @@ class Evaluator {
     Span first_runtime;
     std::string reason;
     std::set<SymbolId> evaluating;
-    std::map<ExprId, ExprId> self_addresses;
     std::set<std::pair<D, Span>> reported;
 
   public:
@@ -56,7 +55,7 @@ class Evaluator {
     Value runtime(Span, std::string);
     Value invalid(ExprId, std::string);
     void diagnose(const Issue &, bool required);
-    void check_self(ExprId, SymbolId, ExprId address = {});
+    void check_self(ExprId, SymbolId, bool read_pointee = false);
     Value value(ExprId);
     Value compute(ExprId);
     Value convert(ExprId, Value, TypeId);

@@ -972,7 +972,9 @@ the largest `unsigned`. These runs used x86-64 at `-O0` and `-O2`.
   `&table[3].value` is a symbol plus a field and element offset.
   `&row->value` reads a stored pointer, even if `row` is fixed.
   Only the first form can initialize a global in a library without
-  `main`. An ordinary global may use its own address for a self-link.
+  `main`. A self-link such as `&ring[which()]` needs startup for the
+  call. The array supplies storage, so the call must compute the index
+  without reading the array being initialized.
 - **Use `&a[N]` for the end of an array of `N` elements.** It gives
   the same pointer as `&a[0] + N`. Forming `&a[N].field`, reading
   `a[N]`, or storing there still needs an element and is UB. For a

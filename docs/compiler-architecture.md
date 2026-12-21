@@ -961,10 +961,23 @@ separate lookup environment per source file.
 
 **Globals.** Use the [constant test](huc0/huc0-specification.md#223-constant-initializers)
 after name resolution and typing. Reserve each global's identity
-once its type is known. Within its own initializer permit its name
-only for a constant address. Reserve the target symbol before
-building the initializer, including in a selected generic global.
-A type that depends on reading that same value cannot be inferred.
+once its type is known. Reserve the target symbol before building
+the initializer, including in a selected generic global. A type
+that depends on reading that same value cannot be inferred.
+
+Check uses of the global's name separately from constant evaluation.
+In `&ring[i].next`, an inline array supplies storage while `i`
+supplies a value. Follow inline fields and array elements back to
+their storage. Check each index and each pointer needed for an
+indirection as a value, even on a skipped path. A reached runtime
+index requires startup. A direct read of `ring` is an error.
+
+For a load through `*`, `->`, pointer indexing or `volatile_load`,
+follow the pointer back to an explicit `&` in the expression. Check
+the addressed place as a value. Follow pointer casts, `old`, the
+pointer operand of an offset and both value arms of a choice.
+Check the condition and offsets separately. Stop at stored aliases
+and call results. Forming `&*p` alone requires only the value of `p`.
 
 Type-check both sides of ordinary choices. For each reached `?:`,
 `&&` or `||`, evaluate the condition or left operand if it has
@@ -987,9 +1000,18 @@ For an address, carry the symbol, exact byte offset, type, permissions,
 origin and bounds. Validate each projection before combining offsets.
 An integer cast can preserve a relocation without revealing its
 bits. Ask whether the target can encode the final symbol and offset
-in that slot. Keep operations that require the final placement,
-such as equality between one object's end and another's start,
-for startup. Never use host addresses to decide a target comparison.
+in that slot. Keep comparisons that depend on final placement for
+startup, such as equality between one object's end and another's
+start. Preserve the distinction between a pointer difference and
+wrapping subtraction of two `usize` values. Never use host addresses
+to decide a target comparison.
+
+The x86-64 compiler pools identical literal bytes across a translation
+unit. Use the same storage for data initializers and runtime expressions.
+Keep its address significant, including when it escapes through a call
+(section 13.10). Leave equality between addresses from different literal
+byte sequences to startup regardless of pooling. Any suffix sharing
+must preserve each literal's original bounds and all observed addresses.
 
 Preserve the [storage duration of imported C objects](huc0/c-integration.md#42-foreign-places)
 on declaration and symbol records. Exclude any address rooted in
@@ -3395,7 +3417,9 @@ parameter and inline field.
 **Check global order.** For
 [warn-global-order](huc0/diagnostics.md#warn-global-order), follow
 statically resolved calls from each initializer through available
-bodies. Visit a recursive cycle once per search and report a call
+bodies. Use the same address inputs as the self-link check. For
+`&ring[which()]`, follow `which()` without counting the inline array
+as a read. Visit a recursive cycle once per search and report a call
 chain to a later global. A runtime branch may skip that use. Do not
 require resolving indirect calls or analyzing foreign bodies.
 
@@ -4130,9 +4154,7 @@ A source `[unroll(N)]` remains a hint. Verify the policy on
 [a variable-length loop](../tests/execute/vectorization.huc0) and
 [R4's fixed-size computation](../tests/abi/costs/results.huc0). Inspect
 the generated code and verify the values, including overlapping buffers
-where the program permits them. The
-[implementation plan](implementation-plan.md#106-increment-e-scalar-llvm-backend)
-records which settings still need implementation.
+where the program permits them.
 
 Verify IR before optimization and verify optimized output in tests. Run the
 same defined programs at unoptimized and optimized settings. LLVM verification
@@ -4326,6 +4348,7 @@ defines the attributes and the metadata.
 
 | Fact or source construct | Name in LLVM 23.1.5 |
 |---|---|
+| String literal storage | Emit a private constant with a significant address. [`unnamed_addr`](https://llvm.org/docs/LangRef.html#global-variables) permits duplication, which can change pointer comparisons. |
 | Address of an imported C thread-local object | [`llvm.threadlocal.address`](https://llvm.org/docs/LangRef.html#llvm-threadlocal-address-intrinsic) on the thread-local symbol at runtime, before applying field or element offsets |
 | `[inline]` | Function attribute `alwaysinline` |
 | `[noinline]` | Function attribute `noinline` |

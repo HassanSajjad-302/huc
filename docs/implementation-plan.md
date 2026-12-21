@@ -274,6 +274,7 @@ in declaration order before `main` and destroy them in reverse order
 after it returns.
 [Constant initializers](huc0/huc0-specification.md#223-constant-initializers)
 need no startup code. Reserve storage before resolving a self-link.
+A self-link may use a runtime index without reading the global.
 A build without `main` rejects globals needing startup or shutdown.
 
 A fixed object prevents assignment to its fields and mutation of values
@@ -1982,13 +1983,12 @@ optimization must be accompanied by checks of the source semantics.
 
 **Optimization levels.** Follow
 [architecture section 13.7](compiler-architecture.md#137-optimization-boundary)
-on x86-64 Linux. The [current pipeline](../src/huc0/Target.cpp) enables
-straight-line vectorization at `-O2` and `-O3`. The remaining `-O1` work
-is to disable automatic loop vectorization, unrolling and interleaving.
-Keep straight-line vectorization off at that level. Verify all four
-settings on the [variable-length loop](../tests/execute/vectorization.huc0)
-and [R4](../tests/abi/costs/results.huc0). Check the generated operations
-and numerical results at `-O1`, `-O2` and `-O3`.
+on x86-64 Linux. At `-O1` the [pipeline](../src/huc0/Target.cpp) disables
+automatic loop and straight-line vectorization, unrolling and interleaving.
+At `-O2` and `-O3` it enables both forms of vectorization. Check the
+generated operations and numerical results at all three levels on the
+[variable-length loop](../tests/execute/vectorization.huc0) and
+[R4](../tests/abi/costs/results.huc0).
 
 Use ordinary `fadd`, `fmul`, and related operations without fast-math flags in
 the default mode. Explicitly configure the backend against contraction and
@@ -2929,16 +2929,19 @@ Include:
 
 #### Labels, switches and enums
 
-The design includes the following checks. Add the pending
-[label and switch diagnostics](huc0/diagnostics.md#labels-jumps-and-switches),
-the [enum diagnostics](huc0/diagnostics.md#closed-enums) and the
-evaluator's `err-eval-enum` to the message catalog when implementing
-them. Keep the default warning set unchanged.
+Check the
+[label and switch diagnostics](huc0/diagnostics.md#labels-jumps-and-switches)
+and the [enum diagnostics](huc0/diagnostics.md#closed-enums) against the
+catalog. The evaluator has a separate
+[err-eval-enum](huc1/diagnostics.md#err-eval-enum) entry. Keep the
+default warning set unchanged.
 
 - Accept labels across line breaks and comments and reuse within
   sibling blocks. Reject two prefixes on one statement, a duplicate
   in a block or shadowing in either order, even with no jumps. Check
-  `err-multiple-labels`, `err-label-shadow` and `err-unknown-label`
+  [err-multiple-labels](huc0/diagnostics.md#err-multiple-labels),
+  [err-label-shadow](huc0/diagnostics.md#err-label-shadow) and
+  [err-unknown-label](huc0/diagnostics.md#err-unknown-label)
   with both authored and inserted code. A variable alone supplies no
   target. Check `label retry: client::open();`, a missing `label` or
   colon, `label done: {}`, a missing statement and `c::label()`.
@@ -2952,9 +2955,13 @@ them. Keep the default warning set unchanged.
 - Check [labeled loop exits](huc0/huc0-specification.md#733-labeled-loop-exits).
   Accept both forms with and without a name, also from switch arms.
   Reject `break label rows;` and `continue label rows;`. Require
-  `err-unknown-label` for a variable without a label, `err-loop-target`
+  [err-unknown-label](huc0/diagnostics.md#err-unknown-label)
+  for a variable without a label. Require
+  [err-loop-target](huc0/diagnostics.md#err-loop-target)
   and a declaration note for a block or a loop that does not enclose
-  the exit, and `err-loop-control` for an unnamed exit outside a loop.
+  the exit. Require
+  [err-loop-control](huc0/diagnostics.md#err-loop-control)
+  for an unnamed exit outside a loop.
 - Run the grid example on four rows of two cells. Put `skip_row` at
   `(0, 0)`, `target` at `(2, 0)` and ordinary values elsewhere.
   Visit exactly `(0, 0)`, `(1, 0)`, `(1, 1)` and `(2, 0)`. Each
@@ -2999,10 +3006,10 @@ them. Keep the default warning set unchanged.
 
 #### Bit reinterpretation and field offsets
 
-Add the pending
+Verify the
 [diagnostics](huc0/diagnostics.md#bit-reinterpretation-and-field-offsets)
-when implementing these operations. Check both grammars and reparse
-the HUC0 text printed after
+and their source locations. Check both grammars and reparse the HUC0
+text printed after
 [staging](huc1/huc1-specification.md#583-bit-reinterpretation-and-field-offsets).
 
 - **Syntax.** Accept `bit_as<u32>(old x,)`,
@@ -3738,8 +3745,8 @@ positive case at unoptimized and optimized settings.
 Test [the global rules](huc0/huc0-specification.md#223-constant-initializers)
 at `-O0` and `-O2`. Keep objects observable through a separate
 caller. Verify the object data and linked pointer values for valid
-cases. Never run a case with undefined behavior. Add the pending
-[diagnostics](huc0/diagnostics.md#constant-initializers).
+cases. Check the [diagnostics](huc0/diagnostics.md#constant-initializers)
+for invalid operations without executing them.
 
 - Build constant conversions, `address`, `next`, `before_end`,
   `table`, `sentinel` and `ring` without `main`. Check for no
@@ -3752,10 +3759,32 @@ cases. Never run a case with undefined behavior. Add the pending
   invalid intermediate index, taking an unaddressable field's
   address, added write permission, a self-read and an undeclared
   name. The final direct index alone may name the end.
+- Test [runtime self-links](../tests/execute/runtime-self-links.huc0)
+  with a choice inside the index and a choice between two addresses.
+  Check evaluation order, one call per selected index and no call
+  on a skipped path. A reached runtime index without `main` gets
+  [err-global-startup](huc0/diagnostics.md#err-global-startup).
+  A direct read in the index or through a stored pointer field gets
+  [err-global-self-read](huc0/diagnostics.md#err-global-self-read),
+  even in a skipped operand.
+  [Test loads through the global's own address](../tests/unit/Constants.cpp)
+  by rejecting `*&n`, `(&ring[1])->next` and `(&t[0])[1]` while allowing
+  `&*&n` and `&(&t[0])[1]` to form addresses.
+  Check calls from the index for early reads of later globals.
 - Test `page`, `mixed`, `adjacent`, `&row->value` and a fixed
   global index separately. Each needs runtime initialization.
   Reject each without `main`. With `main` compare `adjacent`
   against the equality computed at runtime.
+- Compare `&"abc"[1]` and `&"bc"[0]` at startup and again in a
+  function. Link the same object with suffix merging enabled and
+  disabled. Require agreement within each executable. Check that
+  [a literal whose address escapes](../tests/unit/CodeGen.cpp) has
+  one address across static data and runtime uses.
+- Reject ordering and subtraction of those unrelated pointers during
+  required constant evaluation. In the
+  [integer cases](../tests/unit/Constants.cpp)
+  convert both to `usize` first. Check unsigned ordering and wrapping
+  subtraction against the addresses observed at runtime.
 - With and without `main`, reject `1i32 / 0i32`, `1i32 % 0i32`,
   `2147483647i32 + 1i32`, `1u32 << 32u32` and `&x < &y` at the
   operator. Keep the literal errors for `1 / 0` and `1u32 << 32`. Accept
@@ -3797,10 +3826,13 @@ let pointers: mut i32*[2] = [&a[0] + 4, next_ptr()];
 let both: i32[3] = [2147483647i32 + 1i32, next_byte(), 1i32 / 0i32];
 ```
 
-- With `main`, enable `warn-startup-undefined` and `warn-array-bounds`.
+- With `main`, enable
+  [warn-startup-undefined](huc0/diagnostics.md#warn-startup-undefined)
+  and [warn-array-bounds](huc0/diagnostics.md#warn-array-bounds).
   Accept `pair` and each two-element array above. Expect one
   `warn-startup-undefined` at the invalid operation in either element
-  order. Without `main`, require `err-global-startup`.
+  order. Without `main`, require
+  [err-global-startup](huc0/diagnostics.md#err-global-startup).
 - For `both`, expect exactly two warnings, one at `+` and one at `/`.
   Move the call to the first and last positions and repeat.
 - In `pointers`, replace `&a[0] + 4` with `&a[0] + 3` for a valid

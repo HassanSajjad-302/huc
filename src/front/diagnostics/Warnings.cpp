@@ -58,8 +58,10 @@ void Analyzer::globals() {
                 return;
             auto &h = p.expr(id);
             auto &node = tree.exprs[id];
-            if (h.op == Op::Address)
+            if (h.op == Op::Address) {
+                p.each_address_input(node.args[0], [&](ExprId input) { scan(parent, input); });
                 return;
+            }
             if (h.op == Op::Variable && indices.contains(h.symbol) && indices.at(h.symbol) > i &&
                 reported.insert(h.symbol).second) {
                 auto &late = p.symbols[h.symbol];

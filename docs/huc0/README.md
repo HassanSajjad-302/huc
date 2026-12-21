@@ -34,11 +34,12 @@ explicitly; implementation milestones do not define different semantics.
 
 ## Control flow and closed enums
 
-The design includes [restricted jumps](huc0-specification.md#732-labels-and-goto),
+The compiler supports
+[restricted jumps](huc0-specification.md#732-labels-and-goto),
 [labeled loop exits](huc0-specification.md#733-labeled-loop-exits),
 [exhaustive switches](huc0-specification.md#731-switch-statements) and
 [closed enums](huc0-specification.md#411-closed-enums) with explicit
-aliases and checked offsets. These features await compiler support.
+aliases and checked offsets.
 The [guidelines](guidelines.md#8-jumps-and-switches) give advice for
 generated jumps and compare their cost.
 
@@ -50,19 +51,22 @@ size. For instance, `bit_as<u32>(1.0f32)` gives `0x3f800000u32`.
 The [layout queries](huc0-specification.md#674-target-layout-queries)
 `size_of<T>()`, `align_of<T>()` and `offset_of<T>(.field)` give the
 target size, required alignment and byte offset of a field. They
-require no object. Both `bit_as` and `offset_of` await compiler support.
+require no object.
 
 ## Unions and global data
 
 A [native union](huc0-specification.md#412-native-unions) is Basic
 and starts empty. Its members share storage. The program tracks the
-live member and manages its resources. Native unions await compiler
-support. Imported C unions keep their own rules.
+live member and manages its resources. Imported C unions keep their
+own rules.
 
 [Constant initializers](huc0-specification.md#223-constant-initializers)
-require no startup code. They include supported symbolic addresses,
-such as `&table[3].value`, and links within the same object. The
-compiler currently implements a subset of these rules.
+require no startup code. They include supported symbolic addresses
+such as `&table[3].value`. A global can take the address of its own
+storage. In the initializer of `ring`, `&ring[1]` can be static data
+and `&ring[which()]` calls `which` at startup. A global
+that captures a [C thread-local address](c-integration.md#42-foreign-places)
+needs startup and keeps the address of the startup thread's instance.
 
 ## Comparing generated code
 

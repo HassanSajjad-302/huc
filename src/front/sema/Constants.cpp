@@ -51,25 +51,55 @@ void Evaluator::diagnose(const Issue &issue, bool required) {
 
 // The declaration is visible for address formation only. This is a name
 // rule, so also check the operands a constant choice will later skip.
-void Evaluator::check_self(ExprId id, SymbolId global, ExprId address) {
+void Evaluator::check_self(ExprId id, SymbolId global, bool read_pointee) {
     auto &h = p.expr(id);
     if (h.op == Op::Variable && h.symbol == global) {
-        if (address) {
-            self_addresses.emplace(address, id);
-            return;
-        }
         auto &s = p.symbols[global];
         d.report(D::err_global_self_read, where(id), {s.name})
             .explain("only the address is available here")
             .note(D::note_declaration, s.span, {s.name});
     }
-    if (h.op == Op::Address)
-        address = id;
-    else if (h.arrow || (h.op != Op::Field && h.op != Op::Index))
-        address = {};
     auto &args = tree.exprs[id].args;
-    for (size_t i = 0; i < args.size(); ++i)
-        check_self(args[i], global, i == 0 ? address : ExprId{});
+    // A load through &place reads place itself. Forming &place alone
+    // needs only its address inputs, including any index expressions.
+    if (h.op == Op::Address && !read_pointee) {
+        p.each_address_input(args[0], [&](ExprId input) { check_self(input, global); });
+        return;
+    }
+    for (size_t i = 0; i < args.size(); ++i) {
+        // Follow only the pointer supplying the load. The condition,
+        // offsets and arguments of calls are independent expressions.
+        bool load = false;
+        switch (h.op) {
+        case Op::Deref:
+            load = true;
+            break;
+        case Op::Field:
+        case Op::Index:
+            load = h.arrow && i == 0;
+            break;
+        case Op::VolatileLoad:
+            load = i == 1;
+            break;
+        case Op::Old:
+            load = read_pointee;
+            break;
+        case Op::Cast:
+            // Pointer casts and a direct round trip through usize retain
+            // the address. Do not infer aliases from numeric conversions.
+            load = read_pointee && (types[h.type].pointer() || types[type(args[i])].pointer());
+            break;
+        case Op::Conditional:
+            load = read_pointee && i != 0;
+            break;
+        case Op::Binary:
+            load = read_pointee && types[h.type].pointer() && types[type(args[i])].pointer();
+            break;
+        default:
+            break;
+        }
+        check_self(args[i], global, load);
+    }
 }
 
 void Evaluator::global(SymbolId id) {
@@ -77,7 +107,6 @@ void Evaluator::global(SymbolId id) {
     auto &g = p.symbols[id];
     auto expr = p.definition(id).value;
     auto before = d.error_count();
-    self_addresses.clear();
     if (expr)
         check_self(expr, id);
     if (before != d.error_count())
@@ -310,13 +339,6 @@ Value Evaluator::compute(ExprId id) {
                 Bounds{0, h.bytes.size() + 1}};
     case Op::Address: {
         auto result = address(e.args.front(), true);
-        if (auto it = self_addresses.find(id);
-            it != self_addresses.end() && result.form == Form::Runtime) {
-            auto &g = p.symbols[p.expr(it->second).symbol];
-            d.report(D::err_global_self_read, where(it->second), {g.name})
-                .explain("a self-link must be a constant address")
-                .note(D::note_declaration, g.span, {g.name});
-        }
         result.data.type = h.type;
         return result;
     }
@@ -369,6 +391,8 @@ Value Evaluator::compute(ExprId id) {
         for (auto arg : e.args)
             if (p.expr(arg).checked)
                 value(arg);
+        if (h.op == Op::Call && h.symbol)
+            return runtime(e.span, "call to '" + p.symbols[h.symbol].name + "'");
         return runtime(e.span, "runtime operation '" + e.op.text + "'");
     }
 }

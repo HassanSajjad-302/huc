@@ -310,5 +310,24 @@ struct Program {
     SymbolId default_init(TypeId type) const;
     const syntax::Decl &definition(SymbolId id) const;
     std::string dump_hir() const;
+
+    // Visit the values needed to form &place, in evaluation order. In
+    // &a[i].field an inline array supplies only storage, but a pointer
+    // base and the index both supply values.
+    template <class F> void each_address_input(ExprId place, const F &visit) const {
+        const auto &h = expr(place);
+        if (h.op == Op::Variable)
+            return;
+        const auto &args = tree.exprs[place].args;
+        if (h.op == Op::Field || h.op == Op::Index) {
+            if (h.arrow)
+                visit(args[0]);
+            else
+                each_address_input(args[0], visit);
+            if (h.op == Op::Index)
+                visit(args[1]);
+        } else
+            visit(h.op == Op::Deref ? args[0] : place);
+    }
 };
 } // namespace huc::front

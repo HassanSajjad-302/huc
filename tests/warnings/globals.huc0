@@ -6,4 +6,17 @@ let first: i32 = read_a();
 let later: i32 = 7;
 fn read_a() -> i32 { return read_b(); }
 fn read_b() -> i32 { return prior + later; } //~ warn-global-order
+
+struct Node {
+    let next: mut Node*;
+    fn [fieldwise] init(&mut self, next: mut Node*);
+}
+fn which() -> usize;
+fn storage() -> mut usize*;
+let mut ring: Node[2] = [Node(&ring[which()]), Node(&ring[0])];
+let address: mut usize* = storage();
+let mut slots: usize[2];
+fn which() -> usize { return slots[0]; } //~ warn-global-order
+fn storage() -> mut usize* { return &slots[1]; }
+
 fn main() -> i32 { return 0; }

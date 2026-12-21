@@ -1,0 +1,43 @@
+module native.runtime_self_links;
+
+struct Node {
+    let next: mut Node*;
+    fn [fieldwise] init(&mut self, next: mut Node*);
+}
+
+let mut trace: i32;
+fn choose(answer: bool) -> bool {
+    trace = trace * 10 + 1;
+    return answer;
+}
+fn which() -> usize {
+    trace = trace * 10 + 2;
+    return 1;
+}
+
+let mut ring: Node[5] = [
+    Node(&ring[which()]),
+    Node(&ring[choose(true) ? which() : 0usize]),
+    Node(choose(true) ? &ring[which()] : &ring[0]),
+    Node(&ring[choose(false) ? which() : 0usize]),
+    Node(choose(false) ? &ring[which()] : &ring[0]),
+];
+let after_ring: i32 = trace;
+
+struct Table {
+    let selected: mut u32*;
+    let mut data: u32[2];
+    fn [fieldwise] init(&mut self, selected: mut u32*);
+}
+let mut table: Table = Table(&table.data[which()]);
+
+fn main() -> i32 {
+    // Each group records the calls for one initializer. A false choice skips which().
+    if (after_ring != 2_12_12_1_1 || trace != 2_12_12_1_1_2) { return 1; }
+    if (ring[0].next != &ring[1] || ring[1].next != &ring[1]) { return 2; }
+    if (ring[2].next != &ring[1] || ring[3].next != &ring[0]) { return 3; }
+    if (ring[4].next != &ring[0]) { return 4; }
+    *table.selected = 42;
+    if (table.data[1] != 42) { return 5; }
+    return 0;
+}

@@ -52,18 +52,88 @@ extern "C" { static _Thread_local int count; }
         Fixture(defs + decl + entry).valid();
     }
     Fixture("let n:i32=n;").expect(D::err_global_self_read);
-    Fixture(R"(
-struct Node { let next:mut Node*; fn [fieldwise] init(&mut self, next:mut Node*); }
-fn which()->usize{return 1;}
-let mut ns:Node[2]=[Node(&ns[which()]),Node(&ns[0])];
-fn main()->i32{return 0;}
-)")
-        .expect(D::err_global_self_read);
     Fixture("let n:i32=1+later;let later:i32=0;").expect(D::err_unknown_name);
     Fixture("let n:i32=true?0:later;let later:i32=0;").expect(D::err_unknown_name);
     Fixture("let n:i32=true?0:1/0;").expect(D::err_literal_division);
     Fixture("let n:u32=true?0:1u32<<32;").expect(D::err_literal_shift);
     Fixture("let x:i32=1;let q:mut i32* = &x;").expect(D::err_pointer_conversion);
+}
+TEST(global_self_links) {
+    std::string defs = R"(
+struct Node { let next: mut Node*; fn [fieldwise] init(&mut self, next: mut Node*); }
+fn which() -> usize { return 1; }
+fn choose() -> bool { return true; }
+)";
+    auto ring = [&](const char *link) {
+        return defs + "let mut ring: Node[2] = [Node(" + link + "), Node(&ring[0])];";
+    };
+    auto runtime = [&](const char *link, std::string first) {
+        Fixture library(ring(link));
+        library.expect(D::err_global_startup);
+        CHECK(library.diags.error_count() == 1);
+        auto &msg = library.diags.all().front();
+        CHECK(library.sources.text(msg.span) == first + "()");
+        CHECK(msg.detail == "call to '" + first + "'");
+        CHECK(library.sources.text(msg.notes.at(0).span) == "ring");
+        Fixture(ring(link) + entry).valid();
+    };
+    runtime("&ring[which()]", "which");
+    runtime("&ring[choose() ? which() : 0usize]", "choose");
+    runtime("choose() ? &ring[which()] : &ring[0]", "choose");
+    Fixture(ring("false ? &ring[which()] : &ring[1]")).valid();
+    Fixture(ring("&ring[2]")).valid();
+    Fixture(ring("&ring[3]") + entry).expect(D::err_constant_index);
+    for (auto read :
+         {"ring[0].next", "false ? ring[0].next : &ring[1]", "choose() ? &ring[1] : ring[0].next",
+          "&ring[ptr_as<usize>(ring[0].next)]", "&ring[0].next[0]", "&*ring[0].next"}) {
+        auto source = ring(read) + entry;
+        Fixture f(source);
+        f.expect(D::err_global_self_read);
+        CHECK(f.diags.error_count() == 1);
+        auto site = f.diags.all().front().span;
+        CHECK(f.sources.text(site) == "ring");
+        CHECK(f.sources[site.file].buffer->find("ring[0].next") == site.begin);
+    }
+}
+TEST(global_self_reads_through_addresses) {
+    std::string node = R"(
+struct Node { let next: mut Node*; fn [fieldwise] init(&mut self, next: mut Node*); }
+)";
+    auto reject = [](const std::string &source, const char *name) {
+        for (auto suffix : {"", entry}) {
+            Fixture f(source + suffix);
+            f.expect(D::err_global_self_read);
+            CHECK(f.diags.all().size() == 1);
+            auto &msg = f.diags.all().front();
+            CHECK(f.sources.text(msg.span) == name);
+            CHECK(msg.notes.at(0).id == D::note_declaration);
+            CHECK(msg.notes[0].span == f.program.symbols[f.symbol(name)].span);
+            CHECK(msg.span.begin > msg.notes[0].span.begin);
+        }
+    };
+    for (auto read :
+         {"*&n + 1", "false ? *&n : 1", "(&n)[0]", "volatile_load(&n)", "*as<i32*>(&n)",
+          "*ptr_as<i32*>(ptr_as<usize>(&n))", "*(old &n)", "*(&n + 0)", "*(false ? &n : &other)"})
+        reject("let other: i32 = 7; let n: i32 = " + std::string(read) + ";", "n");
+    reject(node + "let mut ring: Node[2] = [Node((&ring[1])->next), Node(&ring[0])];", "ring");
+    reject(node + "let mut ring: Node[2] = [Node(&(&ring[1])->next[0]), Node(&ring[0])];", "ring");
+    reject("let mut t: u32[2] = [(&t[0])[1], 5];", "t");
+
+    // Forming another address through the same projections reads no stored value.
+    Fixture("let n: usize = ptr_as<usize>(&*&n);").valid();
+    Fixture("let t: usize[2] = [ptr_as<usize>(&(&t[0])[1]), 5];").valid();
+    Fixture("struct S {let addr: usize; fn [fieldwise] init(&mut self, addr: usize);}"
+            "let s: S = S(ptr_as<usize>(&(&s)->addr));")
+        .valid();
+    Fixture(R"(
+let other: i32 = 7;
+fn pick(p: i32*) -> i32* { return &other; }
+let a: i32 = *pick(&a);
+let b: i32 = *(&b != null ? &other : &a);
+let c: i32 = *(&other + (ptr_as<usize>(&c) - ptr_as<usize>(&c)));
+fn main() -> i32 { return 0; }
+)")
+        .valid();
 }
 TEST(runtime_global_choices) {
     std::string defs = R"(
@@ -135,6 +205,16 @@ let skipped: bool = true || &"abc"[1] == "bc";
         auto op = f.sources.text(f.diags.all().front().span);
         CHECK(op == "==" || op == "!=");
     }
+    for (auto decl :
+         {R"(let before: bool = &"abc"[1] < "bc";)", R"(let gap: isize = &"abc"[1] - "bc";)"}) {
+        Fixture(decl).expect(D::err_constant_operation);
+        Fixture(std::string(decl) + entry).expect(D::err_constant_operation);
+    }
+    for (auto decl : {R"(let before: bool = ptr_as<usize>(&"abc"[1]) < ptr_as<usize>("bc");)",
+                      R"(let gap: usize = ptr_as<usize>(&"abc"[1]) - ptr_as<usize>("bc");)"}) {
+        Fixture(decl).expect(D::err_global_startup);
+        Fixture(std::string(decl) + entry).valid();
+    }
 }
 TEST(linked_string_addresses) {
     for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
@@ -143,16 +223,24 @@ TEST(linked_string_addresses) {
 let tail: bool = &"abc"[1] == &"bc"[0];
 let separate: bool = "bc" != "abc" + 1;
 let selected: i32 = ptr_as<usize>("abc") + 1usize == ptr_as<usize>("bc") ? 1 : 2;
-fn [noinline] equal(a: c8*, b: c8*) -> bool { return a == b; }
+let before: bool = ptr_as<usize>(&"abc"[1]) < ptr_as<usize>("bc");
+let gap: usize = ptr_as<usize>(&"abc"[1]) - ptr_as<usize>("bc");
+let saved: c8* = "a" "bc";
+fn [noinline, export, callconv(c)] equal(a: c8*, b: c8*) -> bool { return a == b; }
+fn [noinline, export, callconv(c)] bits(p: c8*) -> usize { return ptr_as<usize>(p); }
 fn main() -> i32 {
     let actual: bool = equal(&"abc"[1], "bc");
     if (tail != actual || separate == actual) { return 1; }
     if (selected != (actual ? 1 : 2)) { return 2; }
+    if (!equal(saved, "abc")) { return 3; }
+    let a: usize = bits(&"abc"[1]);
+    let b: usize = bits("bc");
+    if (before != (a < b) || gap != a - b) { return 4; }
     return 0;
 }
 )");
         p.compile();
-        // Reuse the same object. LLD can merge suffixes at -O2.
+        // Both links must preserve the same observations within one executable.
         CHECK(p.run().empty());
         p.options.libraries.push_back("-Wl,-O2");
         CHECK(p.run().empty());

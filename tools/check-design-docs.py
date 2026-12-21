@@ -51,7 +51,7 @@ def index_headings(file, lines, report):
     return anchors, sections
 
 
-def check_links(file, lines, headings, sections, report):
+def check_links(file, lines, headings, report):
     for number, line, fenced in lines:
         # Code is not prose, so a fenced line has no links to check.
         plain = "" if fenced else re.sub(r"`[^`]*`", "", line)
@@ -68,12 +68,17 @@ def check_links(file, lines, headings, sections, report):
             elif fragment and dest in headings and unquote(fragment) not in headings[dest]:
                 report(file, number, f"missing anchor {link}")
 
-        # A comment in a code block can cite a section too.
-        for match in re.finditer(r"HUC([01]) specification section (\d+(?:\.\d+)*)", line):
-            language, section = match.groups()
-            spec = DOCS / f"huc{language}" / f"huc{language}-specification.md"
-            if section not in sections[spec]:
-                report(file, number, f"missing specification section {match[0]}")
+
+def check_sections(file, text, sections, report):
+    # References can wrap within a paragraph, including in code comments.
+    for match in re.finditer(r"HUC([01])\s+specification\s+section\s+(\d+(?:\.\d+)*)", text):
+        if re.search(r"\n\s*\n", match[0]):
+            continue
+        language, section = match.groups()
+        spec = DOCS / f"huc{language}" / f"huc{language}-specification.md"
+        if section not in sections[spec]:
+            number = text.count("\n", 0, match.start()) + 1
+            report(file, number, f"missing HUC{language} specification section {section}")
 
 
 def grammar(file, text, report):
@@ -141,7 +146,8 @@ def main():
             report(file, 1, "runtime documentation refers to staging")
         if OBSOLETE.search(text):
             report(file, 1, "obsolete proposal or input-mode reference")
-        check_links(file, lines[file], headings, sections, report)
+        check_links(file, lines[file], headings, report)
+        check_sections(file, text, sections, report)
 
     runtime, staged = check_grammars(texts, report)
     for file, language in examples:

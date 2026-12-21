@@ -162,10 +162,10 @@ Value Evaluator::address_operation(ExprId id, Value left, Value right) {
         a.kind == b.kind && a.symbol == b.symbol && (a.kind != Data::String || a.bytes == b.bytes);
     if (op == "==" || op == "!=") {
         if (!same) {
-            // A linker can store "bc" at offset one in "abc". This also
-            // applies to addresses preserved through a cast to usize.
+            // Classification must not depend on the backend's choice of
+            // literal storage. A cast to usize preserves both origins.
             if (a.kind == Data::String && b.kind == Data::String)
-                return runtime(e.op.span, "the linker may merge string literals");
+                return runtime(e.op.span, "comparison of addresses from different string literals");
             // The end of one object may coincide with the start of another.
             // An integer addend can also reach beyond the original symbol.
             auto may_meet = [&](const InitialData &x, const InitialData &y) {
