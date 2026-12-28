@@ -17,7 +17,7 @@ void Checker::check_variable(DeclId key, bool global) {
         if (auto other = result_local())
             d.report(D::err_result_overlap, decl.name.span, {decl.name.text, symbols[other].name})
                 .note(D::note_declaration, symbols[other].span, {symbols[other].name});
-        if (types[fn.type].signature.result != t || !types[t].object())
+        if (t != types[fn.type].signature.result || !types[t].object())
             d.report(D::err_result_declaration, decl.name.span,
                      {decl.name.text, "expected exactly the function's result type"})
                 .note(D::note_required_type, fn.span,
@@ -41,18 +41,11 @@ void Checker::check_variable(DeclId key, bool global) {
     if (!global)
         id = declare(key, SymbolKind::Local, t);
     symbols[id].attrs = a;
-    auto check_alignment = [this, id] {
-        auto &s = symbols[id];
-        auto &ty = types[s.type];
-        if (s.attrs.align && s.attrs.align < ty.align)
-            d.report(D::err_alignment, s.span,
-                     {std::to_string(s.attrs.align), ty.name, req.target.triple});
-        s.alignment = std::max(ty.align, s.attrs.align);
-    };
-    if (types[t].complete)
-        check_alignment();
-    else
-        pending.push_back(check_alignment);
+    auto &ty = types[t];
+    if (a.align && a.align < ty.align)
+        d.report(D::err_alignment, decl.name.span,
+                 {std::to_string(a.align), ty.name, req.target.triple});
+    symbols[id].alignment = std::max(ty.align, a.align);
     if (global)
         p.globals.push_back(id);
     else {
@@ -64,12 +57,14 @@ void Checker::check_variable(DeclId key, bool global) {
 
 void Checker::condition(ExprId e) {
     auto t = expression(e);
-    if (t != error_type && t != never_type && !types[t].condition())
+    if (t != never_type && !types[t].condition())
         d.report(D::err_condition, where(e), {types[t].name});
     check_read(e);
 }
 
 void Checker::statement(StmtId id, bool scope) {
+    if (d.stopped())
+        return;
     poll(req.cancellation);
     auto &s = tree.statements[id];
     auto &info = p.stmt(id);
@@ -135,10 +130,8 @@ void Checker::statement(StmtId id, bool scope) {
             break;
         }
         if (marked) {
-            if (s.expr)
-                expression(s.expr, result);
-            if (!s.expr || tree.exprs[s.expr].kind != Expr::Symbol ||
-                p.expr(s.expr).symbol != marked)
+            expression(s.expr, result);
+            if (tree.exprs[s.expr].kind != Expr::Symbol || p.expr(s.expr).symbol != marked)
                 d.report(D::err_result_return, s.span, {symbols[marked].name})
                     .note(D::note_declaration, symbols[marked].span, {symbols[marked].name});
         } else if (s.expr) {

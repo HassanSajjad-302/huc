@@ -8,6 +8,20 @@ struct Sensor : Device {
     fn [override] value(&self, bias: i32) -> i32 { return 40 + bias; }
 }
 type Slot = fn [virtual] (Device*, i32) -> i32;
+type Exact = fn(Device*, i32) -> i32;
+
+struct Direct {
+    let read: Exact;
+    fn init(&mut self, unused: i32) : read = null {}
+    fn [fieldwise] init(&mut self, read: Exact);
+}
+
+struct Dispatch {
+    let read: Slot;
+    fn [fieldwise] init(&mut self, read: Slot);
+    fn init(&mut self, unused: i32) : read = null {}
+}
+
 fn apply(slot: Slot, d: Device*) -> i32 { return slot(d, 2); }
 fn main() -> i32 {
     let sensor: Sensor = Sensor();
@@ -16,5 +30,7 @@ fn main() -> i32 {
     if (size_of<Slot>() != 4 || slot == null) { return 1; }
     if (apply(slot, &sensor) != 42) { return 2; }
     if (exact(&sensor, 2) != 12) { return 3; }
+    if (Direct(Device::value).read(&sensor, 2) != 12) { return 4; }
+    if (Dispatch(Device::value).read(&sensor, 2) != 42) { return 5; }
     return 0;
 }

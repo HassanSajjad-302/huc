@@ -95,10 +95,28 @@ fn read(p:Row*)->i32 {
     auto b = huc0_analyze(request);
     CHECK(!b.succeeded() && b.revision() == 10);
     auto here = b.sources().find(request.root).value();
-    CHECK(b.symbol_at(here, source.find("Cell"))->kind == SymbolInfo::Kind::Union);
+    CHECK(!b.symbol_at(here, source.find("Cell")));
     CHECK(!b.layout_at(here, source.find("Cell")));
     CHECK(!b.control_flow_at(here, source.find("return")));
     CHECK(a.revision() == 9 && a.sources().text(alias.original) == "high");
+}
+
+TEST(public_invalid_impl_target) {
+    AnalysisRequest r{.root = "edit.huc0"};
+    auto &src = r.overlays[r.root];
+    for (auto declaration : {"type T=i32;", "let mut T:i32;", "struct T;"}) {
+        src = std::string("module edit; ") + declaration + " impl T{}";
+        auto a = huc0_analyze(r);
+        auto file = a.sources().find(r.root).value();
+        CHECK(a.diagnostics().size() == 1);
+        auto &target = a.diagnostics().front();
+        CHECK(target.id == D::err_impl_target && target.span.begin == src.rfind("T"));
+        auto use = a.symbol_at(file, target.span.begin).value();
+        CHECK(!use.is_declaration && use.declaration.begin == src.find("T"));
+        CHECK(target.notes.at(0).id == D::note_declaration);
+        CHECK(target.notes.at(0).span == use.declaration);
+        CHECK(a.references(file, use.declaration.begin).size() == 2);
+    }
 }
 
 TEST(public_instruction_queries) {
@@ -174,4 +192,31 @@ let n:usize = offset_of<c::struct_Event>(.old);
     CHECK(field.kind == SymbolInfo::Kind::Field);
     CHECK(snapshot.sources().text(field.declaration) == "old");
     CHECK(snapshot.references(file, source.find("old")).size() == 2);
+}
+
+TEST(public_init_links) {
+    AnalysisRequest r{.root = "app.huc0"};
+    auto &src = r.overlays[r.root];
+    src = R"(module app;
+struct Item {
+    fn init(&mut self, x:i32);
+    fn init(&mut self, x:i64);
+    let x:i32;
+}
+impl Item {fn init(&mut self, value:i32) : x=value {}}
+impl Item {fn init(&mut self, value:i64) : x=as<i32>(value) {}}
+)";
+    auto a = huc0_analyze(r);
+    CHECK(a.succeeded());
+    auto file = a.sources().find(r.root).value();
+    for (std::string type : {"i32", "i64"}) {
+        auto decl = src.find("init(&mut self, x:" + type);
+        auto definition = src.find("init(&mut self, value:" + type);
+        CHECK(a.symbol_at(file, decl).value().definition.begin == definition);
+        CHECK(a.symbol_at(file, definition).value().declaration.begin == decl);
+        CHECK(a.references(file, decl).size() == 2);
+    }
+    auto local = a.symbol_at(file, src.find("value {}")).value();
+    CHECK(local.declaration.begin == src.find("value:i32"));
+    CHECK(a.references(file, src.find("let x:") + 4).size() == 3);
 }

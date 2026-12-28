@@ -1,7 +1,5 @@
 module examples.expression_arguments;
 
-import1 compiler;
-
 let mut calls: i32 = 0;
 let mut drops: i32 = 0;
 
@@ -25,21 +23,21 @@ struct Token {
     }
 }
 
-fn bind_value<T: auto>(value: T, name: compiler::Text) -> compiler::Code {
-    return compiler::local("let " + name + ": auto = " + compiler::expr(value) + ";");
+fn bind_value<T: auto>(value: T, name: meta::Text) -> meta::Code {
+    return meta::local("let " + name + ": auto = " + meta::expr(value) + ";");
 }
 
-fn forward<T: auto>(value: T, name: compiler::Text) -> compiler::Code {
+fn forward<T: auto>(value: T, name: meta::Text) -> meta::Code {
     return bind_value(value, name);
 }
 
-fn expression_text<T: auto>(value: T) -> compiler::Text {
-    return compiler::expr(value);
+fn expression_text<T: auto>(value: T) -> meta::Text {
+    return meta::expr(value);
 }
 
-fn with_owned<T: auto>(value: T) -> compiler::Code {
-    return compiler::around(
-        "{ let mut owned: auto = " + compiler::expr(value) + ";",
+fn with_owned<T: auto>(value: T) -> meta::Code {
+    return meta::around(
+        "{ let mut owned: auto = " + meta::expr(value) + ";",
         "}",
     );
 }
@@ -47,7 +45,7 @@ fn with_owned<T: auto>(value: T) -> compiler::Code {
 // The same i32 parameter can receive either binding kind in a compiler call.
 // Its ordinary runtime definition takes the value branch.
 fn increase(value: i32) -> i32 {
-    if1 (compiler::is_expr_param(value)) {
+    if1 (meta::is_expr_param(value)) {
         return -1;
     } else {
         return value + 1;
@@ -64,7 +62,7 @@ fn local_value<>() -> i32 {
 }
 
 fn mixed_bindings<>(first: i32, second: i32) -> bool {
-    return compiler::is_expr_param(first) && !compiler::is_expr_param(second);
+    return meta::is_expr_param(first) && !meta::is_expr_param(second);
 }
 
 struct Count {
@@ -79,7 +77,7 @@ struct Count {
 }
 
 fn read_or_describe<T: auto>(value: T) -> i32 {
-    if1 (compiler::is_expr_param(value)) {
+    if1 (meta::is_expr_param(value)) {
         return -1;
     } else {
         return value.read();
@@ -89,7 +87,7 @@ fn read_or_describe<T: auto>(value: T) -> i32 {
 // Expected exit status: 0. Capture never calls next or constructs Token.
 fn main() -> i32 {
     // Runtime globals count as runtime inputs, just like locals and parameters.
-    let1 pending: compiler::Code = forward(next(calls), "first");
+    let1 pending: meta::Code = forward(next(calls), "first");
     #pending;
     if (first != 1 || calls != 1) {
         return 1;
@@ -130,17 +128,17 @@ fn main() -> i32 {
 
     // No ordinary runtime call requests identity<i32>; the inserted text does.
     // Its concrete function name must resolve and have a definition in HUC0.
-    let1 family_call: compiler::Text = expression_text(identity(number));
-    #compiler::local("let echoed: i32 = " + family_call + ";");
+    let1 family_call: meta::Text = expression_text(identity(number));
+    #meta::local("let echoed: i32 = " + family_call + ";");
     if (echoed != 7) {
         return 8;
     }
 
     // Text uses insertion-site lookup, not the original declaration binding.
-    let1 source: compiler::Text = expression_text(number);
+    let1 source: meta::Text = expression_text(number);
     {
         let number: i32 = 9;
-        #compiler::local("let rebound: i32 = " + source + ";");
+        #meta::local("let rebound: i32 = " + source + ";");
         if (rebound != 9) {
             return 3;
         }

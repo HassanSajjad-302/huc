@@ -131,7 +131,6 @@ std::string name(const Program &p, const Place &place) {
 } // namespace
 
 bool check(Body &body, const Program &p, Diagnostics &diags) {
-    auto before = diags.error_count();
     solve(body);
     std::multimap<PlaceId, Span> conflicts;
     std::set<std::pair<PlaceId, Span>> invalid_stores;
@@ -190,6 +189,8 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                                 {name(p, slot)})
                         .note(D::note_moved, op.related, {name(p, slot)});
             }
+            if (diags.stopped())
+                return false;
             effect(body, op, state);
         }
         if (bb.end.kind == End::Fallthrough) {
@@ -198,10 +199,11 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                          {f.name, p.types[f.type].signature.result == front::never_type
                                       ? "terminating"
                                       : "returning a value"});
+            return false;
         }
     }
     body.stage = Stage::Checked;
-    return before == diags.error_count();
+    return true;
 }
 
 void elaborate(Body &body, const Program &p) {

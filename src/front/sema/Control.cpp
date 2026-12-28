@@ -17,22 +17,21 @@ void Checker::collect_labels(StmtId block) {
             auto [it, inserted] = scope.labels.try_emplace(name.text);
             if (!inserted) {
                 duplicate(name, it->second.symbol);
-            } else {
-                for (auto parent = std::next(scopes.rbegin()); parent != scopes.rend(); ++parent) {
-                    auto outer = parent->labels.find(name.text);
-                    if (outer != parent->labels.end()) {
-                        d.report(D::err_label_shadow, name.span, {name.text})
-                            .note(D::note_declaration, symbols[outer->second.symbol].span,
-                                  {name.text});
-                        break;
-                    }
-                }
-                auto sym = symbols.add({SymbolKind::Label, name.text,
-                                        symbols[function].qualified + "::" + name.text, name.span,
-                                        void_type, module});
-                p.references.push_back({name.span, sym, true});
-                it->second = {id, sym, scope.declarations.size()};
+                return;
             }
+            for (auto parent = std::next(scopes.rbegin()); parent != scopes.rend(); ++parent) {
+                auto outer = parent->labels.find(name.text);
+                if (outer != parent->labels.end()) {
+                    d.report(D::err_label_shadow, name.span, {name.text})
+                        .note(D::note_declaration, symbols[outer->second.symbol].span, {name.text});
+                    return;
+                }
+            }
+            auto sym = symbols.add({SymbolKind::Label, name.text,
+                                    symbols[function].qualified + "::" + name.text, name.span,
+                                    void_type, module});
+            p.references.push_back({name.span, sym, true});
+            it->second = {id, sym, scope.declarations.size()};
         }
         if (s.kind == Stmt::Binding)
             scope.declarations.push_back(s.binding);
@@ -88,9 +87,10 @@ void Checker::switch_statement(StmtId id) {
     auto type = expression(s.expr);
     check_read(s.expr);
     auto &t = types[type];
-    const bool selector = t.kind == Kind::Integer || t.kind == Kind::Bool || t.kind == Kind::Enum;
-    if (!selector && type != error_type)
+    if (t.kind != Kind::Integer && t.kind != Kind::Bool && t.kind != Kind::Enum) {
         d.report(D::err_object_type, where(s.expr), {t.name, "a switch selector"});
+        return;
+    }
 
     std::map<uint64_t, Span> covered;
     auto case_value = [&](ExprId e) -> std::optional<uint64_t> {
@@ -107,11 +107,8 @@ void Checker::switch_statement(StmtId id) {
                 }
                 if (t.kind == Kind::Integer && decl.foreign) {
                     if (auto n = exact(e)) {
-                        auto before = d.error_count();
                         expression(e, type);
-                        if (before == d.error_count())
-                            return n->low_bits() & t.mask();
-                        return {};
+                        return n->low_bits() & t.mask();
                     }
                 }
             }
@@ -140,32 +137,28 @@ void Checker::switch_statement(StmtId id) {
             return t.name + "::" + symbols[t.enumerators.at(value)].name;
         return Integer::from_bits(value, t.size * 8, t.is_signed).str();
     };
-    bool complete = false, valid = selector;
+    bool complete = false;
     for (auto &arm : s.arms) {
         auto &h = info.arms.emplace_back();
         h.attrs = attributes(arm.attributes, On::Branch);
         complete |= arm.values.empty();
-        if (selector) {
-            for (auto e : arm.values) {
-                poll(req.cancellation);
-                auto bits = case_value(e);
-                if (!bits) {
-                    valid = false;
-                    continue;
-                }
-                auto [first, fresh] = covered.emplace(*bits, where(e));
-                if (!fresh) {
-                    auto name = show(*bits);
-                    d.report(D::err_duplicate_case, where(e), {name})
-                        .note(D::note_case, first->second, {name});
-                    valid = false;
-                }
-                h.values.push_back(*bits);
+        for (auto e : arm.values) {
+            poll(req.cancellation);
+            auto bits = case_value(e);
+            if (!bits)
+                return;
+            auto [first, fresh] = covered.emplace(*bits, where(e));
+            if (!fresh) {
+                auto name = show(*bits);
+                d.report(D::err_duplicate_case, where(e), {name})
+                    .note(D::note_case, first->second, {name});
+                return;
             }
+            h.values.push_back(*bits);
         }
         statement(arm.body);
     }
-    if (!valid || complete)
+    if (complete)
         return;
     auto missing = [&](uint64_t value) {
         auto keyword = s.span;

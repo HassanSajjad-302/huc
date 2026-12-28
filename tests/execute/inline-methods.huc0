@@ -1,0 +1,49 @@
+module native.inline_methods;
+
+let k: i32 = 1;
+let mut drops: i32;
+
+struct Box {
+    fn shifted(&self, k: i32) -> Box { return Box(self.bits << k); }
+    fn copy(&self) -> Box { return Box(self.bits); }
+    fn drop(&mut self) -> void { drops += self.read(); }
+
+    let bits: i32;
+    fn [fieldwise] init(&mut self, bits: i32);
+    fn read(&self) -> i32 { return self.bits; }
+}
+
+struct [virtual] Part {
+    fn [virtual] read(&self) -> i32 { return self.value; }
+    let bytes: usize;
+    fn init(&mut self) : bytes = Part::width() { self.value = 9; }
+    let mut value: i32;
+    fn width() -> usize { return size_of<Part>(); }
+}
+
+enum Parity : u8 { even, odd }
+impl Parity {
+    fn is_odd(&self, n: u32) -> bool;
+    fn is_even(&self, n: u32) -> bool {
+        return n == 0 ? true : self.is_odd(n - 1);
+    }
+}
+impl Parity {
+    fn is_odd(&self, n: u32) -> bool {
+        return n == 0 ? false : self.is_even(n - 1);
+    }
+}
+
+fn main() -> i32 {
+    {
+        let first: Box = Box(1);
+        let shifted: Box = first.shifted(3);
+        let other: Box = copy shifted;
+        if (other.bits != 8) { return 1; }
+    }
+    if (drops != 17) { return 2; }
+    let part: Part = Part();
+    if (part.bytes != size_of<Part>() || part.read() != 9) { return 3; }
+    if (!Parity::even.is_even(6) || !Parity::odd.is_odd(7)) { return 4; }
+    return 0;
+}

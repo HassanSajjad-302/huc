@@ -1,4 +1,5 @@
 #include "huc/front/Program.h"
+#include <algorithm>
 #include <sstream>
 
 namespace huc::front {
@@ -93,7 +94,7 @@ TypeId Types::enumeration(std::string name, SymbolId declaration, TypeId repr) {
     t.element = repr;
     t.declaration = declaration;
     t.is_signed = r.is_signed;
-    t.sealed = true;
+    t.complete = false;
     return data_.add(std::move(t));
 }
 bool Types::bit_castable(TypeId id) const {
@@ -102,16 +103,18 @@ bool Types::bit_castable(TypeId id) const {
     return (*this)[id].numeric();
 }
 bool Types::derived(TypeId type, TypeId base) const {
-    for (auto t = type; t; t = (*this)[t].base)
+    for (auto t = type; t; t = (*this)[t].base) {
         if (t == base)
             return true;
+        // A field default can name its own pointer type before its
+        // structure closes, but cannot yet convert it to a base pointer.
+        if (!(*this)[t].complete)
+            return false;
+    }
     return false;
 }
-bool Types::matches(TypeId a, TypeId b) const {
-    return a == b || a == error_type || b == error_type;
-}
 int Types::rank(TypeId a, TypeId b) const {
-    if (matches(a, b) || a == never_type)
+    if (a == b || a == never_type)
         return 0;
     auto &from = (*this)[a];
     auto &to = (*this)[b];
@@ -135,8 +138,6 @@ TypeId Types::common(TypeId a, TypeId b) {
         return a;
     if (a == never_type)
         return b;
-    if (a == error_type || b == error_type)
-        return error_type;
     auto &l = (*this)[a];
     auto &r = (*this)[b];
     if (rank(b, a) >= 0)

@@ -148,6 +148,20 @@ module state rules in section
 [1.8.1](huc1-specification.md#181-isolated-compiler-state-and-ordered-imports)
 at the declaration or selected use.
 
+The built-in [`meta` namespace](huc1-specification.md#21-bootstrap-boundary)
+is in scope before any import of a HUC1 file. Report these conflicts:
+
+- `module meta;` and `module meta.tools;` give
+  [err-reserved-name](../huc0/diagnostics.md#err-reserved-name).
+- A top-level `struct meta` in a HUC1 file gives the same error.
+- `import meta;` in a HUC1 file gives
+  [err-builtin-import](#err-builtin-import).
+- `import app.meta;` in a HUC1 file gives
+  [err-import-alias](../huc0/diagnostics.md#err-import-alias). Suggest a
+  different alias, such as `import app.meta as tools;`.
+
+A local variable named `meta` is valid. HUC1 imports only HUC1 files.
+
 ### err-phase-keyword
 
 > unsupported phase spelling '{token}'
@@ -160,8 +174,29 @@ A keyword after a member separator follows the member grammar.
 > '{module}' is unavailable for {use} through this import
 
 A retained runtime reference needs an ordinary import. `import1` grants
-compiler-only access and cannot be re-exported with `pub`. The compiler module
-itself uses `import1 compiler;`.
+compiler-only access to a user module and cannot be re-exported with
+`pub`. A compiler operation such as `meta::allocate` left in runtime
+code gives [err-phase-escape](#err-phase-escape).
+
+**Notes** [note-import](../huc0/diagnostics.md#note-import)
+
+### err-builtin-import
+
+> module '{module}' is built in and needs no import
+
+A HUC1 file imports `meta`, with any import form or alias. Suggest removing
+the line. Every HUC1 file can use
+[`meta::`](huc1-specification.md#21-bootstrap-boundary) without it.
+
+### err-huc0-import
+
+> module '{module}' needs '{required}', but only '{found}' exists
+
+For `import app.io;`, search all roots for `app/io.huc1`. Report this
+error only if that search fails and a root supplies `app/io.huc0`.
+The same rule applies to `import1` and `pub import`. A HUC1 version of
+the module needs HUC1 versions of its imports too. If neither file
+exists, use [err-module-not-found](../huc0/diagnostics.md#err-module-not-found).
 
 **Notes** [note-import](../huc0/diagnostics.md#note-import)
 
@@ -219,7 +254,7 @@ test inside the executing body.
 > compiler-only '{item}' cannot survive in runtime code
 
 A retained function signature, field, value or operation requires compiler
-facilities. This includes keeping `compiler::allocate` in runtime code. Select
+facilities. This includes keeping `meta::allocate` in runtime code. Select
 a separate program-mode implementation.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
@@ -240,7 +275,7 @@ explicit text builder may produce suitable source instead.
 > standalone '@' item must produce void or never, found '{type}'
 
 An `@` statement must complete a check or another compiler action. For a
-builder returning `compiler::Code`, use `#builder();` to insert its output.
+builder returning `meta::Code`, use `#builder();` to insert its output.
 Use other values in initializers.
 
 ### err-phase-assignment
@@ -448,10 +483,13 @@ specialization. An impl cannot introduce a specialization.
 
 ### err-late-impl
 
-> 'impl' appears after an affected request for '{type}'
+> 'impl' appears after preparation of '{type}' began
 
-An applicable generic impl was declared after its point of call. Move the
-block before the earliest affected request.
+Move the generic `impl` below the definition it extends and above the
+first use that starts preparing a type from that definition. A pointer
+to `Arena<Node>` only selects it. A field of that type, member lookup
+or a query such as `is_copyable<Arena<Node>>()` starts preparation.
+Point to that first use, including when it occurs in compiler code.
 
 **Notes** [note-specialization](#note-specialization)
 
@@ -486,20 +524,38 @@ ordinary declaration with `if1` instead.
 
 > '{operation}' requires '{type}' to be complete at this request
 
-A type query or member operation needs facts absent from its applicable
-completion context. Check each request even if a previous specialization
-succeeded. A pointer can be complete while the pointee is incomplete.
+A query or member operation needs facts absent at this use. A pointer
+can be complete while the pointee is incomplete. Check the supplied C
+view at every request, even when another request prepared the body.
+An early copyability or relocatability query on a native type requires
+that type to complete.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
 
-### err-completion-cycle
+### err-early-answer
 
-> completing '{type}' depends on its own unfinished {property}
+> '{query}' returned {early} before '{type}' was complete, but the result is
+> {actual}
 
-A selected phase condition needs the very property being determined. For
-example, a query for `is_copyable<Node>()` inside the unfinished `Node` cannot
-decide whether to declare its copy. Show the dependency chain.
+At completion, an early answer to `is_copyable` or `is_relocatable`
+disagrees with the type. Show the query and the cause, including the
+field path, for example `Entry.value → Json.file → File`. Where legal,
+suggest `[nocopy]` or `[norelocate]` on the definition and its forwards.
+An abstract base with a fieldwise copy cannot take `[nocopy]`.
+
+**Notes** [note-dependency](#note-dependency),
+[note-specialization](#note-specialization)
+
+### err-variable-cycle
+
+> global '{name}' depends on itself through {chain}
+
+The initializers of distinct generic globals directly name one another.
+Show the chain, such as `ring<0> → ring<1> → ring<0>`. A global can form
+its own [self-link](huc1-specification.md#585-constant-initializers).
+For early reads through calls see
+[warn-global-order](../huc0/diagnostics.md#warn-global-order).
 
 **Notes** [note-dependency](#note-dependency),
 [note-specialization](#note-specialization)
@@ -536,7 +592,7 @@ text. `mut` on the parameter creates no value slot.
 
 ### err-expr-query
 
-> 'compiler::is_expr_param' requires a parameter of the current function
+> 'meta::is_expr_param' requires a parameter of the current function
 
 The argument is a local, literal, member access or another expression.
 Parentheses around the parameter are allowed. During preparation the query
@@ -544,10 +600,10 @@ exposes only the binding kind.
 
 ### err-expr-text
 
-> 'compiler::expr' requires an expression-bound parameter
+> 'meta::expr' requires an expression-bound parameter
 
-A value parameter or arbitrary expression is passed to `compiler::expr`. Use
-`if1 (compiler::is_expr_param(x))` to select the appropriate branch. The text
+A value parameter or arbitrary expression is passed to `meta::expr`. Use
+`if1 (meta::is_expr_param(x))` to select the appropriate branch. The text
 is available during execution.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
@@ -556,14 +612,14 @@ is available during execution.
 
 > '{operation}' expects {count} compile-time text arguments
 
-A code constructor, module action or `compiler::error` receives the wrong
-argument count or kind. Use a string literal or `compiler::Text`.
+A code constructor, module action or `meta::error` receives the wrong
+argument count or kind. Use a string literal or `meta::Text`.
 
 ### err-insertion-type
 
-> '#' expects compiler::Code, found '{type}'
+> '#' expects meta::Code, found '{type}'
 
-A builder returns plain text or a runtime value. Use `compiler::local(text)`
+A builder returns plain text or a runtime value. Use `meta::local(text)`
 to construct local code, then insert it in a statement.
 
 **Notes** [note-insertion](#note-insertion)
@@ -615,8 +671,10 @@ under an appropriate mode guard.
 
 > processing 'module_before' output cannot generate more module output
 
-A before-fragment generates a second module action, including through a nested
-request. Move that request outside the before-fragment.
+Processing code placed by `meta::module_before` generates more module code.
+Move the second action outside the placed code. The restriction ends when
+processing finishes. A generic body queued there may generate module code
+when it runs at file end.
 
 **Notes** [note-insertion](#note-insertion)
 
@@ -635,7 +693,7 @@ helpers in the owning file's namespace.
 
 > '{name}' is not visible until the requesting declaration is complete
 
-A function calls a helper it queued with `compiler::module`. Supply a forward
+A function calls a helper it queued with `meta::module`. Supply a forward
 declaration first or publish an eligible declaration with `module_before`.
 
 **Notes** [note-insertion](#note-insertion)
@@ -721,9 +779,9 @@ needs more type information.
 
 > inferring field '{field}' requires the unfinished layout of '{type}'
 
-A field's type must be available while the containing structure is incomplete.
-A default such as `size_of<Parser>()` already has type `usize` even when the
-value must wait.
+A field's type must be available while the containing structure is
+incomplete. Even if the type can be inferred as `usize`, a field default
+cannot measure its own structure. Use an `init` entry for that query.
 
 **Notes** [note-dependency](#note-dependency)
 
@@ -751,12 +809,11 @@ the resulting range in the selected specialization.
 
 > '{query}' requires a complete runtime type at this point
 
-A property query has a non-runtime operand or the compiler needs a
-query result before the type completes. A pointer property needs the
-pointer's own completion. A query in an ordinary expression may
-wait for a declared HUC structure or union to complete. This includes a
-[field offset](huc1-specification.md#field-offsets). For a generic
-request that supplies an incomplete view, see
+A query has an ineligible operand or needs a complete type here.
+The size of a pointer is available even if the pointee is incomplete.
+Only `is_copyable` and `is_relocatable` can use an unfinished native
+record. A [field offset](huc1-specification.md#field-offsets) needs
+the whole layout. For an incomplete C view supplied to a generic, see
 [err-completion-context](#err-completion-context).
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
@@ -780,9 +837,10 @@ typed expression first. A valid operand is inspected without moving its value.
 
 > invalid forward declaration for '{family}' because {reason}
 
-Only eligible primary families may be forwarded. Do not forward a generic
-variable or a specialization. Keep defaults on the first declaration and
-provide the selected definition before its request.
+Only function and structure primaries may be forwarded. Keep defaults on
+the first declaration. A structure family forward has no attributes,
+including generated ones. Repeat
+`callconv` on a generic function forward if present.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -790,8 +848,12 @@ provide the selected definition before its request.
 
 > definition of '{name}' is unavailable at the request for '{specialization}'
 
-A body needs another specialization while only its forward is visible. Arrange
-for both definitions before the first request that needs them.
+A compiler call needs the selected definition at the call. A runtime
+call can use a matching forward if the definition follows in the same
+file. A generic type needs its definition when preparation starts.
+For a query in a container, show the field that requested the
+container and the query that needs the element's definition. See
+[the `Panel` example](declarations-and-preparation.md#52-recursive-values-behind-a-pointer).
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
@@ -878,7 +940,7 @@ field may use a boolean binder.
 
 > '{name}' cannot supply a permission here
 
-`mut<name>` and `compiler::is_writable(name)` require a suitable pointer
+`mut<name>` and `meta::is_writable(name)` require a suitable pointer
 parameter of the same function or a borrowed receiver. A binding's `mut` alone
 and a chain of dependent permissions are ineligible.
 
@@ -991,14 +1053,14 @@ conversion has no implicit membership test.
 
 > {message}
 
-Execution reaches `compiler::error(message)`. Preserve the supplied text
+Execution reaches `meta::error(message)`. Preserve the supplied text
 exactly, even if it contains braces or looks like a diagnostic code. Point to
 the call and its request. Failure in a selected specialization never tries a
 different candidate.
 
 ```huc
 if1 (Count > 64) {
-    @compiler::error("expected at most 64 entries");
+    @meta::error("expected at most 64 entries");
 }
 ```
 
@@ -1020,7 +1082,7 @@ not trigger the diagnostic.
 
 A function named `panic` follows its own definition. For example,
 `@panic()` can return 7. An executed foreign call gives
-[err-eval-body](#err-eval-body), and a reached `compiler::error` gives
+[err-eval-body](#err-eval-body), and a reached `meta::error` gives
 [err-user](#err-user).
 
 **Notes** [note-evaluation](#note-evaluation)
@@ -1402,7 +1464,7 @@ zero-length allocation.
 > cannot deallocate storage while element {index} is live
 
 A compiler allocation still contains a live value. A copied Basic element
-remains live too. End each such slot before `compiler::deallocate`.
+remains live too. End each such slot before `meta::deallocate`.
 
 **Notes** [note-allocation](#note-allocation),
 [note-evaluation](#note-evaluation)
@@ -1438,7 +1500,9 @@ same declaration can contribute different origins.
 > while preparing '{specialization}'
 
 Identify the family and actual bindings at the request that selected this
-body.
+body. For a queued body, show the request that first queued it and follow
+its callers back to the original use. For `copy`, `drop` and virtual methods
+start with the first runtime use that needed the structure's definition.
 
 ### note-insertion
 

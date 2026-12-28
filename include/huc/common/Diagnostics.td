@@ -223,9 +223,6 @@ def err_import_alias : Error<
 def err_import_cycle : Error<
     "import of '{module}' closes a cycle",
     [note_import]>;
-def err_dependency_failed : Error<
-    "cannot load '{module}' because a dependency failed",
-    [note_import]>;
 def err_module_hidden : Error<
     "module '{module}' is not visible here",
     [note_import]>;
@@ -817,6 +814,11 @@ def err_phase_keyword : Error<
 def err_phase_import : Error<
     "'{module}' is unavailable for {use} through this import",
     [note_import]>;
+def err_builtin_import : Error<
+    "module '{module}' is built in and needs no import">;
+def err_huc0_import : Error<
+    "module '{module}' needs '{required}', but only '{found}' exists",
+    [note_import]>;
 def err_namespace_owner : Error<
     "'{module}' belongs to a different source file",
     [note_import]>;
@@ -903,7 +905,7 @@ def err_generic_impl : Error<
     "'impl' for '{family}' does not match a declared family header",
     [note_declaration]>;
 def err_late_impl : Error<
-    "'impl' appears after an affected request for '{type}'",
+    "'impl' appears after preparation of '{type}' began",
     [note_specialization]>;
 def err_generic_let_header : Error<
     "generic variable '{name}' needs a plain header and a selection block">;
@@ -916,8 +918,11 @@ def err_generic_let_insertion : Error<
 def err_completion_context : Error<
     "'{operation}' requires '{type}' to be complete at this request",
     [note_declaration, note_specialization]>;
-def err_completion_cycle : Error<
-    "completing '{type}' depends on its own unfinished {property}",
+def err_early_answer : Error<
+    "'{query}' returned {early} before '{type}' was complete, but the result is {actual}",
+    [note_dependency, note_specialization]>;
+def err_variable_cycle : Error<
+    "global '{name}' depends on itself through {chain}",
     [note_dependency, note_specialization]>;
 }
 
@@ -930,14 +935,14 @@ def err_expr_value : Error<
     "'{name}' describes an expression and cannot be used as a value",
     [note_declaration, note_evaluation]>;
 def err_expr_query : Error<
-    "'compiler::is_expr_param' requires a parameter of the current function">;
+    "'meta::is_expr_param' requires a parameter of the current function">;
 def err_expr_text : Error<
-    "'compiler::expr' requires an expression-bound parameter",
+    "'meta::expr' requires an expression-bound parameter",
     [note_declaration]>;
 def err_text_argument : Error<
     "'{operation}' expects {count} compile-time text arguments">;
 def err_insertion_type : Error<
-    "'#' expects compiler::Code, found '{type}'",
+    "'#' expects meta::Code, found '{type}'",
     [note_insertion]>;
 def err_insertion_context : Error<
     "generated {item} cannot appear in {context}",

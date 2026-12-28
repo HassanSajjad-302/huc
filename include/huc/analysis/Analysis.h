@@ -21,7 +21,7 @@ struct SymbolInfo {
     };
     std::string name;
     std::string qualified;
-    std::string type;
+    std::string type; // Empty for a label and for a C type that HUC cannot express.
     Span declaration;
     Span definition;
     Kind kind = Kind::Unknown;

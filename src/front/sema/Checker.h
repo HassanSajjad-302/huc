@@ -1,7 +1,6 @@
 #pragma once
 #include "huc/common/Numbers.h"
 #include "huc/front/Check.h"
-#include <functional>
 
 namespace huc::front {
 enum class On {
@@ -50,13 +49,10 @@ class Checker {
     std::vector<StmtId> loops;
     unsigned nesting = 0;
     std::vector<Scope> scopes;
-    std::vector<std::function<void()>> pending;
     std::map<std::tuple<foreign::UnitId, std::string, foreign::TypeId>, SymbolId> imported;
     std::map<std::string, TypeId> c_records;
     std::map<std::string, SymbolId> exports;
-    std::map<TypeId, unsigned> layouts;
     std::vector<SymbolId> forwards;
-    std::vector<SymbolId> constructors;
     std::map<ExprId, std::optional<Integer>> integers;
     struct NameBinding {
         SymbolId symbol;
@@ -95,36 +91,36 @@ class Checker {
     Attributes attributes(const syntax::Attributes &, On);
     SymbolId declare(DeclId, SymbolKind, TypeId type = {}, TypeId container = {});
     void bind(DeclId, SymbolId);
+    void record_type_use(Span, TypeId);
     void duplicate(syntax::Name name, SymbolId prev);
     void refer(Span, SymbolId);
-    SymbolId lookup(const syntax::Path &, bool report = true, TypeId *qualifier = nullptr);
+    SymbolId lookup(const syntax::Path &, TypeId *qualifier = nullptr);
     NameBinding resolve_name(ExprId);
-    SymbolId foreign_name(const syntax::Name &, bool report);
+    SymbolId foreign_name(const syntax::Name &);
     TypeId foreign_type(foreign::TypeId);
-    TypeId type(syntax::TypeId);
+    TypeId type(syntax::TypeId, std::string_view inline_field = {});
     void structure(DeclId);
     void enumeration(DeclId);
     std::optional<Integer> literal_value(ExprId);
     void collect_labels(StmtId);
     void jump(StmtId);
     void switch_statement(StmtId);
-    void resolve_offset(ExprId, TypeId, foreign::Position);
+    void resolve_offset(ExprId, TypeId);
     void add_field(DeclId);
     void add_function(DeclId, bool in_impl = false);
     void check_override(SymbolId, SymbolId);
-    void check_body(SymbolId);
+    void check_function(DeclId, size_t preceding_fields);
+    void check_init(SymbolId, size_t preceding_fields);
     void finish_init(SymbolId);
     void check_variable(DeclId, bool global = false);
     void statement(StmtId, bool scope = true);
     SymbolId result_local() const;
     void local(SymbolId);
     void check_default(TypeId, Span, bool base = false);
-    bool require_c_layout(const Type &, foreign::Position, Span, std::string_view use);
-    void require_object(TypeId, Span, std::string use, bool allow_abstract = false);
-    bool layout(TypeId, Span, bool require);
+    bool require_object(TypeId, Span, std::string_view use, bool allow_abstract = false);
+    TypeId array_type(TypeId, uint64_t count, Span);
     void layout_record(TypeId);
-    void check_projections();
-    void finish_assignments();
+    void check_projection(ExprId);
     bool runs_init(TypeId, ExprId) const;
     foreign::TypeId representation(TypeId);
     bool c_signature(TypeId, bool behind_pointer = false) const;
@@ -157,7 +153,6 @@ class Checker {
     TypeId array_hint(ExprId);
     int argument_rank(ExprId, TypeId);
     void check_arguments(ExprId, TypeId, size_t skip);
-    void prepare_argument(ExprId);
     SymbolId register_function(DeclId, TypeId, Attributes, bool);
     void validate_signature(TypeId, Span);
     void check_old(ExprId, Guarded, ExprId, unsigned = 0);

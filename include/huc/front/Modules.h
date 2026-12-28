@@ -17,10 +17,9 @@ struct Import {
 // A module owns its import environment. IDs are local to the current graph.
 // Records on disk identify another module by its canonical name, never by ID.
 struct Module {
-    enum State { Loading, Loaded, Failed };
     std::string name;
     syntax::File syntax;
-    State state = Loading;
+    bool loading = true;
     std::vector<Import> imports;
     std::set<std::string> visible;
     std::map<std::string, std::string, std::less<>> aliases;

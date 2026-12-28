@@ -19,16 +19,20 @@ On on(Decl::Kind k) {
 } // namespace
 
 SymbolId Checker::register_function(DeclId key, TypeId signature, Attributes attrs, bool impl) {
+    if (d.stopped())
+        return {};
     auto &decl = tree.decls[key];
     auto &name = decl.name;
     SymbolId prior;
     if (owner) {
         auto &t = types[owner];
         if (decl.kind == Decl::Constructor) {
+            auto &params = types[signature].signature.parameters;
             for (auto init : t.constructors)
-                if (types[symbols[init].type].signature.parameters ==
-                    types[signature].signature.parameters)
+                if (types[symbols[init].type].signature.parameters == params) {
                     prior = init;
+                    break;
+                }
         } else if (decl.kind == Decl::Copy)
             prior = t.copy;
         else if (decl.kind == Decl::Drop)
@@ -49,21 +53,22 @@ SymbolId Checker::register_function(DeclId key, TypeId signature, Attributes att
     if (prior) {
         auto &s = symbols[prior];
         if (s.kind != SymbolKind::Function || s.module != module || s.definition ||
-            (owner && !impl)) {
+            (owner && (!impl || decl.forward))) {
             duplicate(name, prior);
             return {};
         }
         auto mismatch = [&](std::string part) {
             d.report(D::err_forward_mismatch, name.span, {s.name, part})
                 .note(D::note_declaration, s.span, {s.name});
+            return SymbolId{};
         };
         if (s.type != signature || decl.receiver != s.receiver)
-            mismatch("signature");
+            return mismatch("signature");
         if (s.published != decl.published)
-            mismatch("visibility");
+            return mismatch("visibility");
         if (s.attrs.exported != attrs.exported || s.attrs.virtual_ != attrs.virtual_ ||
             s.attrs.override_ != attrs.override_ || s.attrs.kernel != attrs.kernel)
-            mismatch("attributes");
+            return mismatch("attributes");
         bind(key, prior);
         if (complete) {
             s.definition = key;
@@ -110,12 +115,12 @@ SymbolId Checker::register_function(DeclId key, TypeId signature, Attributes att
     if (!owner && module == p.graph.root && space == p.graph.root_name && s.name == "main") {
         p.entry = id;
         auto &sig = types[signature].signature;
-        if (!sig.parameters.empty() || sig.result != i32_type ||
-            attrs.calling != Convention::Native || attrs.kernel)
+        if (!sig.parameters.empty() || sig.result != i32_type || attrs.calling == Convention::C ||
+            attrs.kernel)
             d.report(D::err_entry_point, s.span, {space});
     }
     if (attrs.exported) {
-        if (attrs.calling != Convention::C || owner || s.name == "main")
+        if (attrs.calling == Convention::Native || owner || s.name == "main")
             d.report(D::err_export, name.span,
                      {name.text, "requires a free callconv(c) function other than main"});
         if (auto [prev, ok] = exports.emplace(name.text, id); !ok)
@@ -130,20 +135,20 @@ void Checker::check_exports() {
         auto &fn = symbols[id];
         if (c.keyword(name)) {
             d.report(D::err_export, fn.span, {name, "the name is a C keyword"});
-            continue;
+            return;
         }
         for (auto &decl : c.external(name)) {
             if (!decl.function || decl.definition) {
                 d.report(D::err_export, fn.span,
                          {name, "the C symbol is already defined or names an object"})
                     .note(D::note_declaration, decl.declaration, {name});
-                break;
+                return;
             }
             auto sig = foreign_type(decl.type);
             if (sig != fn.type || decl.no_return) {
                 d.report(D::err_c_prototype, decl.declaration, {name, "signature"})
                     .note(D::note_declaration, fn.span, {name});
-                break;
+                return;
             }
         }
     }
@@ -194,7 +199,11 @@ void Checker::check_override(SymbolId id, SymbolId inherited) {
 void Checker::add_function(DeclId key, bool in_impl) {
     auto &decl = tree.decls[key];
     auto a = attributes(decl.attributes, on(decl.kind));
-    if (in_impl && types[owner].kind == Kind::Enum &&
+    if (a.fieldwise && (!decl.forward || in_impl)) {
+        d.report(D::err_fieldwise_form, decl.name.span, {decl.name.text});
+        return;
+    }
+    if (in_impl && (types[owner].kind == Kind::Enum || decl.forward) &&
         (lifecycle(decl.kind) || a.virtual_ || a.abstract || a.override_)) {
         d.report(D::err_impl_member, decl.name.span, {decl.name.text});
         return;
@@ -202,10 +211,6 @@ void Checker::add_function(DeclId key, bool in_impl) {
     bool forward = decl.forward && !a.abstract && !a.fieldwise;
     if (a.abstract && !decl.forward)
         d.report(D::err_abstract_body, decl.name.span, {decl.name.text});
-    if (a.fieldwise && (!decl.forward || in_impl))
-        d.report(D::err_fieldwise_form, decl.name.span, {decl.name.text});
-    if (in_impl && decl.forward)
-        d.report(D::err_impl_member, decl.name.span, {decl.name.text});
     if (forward)
         for (auto &attr : decl.attributes) {
             auto &n = attr.name.text;
@@ -245,7 +250,6 @@ void Checker::add_function(DeclId key, bool in_impl) {
         return;
     auto &f = symbols[id];
     function = id;
-    scopes.emplace_back();
     f.params.clear();
     for (size_t i = 0; i < decl.members.size(); ++i) {
         auto param = decl.members[i];
@@ -258,83 +262,101 @@ void Checker::add_function(DeclId key, bool in_impl) {
             d.report(D::err_forward_attribute, v.span, {v.attributes.front().name.text});
         if (s.attrs.noalias && !types[ty].pointer())
             d.report(D::err_attribute_target, s.span, {"noalias", "a non-pointer parameter"});
-        local(sym);
         f.params.push_back(sym);
-        if (!forward && !s.borrowed())
-            require_object(ty, s.span, "parameter");
     }
-    if (!forward && sig.result != void_type && sig.result != never_type)
-        require_object(sig.result, f.span, "function result",
-                       decl.kind == Decl::Copy && a.fieldwise);
-    if (!forward && decl.kind == Decl::Constructor)
-        constructors.push_back(id);
-    if (!forward)
-        check_body(id);
+    function = {};
+    if (!owner || in_impl)
+        check_function(key, owner ? types[owner].fields.size() : 0);
+}
+
+void Checker::check_function(DeclId key, size_t preceding_fields) {
+    auto id = p.binding(key);
+    if (!id)
+        return;
+    poll(req.cancellation);
+    auto &fn = symbols[id];
+    auto &decl = tree.decls[key];
+    function = id;
+    scopes.emplace_back();
+    for (auto param : fn.params) {
+        local(param);
+        auto &s = symbols[param];
+        if (decl.body && !s.borrowed() && types[s.type].aggregate())
+            require_object(s.type, s.span, "parameter");
+    }
+    auto result = types[fn.type].signature.result;
+    if (decl.body && result != void_type && result != never_type)
+        require_object(result, decl.name.span, "function result");
+    if (decl.kind == Decl::Constructor && (decl.body || fn.attrs.fieldwise))
+        check_init(id, preceding_fields);
+    if (decl.body)
+        statement(decl.body, false);
     scopes.pop_back();
     function = {};
 }
-void Checker::check_body(SymbolId id) {
+
+void Checker::check_init(SymbolId id, size_t preceding_fields) {
     auto &fn = symbols[id];
     auto &decl = p.definition(id);
-    if (decl.kind == Decl::Constructor) {
-        auto &rec = types[owner];
-        size_t previous = 0;
-        auto field = [&](syntax::Name name) -> SymbolId {
-            auto it = rec.members.find(name.text);
-            if (it == rec.members.end())
-                return {};
-            auto pos = std::find(rec.fields.begin() + static_cast<ptrdiff_t>(previous),
-                                 rec.fields.end(), it->second);
-            if (pos == rec.fields.end())
-                return {};
-            previous = pos - rec.fields.begin() + 1;
-            return *pos;
-        };
-        if (fn.attrs.fieldwise) {
-            for (size_t j = 1; j < fn.params.size(); ++j) {
-                auto param = fn.params[j];
-                auto &s = symbols[param];
-                if (s.mut)
-                    d.report(D::err_fieldwise_mut, s.span, {s.name});
-                auto member = field({s.name, s.span});
-                if (!member) {
-                    d.report(D::err_fieldwise_parameter, s.span, {s.name});
-                    continue;
-                }
-                auto target = symbols[member].type;
-                if (types.rank(s.type, target) < 0)
-                    d.report(D::err_fieldwise_type, s.span,
-                             {s.name, types[s.type].name, types[target].name})
-                        .note(D::note_declaration, symbols[member].span, {s.name});
-                fn.initializers.push_back({member, {}, param});
+    auto &rec = types[owner];
+    auto next = rec.fields.begin();
+    const auto end = next + static_cast<ptrdiff_t>(preceding_fields);
+    auto field = [&](const std::string &name) -> SymbolId {
+        auto it = rec.members.find(name);
+        if (it == rec.members.end())
+            return {};
+        auto pos = std::find(next, end, it->second);
+        if (pos == end)
+            return {};
+        next = pos + 1;
+        return *pos;
+    };
+    if (fn.attrs.fieldwise) {
+        for (size_t j = 1; j < fn.params.size(); ++j) {
+            auto param = fn.params[j];
+            auto &s = symbols[param];
+            if (s.mut)
+                d.report(D::err_fieldwise_mut, s.span, {s.name});
+            auto member = field(s.name);
+            if (!member) {
+                d.report(D::err_fieldwise_parameter, s.span, {s.name});
+                return;
             }
-        } else {
-            for (auto &entry : decl.initializers) {
-                if (!entry.field) {
-                    if (!rec.base) {
-                        d.report(D::err_base_entry, entry.span, {rec.name});
-                        continue;
-                    }
-                    base_entry = entry.value;
-                    transfer(entry.value, rec.base, true);
-                    base_entry = {};
-                    fn.initializers.push_back({{}, entry.value});
-                } else {
-                    auto member = field(entry.field);
-                    if (!member) {
-                        d.report(D::err_init_entry, entry.span,
-                                 {entry.field.text, "unknown, repeated, or out of order"});
-                        continue;
-                    }
-                    refer(entry.field.span, member);
-                    transfer(entry.value, symbols[member].type);
-                    fn.initializers.push_back({member, entry.value});
+            auto target = symbols[member].type;
+            if (types.rank(s.type, target) < 0)
+                d.report(D::err_fieldwise_type, s.span,
+                         {s.name, types[s.type].name, types[target].name})
+                    .note(D::note_declaration, symbols[member].span, {s.name});
+            fn.initializers.push_back({member, {}, param});
+        }
+    } else {
+        for (auto &entry : decl.initializers) {
+            if (d.stopped())
+                return;
+            if (!entry.field) {
+                if (!rec.base) {
+                    d.report(D::err_base_entry, entry.span, {rec.name});
+                    return;
                 }
+                base_entry = entry.value;
+                transfer(entry.value, rec.base, true);
+                base_entry = {};
+                fn.initializers.push_back({{}, entry.value});
+            } else {
+                auto member = field(entry.field.text);
+                if (!member) {
+                    d.report(D::err_init_entry, entry.span,
+                             {entry.field.text, "unknown, repeated, or out of order"});
+                    return;
+                }
+                refer(entry.field.span, member);
+                transfer(entry.value, symbols[member].type);
+                fn.initializers.push_back({member, entry.value});
             }
         }
     }
-    if (decl.body)
-        statement(decl.body, false);
+    if (!d.stopped())
+        finish_init(id);
 }
 
 // Fill all omitted entries only after type completion. A field declared

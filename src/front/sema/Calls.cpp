@@ -80,13 +80,11 @@ SymbolId Checker::resolve_init(TypeId type, ExprId id) {
                         [&](auto &other) { return other.id == v.id || better(v, other); }))
             return v.id;
     auto &msg = d.report(D::err_ambiguous_call, e.span, {text(id)});
-    for (auto &v : viable) {
-        if (std::any_of(viable.begin(), viable.end(),
-                        [&](auto &other) { return better(other, v); }))
-            continue;
-        msg.note(D::note_candidate, symbols[v.id].span,
-                 {types[symbols[v.id].type].name, "is viable"});
-    }
+    for (auto &v : viable)
+        if (std::none_of(viable.begin(), viable.end(),
+                         [&](auto &other) { return better(other, v); }))
+            msg.note(D::note_candidate, symbols[v.id].span,
+                     {types[symbols[v.id].type].name, "is viable"});
     return {};
 }
 
@@ -118,8 +116,8 @@ void Checker::check_arguments(ExprId id, TypeId fn, size_t skip) {
                 requirements[child.index] = type ? tree.types[type].span : s.span;
             } else if (chosen)
                 requirements[child.index] = symbols[chosen].span;
-            if (types[param].aggregate())
-                require_object(param, where(child), "argument");
+            if (types[param].aggregate() && !require_object(param, where(child), "argument"))
+                return;
             if (tree.exprs[child].kind == Expr::Old && !fieldwise) {
                 // The saved value is already the bound argument.
                 expression(child, param);
@@ -139,23 +137,6 @@ void Checker::check_arguments(ExprId id, TypeId fn, size_t skip) {
             check_read(child);
         }
     }
-}
-
-// Bind every non-contextual part while the original scope is live.
-// Only literal typing and choice among the completed init set can wait.
-void Checker::prepare_argument(ExprId id) {
-    auto &node = tree.exprs[id];
-    if (node.kind == Expr::Array) {
-        for (auto child : node.args)
-            prepare_argument(child);
-    } else if (node.kind == Expr::Conditional) {
-        condition(node.args.front());
-        prepare_argument(node.args[1]);
-        prepare_argument(node.args[2]);
-    } else if (node.kind == Expr::Old)
-        prepare_argument(node.args.front());
-    else
-        hint(id);
 }
 
 TypeId Checker::call(ExprId id, TypeId) {
@@ -179,27 +160,11 @@ TypeId Checker::call(ExprId id, TypeId) {
     auto &target = p.expr(head);
     if (target.op == Op::TypeName) {
         h.op = Op::Construct;
-        require_object(t, e.span, "construction", id == base_entry);
-        auto resolve = [this, t, id]() {
-            auto &h = p.expr(id);
-            auto init = resolve_init(t, id);
-            h.symbol = init;
-            if (init)
-                check_arguments(id, symbols[init].type, 1);
-        };
-        if (types[t].sealed || types[t].kind != Kind::Record || types[t].foreign)
-            resolve();
-        else {
-            // Resolve names now even if the initializer set is still incomplete.
-            for (size_t j = 1; j < e.args.size(); ++j)
-                prepare_argument(e.args[j]);
-            pending.push_back([this, resolve, position = boundary] {
-                auto saved = boundary;
-                boundary = position;
-                resolve();
-                boundary = saved;
-            });
-        }
+        if (!require_object(t, e.span, "construction", id == base_entry))
+            return error_type;
+        h.symbol = resolve_init(t, id);
+        if (h.symbol)
+            check_arguments(id, symbols[h.symbol].type, 1);
         return t;
     }
     if (!types[t].callable()) {
@@ -217,8 +182,9 @@ TypeId Checker::call(ExprId id, TypeId) {
     }
     check_arguments(id, t, h.member_call ? 1 : 0);
     auto result = types[t].signature.result;
-    if (result != never_type && result != void_type)
-        require_object(result, e.span, "call result");
+    if (result != never_type && result != void_type &&
+        !require_object(result, e.span, "call result"))
+        return error_type;
     return result;
 }
 
@@ -257,7 +223,8 @@ TypeId Checker::storage(ExprId id, std::string_view op) {
         return error_type;
     }
     auto elem = t.element;
-    require_object(elem, e.span, std::string(op), op == "drop_at");
+    if (!require_object(elem, e.span, op, op == "drop_at"))
+        return error_type;
     auto &data = types[elem];
     if (io && data.aggregate())
         d.report(D::err_c_volatile, e.span, {std::string(op)});

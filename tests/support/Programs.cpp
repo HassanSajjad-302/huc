@@ -1,4 +1,5 @@
 #include "support/Programs.h"
+#include "huc/front/Syntax.h"
 #include <algorithm>
 
 namespace test {
@@ -11,6 +12,9 @@ void replace(std::string &src, std::string_view old, std::string_view replacemen
 }
 
 // These two reference snippets intentionally depend on illustrative APIs.
+bool illustrative(const fs::path &path) {
+    return path.stem() == "ownership" || path.stem() == "value-semantics";
+}
 // Keep substitutions confined to tests. HUC0 has no overloaded println.
 std::string fixture(Program &program, const fs::path &path) {
     std::string source = read(path);
@@ -54,7 +58,7 @@ void native(const fs::path &path, huc::OptimizationLevel level) {
     Program test(level);
     test.request.root = path;
     std::string expected;
-    if (path.stem() == "ownership" || path.stem() == "value-semantics")
+    if (illustrative(path))
         expected = fixture(test, path);
     else if (auto out = fs::path(path).replace_extension(".out"); fs::exists(out))
         expected = read(out);
@@ -73,18 +77,15 @@ void native(const fs::path &path, huc::OptimizationLevel level) {
     if (actual != expected)
         throw std::runtime_error("expected:\n" + expected + "received:\n" + actual);
 }
-void diagnostic(const fs::path &path) {
-    const auto source = read(path);
-    huc::AnalysisRequest req{.root = path};
-    req.warnings.optional = path.parent_path().filename() == "optional";
+using Expected = std::vector<std::pair<unsigned, std::string>>;
+huc::Analysis compare(const huc::AnalysisRequest &req, Expected expected) {
     auto result = huc::huc0_analyze(req);
-    using Expected = std::pair<unsigned, std::string>;
-    std::vector<Expected> actual, expected;
+    Expected actual;
     for (auto &d : result.diagnostics()) {
         CHECK(d.span);
         auto &file = result.sources()[d.span.file];
-        CHECK(file.path == path);
-        CHECK(d.span.begin <= d.span.end && d.span.end <= source.size());
+        CHECK(file.path == req.root);
+        CHECK(d.span.begin <= d.span.end && d.span.end <= file.buffer->size());
         CHECK(!d.message().empty());
         auto code = std::string(huc::diag::lookup(d.id).code);
         actual.emplace_back(file.locate(d.span.begin).line, code);
@@ -94,30 +95,51 @@ void diagnostic(const fs::path &path) {
                 CHECK(note.span.end <= result.sources()[note.span.file].buffer->size());
         }
     }
-    std::istringstream lines(source);
-    std::string line;
-    for (unsigned n = 1; std::getline(lines, line); ++n) {
-        auto i = line.find("//~ ");
-        if (i == std::string::npos)
-            continue;
-        std::istringstream words(line.substr(i + 4));
-        std::string code;
-        while (words >> code)
-            expected.emplace_back(n, code);
-    }
     std::sort(actual.begin(), actual.end());
     std::sort(expected.begin(), expected.end());
     if (expected.empty() || actual != expected) {
         std::string list;
         for (auto &[n, code] : expected)
             list += std::to_string(n) + " " + code + "\n";
-        throw std::runtime_error("expected in " + path.filename().string() + "\n" + list +
+        throw std::runtime_error("expected in " + req.root.filename().string() + "\n" + list +
                                  "received\n" + messages(result));
     }
+    return result;
+}
+void diagnostic(const fs::path &path) {
+    const auto source = read(path);
+    huc::AnalysisRequest req{.root = path};
+    req.warnings.optional = path.parent_path().filename() == "optional";
+    Expected expected;
+    // The first error stops the run, so a negative program is checked once
+    // for each marked line, with all other marked lines left empty.
+    std::string unmarked;
+    std::vector<std::pair<size_t, std::string>> marked;
+    std::istringstream lines(source);
+    std::string line;
+    for (unsigned n = 1; std::getline(lines, line); ++n) {
+        auto i = line.find("//~ ");
+        if (i == std::string::npos) {
+            unmarked += line + "\n";
+            continue;
+        }
+        marked.emplace_back(unmarked.size(), line);
+        unmarked += "\n";
+        std::istringstream words(line.substr(i + 4));
+        std::string code;
+        while (words >> code)
+            expected.emplace_back(n, code);
+    }
     if (path.parent_path().filename() == "negative") {
-        CHECK(!result.succeeded());
+        CHECK(!marked.empty() && marked.size() == expected.size());
+        for (size_t i = 0; i < marked.size(); ++i) {
+            auto &[at, text] = marked[i];
+            req.overlays[path] = std::string(unmarked).insert(at, text);
+            CHECK(!compare(req, {expected[i]}).succeeded());
+        }
         return;
     }
+    auto result = compare(req, expected);
     valid(result);
     auto disabled = req;
     for (auto &[n, code] : expected)
@@ -129,7 +151,63 @@ void diagnostic(const fs::path &path) {
     req.warnings.as_errors = true;
     auto strict = huc::huc0_analyze(req);
     CHECK(!strict.succeeded());
+    CHECK(strict.diagnostics().size() == expected.size()); // Warnings never stop the run.
     CHECK(strict.diagnostics().front().promoted);
+}
+// Each spelling mistake must give an error at the edit.
+void misspelled(const fs::path &path) {
+    using namespace huc;
+    const auto source = read(path);
+    AnalysisRequest req{.root = path, .overlays = {{path, source}}};
+    const auto program = huc0_analyze(req);
+    valid(program);
+    const auto file = program.sources().find(path).value();
+    auto check = [&](Span site) {
+        auto &text = req.overlays.at(path);
+        text = source;
+        text.insert(site.end, "_typo");
+        auto result = huc0_analyze(req);
+        auto &diags = result.diagnostics();
+        if (diags.size() == 1 && diags.front().is_error()) {
+            auto where = diags.front().span;
+            if (where && result.sources()[where.file].path == path && where.begin < site.end &&
+                site.begin < where.end)
+                return;
+        }
+        throw std::runtime_error(
+            "expected one error at " + source.substr(site.begin, site.end - site.begin) +
+            "_typo on line " + std::to_string(program.sources()[file].locate(site.begin).line) +
+            "\n" + messages(result));
+    };
+    // Built-in types and attributes have no declaration to look up.
+    Sources files;
+    syntax::Tree tree;
+    Diagnostics diags;
+    auto parsed = syntax::parse(tree, files.add(path, source), files, diags);
+    for (auto &token : parsed.tokens) {
+        if (token.kind == syntax::TokenKind::Builtin)
+            check(token.span);
+        else if (auto name = program.symbol_at(file, token.span.begin);
+                 name && !name->is_declaration)
+            check(name->occurrence);
+    }
+    auto attributes = [&](const syntax::Attributes &list) {
+        for (auto &attr : list) {
+            check(attr.name.span);
+            if (attr.name.text == "callconv")
+                check(attr.args.at(0).span);
+        }
+    };
+    for (auto &decl : tree.decls)
+        attributes(decl.attributes);
+    for (auto &type : tree.types)
+        attributes(type.attributes);
+    for (auto &stmt : tree.statements) {
+        attributes(stmt.attributes);
+        attributes(stmt.else_attributes);
+        for (auto &arm : stmt.arms)
+            attributes(arm.attributes);
+    }
 }
 } // namespace
 
@@ -147,7 +225,9 @@ void discover() {
             if (name.starts_with("negative/") || name.starts_with("warnings/") ||
                 name.starts_with("optional/")) {
                 cases().push_back({name, [path] { diagnostic(path); }});
-            } else
+            } else {
+                if (!illustrative(path))
+                    cases().push_back({"misspelled/" + name, [path] { misspelled(path); }});
                 for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O1,
                                    huc::OptimizationLevel::O2, huc::OptimizationLevel::O3}) {
                     if (level != huc::OptimizationLevel::O0 &&
@@ -157,6 +237,7 @@ void discover() {
                     cases().push_back({name + "/O" + std::to_string(static_cast<int>(level)),
                                        [path, level] { native(path, level); }});
                 }
+            }
         }
     }
 }

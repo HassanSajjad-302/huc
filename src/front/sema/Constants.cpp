@@ -5,8 +5,11 @@
 namespace huc::front {
 void Checker::check_global_initializers() {
     constant::Evaluator evaluator(p, d, sources, req.cancellation);
-    for (auto id : p.globals)
+    for (auto id : p.globals) {
         evaluator.global(id);
+        if (d.stopped())
+            return;
+    }
 }
 
 namespace constant {
@@ -106,17 +109,16 @@ void Evaluator::global(SymbolId id) {
     poll(cancel);
     auto &g = p.symbols[id];
     auto expr = p.definition(id).value;
-    auto before = d.error_count();
     if (expr)
         check_self(expr, id);
-    if (before != d.error_count())
+    if (d.stopped())
         return;
     first_runtime = {};
     issues.clear();
     Value result = g.attrs.noinit ? Value{Form::Known, {InitialData::Unwritten, g.type}}
                    : expr         ? value(expr)
                                   : default_value(g.type, g.span);
-    bool invalid = result.form == Form::Undefined || d.error_count() != before;
+    bool invalid = result.form == Form::Undefined || d.stopped();
     for (auto &issue : issues) {
         diagnose(issue, result.form != Form::Runtime);
         invalid |= issue.required;

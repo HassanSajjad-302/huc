@@ -36,7 +36,7 @@ TEST(check_name_order) {
     Fixture("fn f() -> i32;").expect(D::err_missing_definition);
     Fixture(
         "struct Node; fn f(x: Node*) -> usize {return size_of<Node>();} struct Node {let x:i32;}")
-        .valid();
+        .expect(D::err_incomplete_type);
     Fixture(R"(extern "C" {struct Node;} fn f() -> usize {return size_of<c::struct_Node>();}
                extern "C" {struct Node {int x;};})")
         .expect(D::err_c_incomplete);

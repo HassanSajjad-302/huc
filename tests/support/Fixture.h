@@ -5,18 +5,21 @@
 #include <algorithm>
 
 namespace test {
-struct Fixture {
+// GCC needs the annotation on the constructors for discarded temporaries.
+struct [[nodiscard]] Fixture {
     huc::Sources sources;
     huc::Diagnostics diags;
     huc::front::Program program;
     huc::mir::Unit ir;
     huc::foreign::Session foreign;
+    [[nodiscard("check the fixture with valid() or expect()")]]
     explicit Fixture(const huc::AnalysisRequest &request)
         : sources(request.overlays), diags(request.warnings),
           foreign(sources, diags, {.emit = false}) {
         huc::front::check(program, sources, diags, foreign, request);
         ir = huc::mir::lower(program, sources, diags);
     }
+    [[nodiscard("check the fixture with valid() or expect()")]]
     explicit Fixture(std::string text)
         : Fixture(huc::AnalysisRequest{.root = "test.huc0",
                                        .overlays = {{"test.huc0", "module test;\n" + text}}}) {}
@@ -26,7 +29,7 @@ struct Fixture {
             result += huc::render(d, sources);
         return result;
     }
-    bool has(huc::D id) const {
+    [[nodiscard("use CHECK(...) or expect()")]] bool has(huc::D id) const {
         return std::any_of(diags.all().begin(), diags.all().end(),
                            [&](auto &d) { return d.id == id; });
     }

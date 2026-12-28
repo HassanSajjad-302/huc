@@ -14,6 +14,8 @@ TypeId natural(const Integer &value) {
 } // namespace
 
 std::optional<Integer> Checker::exact(ExprId id) {
+    if (d.stopped())
+        return {};
     auto [entry, added] = integers.try_emplace(id);
     if (!added)
         return entry->second;
@@ -27,11 +29,11 @@ std::optional<Integer> Checker::exact(ExprId id) {
     auto &out = entry->second;
     if (e.kind == Expr::Literal && e.literal == TokenKind::Integer) {
         auto n = syntax::parse_number(op);
-        if (n.valid && n.suffix.empty())
+        if (n.suffix.empty())
             out.emplace(n.digits, n.base);
     } else if (e.kind == Expr::Symbol && e.path.parts.size() == 2 && e.path.parts[0].text == "c") {
         auto sym = resolve_name(id).symbol;
-        if (sym && symbols[sym].kind == SymbolKind::Constant && symbols[sym].type != error_type) {
+        if (sym && symbols[sym].kind == SymbolKind::Constant) {
             auto &s = symbols[sym];
             p.expr(id).symbol = sym;
             if (types[s.type].is_signed)
@@ -46,10 +48,9 @@ std::optional<Integer> Checker::exact(ExprId id) {
                (op == "+" || op == "-" || op == "*" || op == "/" || op == "%")) {
         auto l = exact(e.args[0]), r = exact(e.args[1]);
         if (l && r) {
-            if ((op == "/" || op == "%") && r->is_zero()) {
+            if ((op == "/" || op == "%") && r->is_zero())
                 d.report(D::err_literal_division, e.op.span);
-                out.emplace("0");
-            } else
+            else
                 out = l->apply(op, *r);
         }
     }
@@ -70,6 +71,8 @@ void Checker::mark_exact(ExprId e, TypeId t) {
 // An empty hint means the surrounding context may still choose the type.
 // Typed subexpressions are checked once, independent of destination type.
 TypeId Checker::hint(ExprId id) {
+    if (d.stopped())
+        return {};
     auto &h = p.expr(id);
     if (h.checked)
         return h.type;
@@ -136,8 +139,6 @@ TypeId Checker::literal(ExprId id, TypeId expected) {
         return bool_type;
     }
     auto n = syntax::parse_number(s);
-    if (!n.valid)
-        return error_type;
     auto t = n.suffix.empty() ? TypeId{} : types.named(n.suffix);
     if (n.floating) {
         if (!t)
@@ -194,6 +195,8 @@ TypeId Checker::array_hint(ExprId id) {
 }
 
 int Checker::argument_rank(ExprId id, TypeId expected) {
+    if (d.stopped())
+        return -1;
     auto &e = tree.exprs[id];
     auto &t = types[expected];
     if (e.kind == Expr::Old)
@@ -219,10 +222,12 @@ int Checker::argument_rank(ExprId id, TypeId expected) {
         }
         return array_hint(id) == expected ? 0 : rank;
     }
-    if (e.kind == Expr::Symbol && e.path.parts.size() > 1 && t.callable()) {
+    if (e.kind == Expr::Symbol && e.path.parts.size() > 1) {
         auto [sym, qualifier] = resolve_name(id);
         if (sym && symbols[sym].slot >= 0) {
-            if (!t.slot() && symbols[sym].attrs.abstract)
+            // Reject unrelated overloads without binding the name to its
+            // default slot. The winning parameter still gets to choose.
+            if (!t.callable() || (!t.slot() && symbols[sym].attrs.abstract))
                 return -1;
             return method_type(sym, qualifier, t.slot()) == expected ? 0 : -1;
         }

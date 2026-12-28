@@ -121,9 +121,12 @@ lifecycle-method-decl-0
 (* copy and drop are reserved words, so the lifecycle methods use this form,
    like fn init. The language specification fixes their signatures:
    fn copy(&self) -> T and fn drop(&mut self) -> void. init takes &mut self.
-   Forward structures and unions have no attributes. Forward functions
-   have only callconv and export.
-   impl members require bodies; lifecycle declarations must exist in the struct.
+   Forward structures and unions have no attributes. Module-scope function
+   forwards may carry callconv and export. An ordinary method or static
+   function has at most one forward across its type and all its impl blocks.
+   Lifecycle and virtual methods must be declared in the struct. An impl
+   can supply their definitions. Inline bodies see the complete structure.
+   A field named by an inline init entry or fieldwise parameter must precede it.
    An init or a copy marked fieldwise ends at its semicolon and is complete
    there: it has no initializer list and no body, in the struct or in an impl
    (HUC0 specification sections 4.6 and 6.6). A parameter of a fieldwise init

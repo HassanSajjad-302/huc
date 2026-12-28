@@ -29,6 +29,11 @@ Module loading and visibility are in specification section 2. Incomplete types,
 methods, receivers, and `impl` are in section 4.6. Inheritance and virtual
 methods are in section 4.10, and function types are in section 4.11.
 
+An inline method sees its complete structure, including later members.
+Elsewhere a type must be complete wherever its layout or a whole value
+is needed. Ordinary methods and static functions can have a forward in
+the type or an [`impl`](huc0-specification.md#463-methods-and-impl).
+
 All of these describe adopted design decisions. Open questions are identified
 explicitly; implementation milestones do not define different semantics.
 

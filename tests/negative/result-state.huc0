@@ -1,4 +1,5 @@
 module negative.state;
+// Each endless loop keeps its function valid without the marked line.
 struct Owner {
     fn [fieldwise] init(&mut self);
     fn drop(&mut self) -> void {}
@@ -7,19 +8,23 @@ fn ended() -> Owner {
     let [result] mut item: Owner = Owner();
     drop item;
     return item;                         //~ err-inactive-root
+    for (;;) {}
 }
 fn stopped() -> i32 {
     let [result] mut value: i32 = 42;
     value.[active] = false;
     return value;                        //~ err-inactive-root
+    for (;;) {}
 }
 fn missing(c: bool) -> Owner {
     let [noinit, result] item: Owner;
     if (c) { item = Owner(); }
     return item;                         //~ err-inactive-root
+    for (;;) {}
 }
 fn moved() -> Owner {
     let [result] mut owner: Owner = Owner();
     let other: Owner = owner;
     return owner;                        //~ err-inactive-root
+    for (;;) {}
 }

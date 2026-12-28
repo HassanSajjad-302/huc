@@ -47,7 +47,6 @@ struct Attribute {
     Span span;
 };
 using Attributes = std::vector<Attribute>;
-const Attribute *find(const Attributes &, std::string_view);
 
 struct Type {
     enum Kind { Named, Pointer, Array, Function, Error } kind = Error;

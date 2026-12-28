@@ -77,7 +77,7 @@ struct Type {
     bool advanced = false;
     bool copyable = true;
     bool relocatable = true;
-    bool complete = true;
+    bool complete = true; // False until a record, array or enum has its layout.
     bool writable = false;
     TypeId element; // Pointee, array element or enum representation.
     uint64_t count = 0;
@@ -90,7 +90,6 @@ struct Type {
     bool inheritable = false;
     bool dynamic = false;
     bool abstract = false;
-    bool sealed = false;
     bool is_union = false;
     // A closed enum records every spelling in members and one original
     // declaration per distinct representation in enumerators.
@@ -129,7 +128,6 @@ class Types {
     TypeId common(TypeId a, TypeId b);
     int rank(TypeId source, TypeId destination) const;
     bool derived(TypeId type, TypeId base) const;
-    bool matches(TypeId a, TypeId b) const;
     const Type &operator[](TypeId id) const { return data_[id ? id : error_type]; }
     Type &operator[](TypeId id) { return data_[id ? id : error_type]; }
     size_t size() const { return data_.size(); }
@@ -290,9 +288,9 @@ struct Program {
     // Preserve selected paths and checked subscripts for the warning pass.
     std::map<ExprId, bool> constant_choices;
     std::set<ExprId> checked_indices;
-    // C permits an incomplete record name before a later definition.
-    // Retain the point-of-use distinction after the Clang session ends.
-    std::set<Span> incomplete_c_uses;
+    // A later definition must not make layout available at an earlier use.
+    // Inline expressions are checked in the completed structure's context.
+    std::set<Span> incomplete_uses;
     SymbolId entry;
     std::vector<Reference> references;
     std::vector<HirExpr> exprs;

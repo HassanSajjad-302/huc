@@ -413,13 +413,12 @@ UnitId Session::parse(Unit unit) {
     auto &u = *s.units.emplace_back(std::make_unique<UnitState>());
     u.input = std::move(unit);
     u.id = {static_cast<uint32_t>(s.units.size() - 1)};
-    auto count = s.diagnostics.error_count();
     llvm::CrashRecoveryContext recovery;
     if (!recovery.RunSafely([&] { u.loaded = s.build(u); })) {
         u.started = false;
         u.loaded = false;
     }
-    if (!u.loaded && count == s.diagnostics.error_count()) {
+    if (!u.loaded && !s.diagnostics.stopped()) {
         auto where = u.input.blocks.empty() ? Span{} : u.input.blocks.front();
         s.diagnostics.report(D::err_c_frontend, where, {u.input.name});
     }

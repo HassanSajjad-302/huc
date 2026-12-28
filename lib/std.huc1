@@ -1,4 +1,10 @@
-// The standard library for both HUC1 evaluation and generated programs.
+// The standard library. The compiler carries a copy of this source, runs it
+// during evaluation, and prints the parts that a program uses. It is visible
+// after `import std;`.
+//
+// std and meta use each other. Memory, errors and output go to the system in
+// the program, and to meta in the compiler. The functions at the end build
+// code from meta's texts.
 module std;
 
 // The compiler keeps this C unit private to std, including its macros.
@@ -15,10 +21,10 @@ pub fn allocate<T: auto>(count: usize) -> mut T* {
     if (count == 0) {
         return null;
     }
-    if (count > as<usize>(-1) / size_of<T>()) {
-        fail("allocation size overflow");
-    }
     if1 (meta::emitting()) {
+        if (count > as<usize>(-1) / size_of<T>()) {
+            fail("allocation size overflow");
+        }
         let bytes: usize = count * size_of<T>();
         let data: mut u8* = align_of<T>() > align_of<usize>()
             ? c::aligned_alloc(align_of<T>(), bytes) : c::malloc(bytes);
@@ -76,7 +82,8 @@ pub struct [base] Slice<T: auto> {
 // Only slots [0, length) are live. Growth invalidates all existing views.
 pub struct Vector<T: auto> {
     if1 (!is_relocatable<T>()) {
-        @meta::error("Vector requires a relocatable element type");
+        @meta::error("Vector cannot hold " + meta::type_name<T>()
+            + ", because it cannot be relocated");
     }
 
     let mut slots: mut T*;
@@ -89,7 +96,11 @@ pub struct Vector<T: auto> {
     fn view(&self) -> Slice<T> { return Slice<T>(self.slots, self.length); }
 
     fn growth(&self, needed: usize) -> usize {
-        let limit: usize = as<usize>(-1) / size_of<T>();
+        let mut limit: usize = as<usize>(-1);
+        // A meta::Text has no size in the program, but a vector can hold it.
+        if1 (meta::emitting()) {
+            limit /= size_of<T>();
+        }
         if (needed > limit) {
             fail("vector size overflow");
         }
@@ -172,6 +183,7 @@ fn length_of(text: c8*) -> usize {
 }
 
 // Only the pointer-only constructor scans for a zero. Slices count bytes.
+// meta::Text derives from this type.
 pub struct [base] StringView : Slice<c8> {
     fn init(&mut self) : Slice<c8>("", 0) {}
     fn init(&mut self, text: c8*) : Slice<c8>(text, length_of(text)) {}
@@ -204,7 +216,7 @@ fn fail(message: c8*) -> never {
         c::fputc('\n', c::stderr);
         c::abort();
     } else {
-        meta::error(meta::Text(StringView(message)));
+        meta::error(StringView(message));
     }
 }
 
@@ -254,8 +266,135 @@ pub struct String {
     }
 
     fn push(&mut self, byte: c8) -> void { self.append(StringView(&byte, 1)); }
+
+    // Appends an integer in decimal. The longest one has 20 characters.
+    fn append_number<T: auto>(&mut self, value: T) -> void {
+        if (value < 0) {
+            self.push('-');
+        }
+        let mut digits: c8[20];
+        let mut first: usize = 20;
+        let mut rest: T = value;
+        while (first == 20 || rest != 0) {
+            let digit: i32 = as<i32>(rest % 10);
+            first -= 1;
+            digits[first] = "0123456789"[digit < 0 ? -digit : digit];
+            rest /= 10;
+        }
+        self.append(StringView(&digits[first], 20 - first));
+    }
+
     fn init(&mut self) {}
     fn init(&mut self, text: c8*) { self.append(StringView(text)); }
     fn init(&mut self, text: StringView) { self.append(text); }
     fn [fieldwise] copy(&self) -> String;
+}
+
+// Writes one line to standard output. In the compiler, the line becomes a
+// message of the build.
+pub fn print_line(text: StringView) -> void {
+    if1 (meta::emitting()) {
+        c::fwrite(ptr_as<u8*>(text.data()), 1, text.size(), c::stdout);
+        c::fputc('\n', c::stdout);
+    } else {
+        meta::log(text);
+    }
+}
+
+pub fn print_line(text: c8*) -> void { print_line(StringView(text)); }
+
+// An integer as text, for generated code and messages.
+pub fn number<T: auto>(value: T) -> meta::Text {
+    let mut digits: String;
+    digits.append_number(value);
+    return digits.view();
+}
+
+// The text as a string literal, with quotes and escapes.
+pub fn quoted<>(text: meta::Text) -> meta::Text {
+    let mut literal: String;
+    literal.push('"');
+    for (let mut i: usize = 0; i < text.size(); i += 1) {
+        let byte: c8 = text.at(i);
+        let code: u8 = as<u8>(byte);
+        if (code < 32 || code == 127) {
+            literal.append(StringView("\\x"));
+            literal.push("0123456789abcdef"[code / 16]);
+            literal.push("0123456789abcdef"[code % 16]);
+            continue;
+        }
+        if (byte == '"' || byte == '\\') {
+            literal.push('\\');
+        }
+        literal.push(byte);
+    }
+    literal.push('"');
+    return literal.view();
+}
+
+// The name of an enum value. If two names share the value, the first one.
+pub fn enum_name<E: auto>(value: E) -> c8* {
+    let1 names: Slice<meta::Text> = meta::enum_names<E>();
+    for1 (let1 mut i: usize = 0; i < names.size(); i += 1) {
+        #meta::local("if (value == E::" + *names.get(i) + ") { return "
+            + quoted(*names.get(i)) + "; }");
+    }
+    return ""; // Not reached. An enum holds only named values.
+}
+
+// Compares two plain structures field by field with `==`. So a pointer
+// compares its address, and a field without `==` is an error.
+pub fn equal<T: auto>(left: T*, right: T*) -> bool {
+    if1 (!is_basic<T>()) {
+        @meta::error("equal needs a plain structure, not " + meta::type_name<T>());
+    }
+    let1 fields: Slice<meta::Text> = meta::field_names<T>();
+    for1 (let1 mut i: usize = 0; i < fields.size(); i += 1) {
+        #meta::local("if (left->" + *fields.get(i) + " != right->" + *fields.get(i)
+            + ") { return false; }");
+    }
+    return true;
+}
+
+// Runs the next block for each element of a view. item points to the element:
+// `#std::each(scores.view(), let score); { sum += *score; }`.
+pub fn each<V: auto>(items: V, item: meta::Text) -> meta::Code {
+    if1 (!is_basic<V>()) {
+        @meta::error("each needs a view, such as items.view(), not "
+            + meta::type_name<V>());
+    }
+    let all: meta::Text = "__all_" + item;
+    let i: meta::Text = "__i_" + item;
+    return meta::around(
+        "{ let " + all + ": auto = " + meta::expr(items) + "; "
+            + "for (let mut " + i + ": usize = 0; "
+            + i + " < " + all + ".size(); " + i + " += 1) { "
+            + "let " + item + ": auto = " + all + ".data() + " + i + ";",
+        "} }",
+    );
+}
+
+// Stops when the condition is false. If the compiler already knows the
+// condition, it checks it now, and the program contains no check.
+pub fn check<>(condition: bool) -> meta::Code {
+    if1 (meta::is_expr_param(condition)) {
+        let test: meta::Text = meta::expr(condition);
+        return meta::local("if (!" + test + ") { std::check_failed(" + quoted(test)
+            + ", source_file(), source_line()); }");
+    } else {
+        if (!condition) {
+            meta::error("check failed");
+        }
+        return meta::Code();
+    }
+}
+
+// The code from check calls this, so it must be public.
+pub fn check_failed(test: c8*, file: c8*, line: u32) -> never {
+    if1 (meta::emitting()) {
+        c::fprintf(c::stderr, "%s:%u: check failed: %s\n", file, line, test);
+        c::abort();
+    } else {
+        meta::error("check failed: " + meta::Text(StringView(test)));
+    }
 }

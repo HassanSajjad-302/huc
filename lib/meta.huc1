@@ -1,95 +1,75 @@
-// Description of the proposed compiler-supplied HUC1 module.
-// The bodies illustrate built-in behavior. The compiler executes none of
-// this file. Tooling pairs it with std.huc1 from the same compiler build.
+// The module meta is part of the compiler. Every HUC1 file can use it
+// without an import. The compiler never reads this file. It describes the
+// module for readers and for Go to Definition, and tools check that it
+// matches the compiler in use.
 module meta;
 
+// std is part of the compiler too. meta takes and returns its types, and
+// std uses meta in turn.
 import std;
 
-// Retain UTF-8 bytes in compile-time constant memory. The view survives
-// an edit or drop of the source. The compiler clears and releases the
-// snapshots and origin records when the translation ends, on every exit.
-fn snapshot<>(bytes: std::StringView) -> std::StringView;
+// Text and Code exist only in the compiler. Assigning or passing one
+// copies it. Their bytes are valid UTF-8, never change, and last until the
+// translation ends.
+//
+// A string literal or a std::StringView becomes a Text wherever a Text is
+// expected. That copies the bytes. In a call, `let item` and `label done`
+// are texts too. Each holds a new name. `+` joins two texts, or two code
+// values.
 
-// Literals in a Text context preserve their full byte count. Every write
-// to constant memory fails, whatever the access path. A mutable variable
-// can refer to a new snapshot without changing the old one.
-pub struct [base] Text : std::StringView {
-    fn init(&mut self, source: std::StringView) : snapshot(source) {}
+// A name, a message or part of a statement. It has every method of
+// std::StringView, such as size, at and slice.
+pub struct Text : std::StringView {
+    fn init(&mut self);                          // Empty.
+    fn init(&mut self, source: std::StringView); // Copies the bytes.
 }
 
-// Text + Text. Check the total size and retain each input's origins.
-fn concatenate<>(left: Text, right: Text) -> Text;
+// Source that is ready for `#`, and where it was built. It can have one
+// hole, the place for the caller's block. `+` keeps the hole where it is.
+// Two holes are an error.
+pub struct Code {
+    fn init(&mut self);                          // Empty.
+}
+
+// Turn text into code for `#`. around leaves a hole between its two texts.
+pub fn local<>(source: Text) -> Code;
+pub fn around<>(before: Text, after: Text) -> Code;
+
+// Publish declarations after or before the current one. Call these with
+// `@` where the program is prepared, never inside a builder. The keyword
+// module is an ordinary name after `::`. Only this file declares it.
+pub fn module<>(source: Text) -> void;
+pub fn module_before<>(source: Text) -> void;
+
+// expr gives the source text of an argument that has no value yet, such as
+// a runtime variable. It evaluates nothing. is_expr_param tells whether a
+// parameter received such an argument.
+pub fn expr<T: auto>(parameter: T) -> Text;
+pub fn is_expr_param<T: auto>(parameter: T) -> bool;
+
+// Whether the function may write through a pointer parameter or self.
+pub fn is_writable<T: auto>(parameter: T) -> bool;
+
+// The name of a type, with its module path. The names of a structure's
+// fields or of an enum's values, in declaration order. Inherited fields
+// come first, and fields without a name are left out. The type must be
+// complete.
+pub fn type_name<T: auto>() -> Text;
+pub fn field_names<T: auto>() -> std::Slice<Text>;
+pub fn enum_names<E: auto>() -> std::Slice<Text>;
+
+// True while a body is prepared for the program. False while it is
+// prepared for the compiler, or runs there.
+pub fn emitting<>() -> bool;
 
 // Fail the translation when this call is reached.
 pub fn error<>(message: Text) -> never;
 
-// Capture the builder stack even for identical text at two sites.
-// A leaf has two null children. A join must supply both original
-// records in order, covering exactly the bytes in source.
-pub struct Origin;
-fn record<>(source: Text, left: Origin*, right: Origin*) -> Origin*;
+// Show a message of the build, and go on.
+pub fn log<>(message: Text) -> void;
 
-// The inherited bytes contain the text on both sides of the hole.
-// A hole has no spelling, so even an empty prefix or suffix is valid.
-pub struct Code : Text {
-    let origin: Origin*;
-    let has_hole: bool;
-    let offset: usize;
-
-    fn init(&mut self, source: Text, hole: bool, position: usize, left: Origin*, right: Origin*)
-        : source,
-          origin = record(source, left, right),
-          has_hole = hole,
-          offset = hole ? position : 0,
-    {
-        if (self.offset > self.size() ||
-            (self.offset < self.size() && (as<u8>(self.at(self.offset)) & 0xc0u8) == 0x80u8)) {
-            error("code hole must be on a UTF-8 boundary");
-        }
-    }
-
-    fn before(&self) -> std::StringView {
-        return self.slice(0, self.has_hole ? self.offset : self.size());
-    }
-
-    fn after(&self) -> std::StringView {
-        let start: usize = self.has_hole ? self.offset : self.size();
-        return self.slice(start, self.size() - start);
-    }
-}
-
-pub fn local<>(source: Text) -> Code {
-    return Code(source, false, 0, null, null);
-}
-
-pub fn around<>(before: Text, after: Text) -> Code {
-    return Code(concatenate(before, after), true, before.size(), null, null);
-}
-
-// Code + Code. Only the right operand's hole moves when text is joined.
-pub fn join<>(left: Code, right: Code) -> Code {
-    if (left.has_hole && right.has_hole) {
-        error("joined code has two holes");
-    }
-    let text: Text = concatenate(as<Text>(left), as<Text>(right));
-    let offset: usize = right.has_hole ? left.size() + right.offset : left.offset;
-    return Code(text, left.has_hole || right.has_hole, offset, left.origin, right.origin);
-}
-
-// These operations use the current preparation or evaluation frame.
-// A query inspects its operand without evaluating the represented code.
-pub fn emitting<>() -> bool;
-pub fn is_expr_param<T: auto>(parameter: T) -> bool;
-pub fn expr<T: auto>(parameter: T) -> Text;
-pub fn is_writable<T: auto>(parameter: T) -> bool;
-
-// Each allocation starts with count inactive slots. End every live
-// element before releasing the original pointer with the same count.
-// Leaks are translation errors, even though the compiler frees its heap.
+// The compiler's memory. The slots start inactive. End every live element
+// before returning the original pointer and count to deallocate. Memory
+// that is never returned is an error.
 pub fn allocate<T: auto>(count: usize) -> mut T*;
 pub fn deallocate<T: auto>(slots: mut T*, count: usize) -> void;
-
-// Direct actions at a program preparation site, never ordinary calls
-// inside a builder. The interpreter recognizes the contextual name module.
-pub fn module<>(source: Text) -> void;
-pub fn module_before<>(source: Text) -> void;

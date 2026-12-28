@@ -45,6 +45,8 @@ constexpr const char *roles[] = {"structure",     "function", "init",  "copy",  
                                  "branch",        "loop",     "union"};
 } // namespace
 Attributes Checker::attributes(const syntax::Attributes &list, On on) {
+    if (d.stopped())
+        return {};
     Attributes out;
     std::map<std::string, Span> used;
     for (auto &a : list) {
@@ -53,17 +55,17 @@ Attributes Checker::attributes(const syntax::Attributes &list, On on) {
                                  [&](auto &s) { return s.name == key; });
         if (spec == std::end(specs)) {
             d.report(D::err_unknown_attribute, a.span, {key});
-            continue;
+            return out;
         }
         if (!(spec->targets & flag(on))) {
             d.report(D::err_attribute_target, a.span, {key, roles[static_cast<int>(on)]});
-            continue;
+            return out;
         }
         auto [prev, ok] = used.emplace(key, a.span);
         if (!ok) {
             d.report(D::err_attribute_conflict, a.span, {key, key})
                 .note(D::note_source, prev->second);
-            continue;
+            return out;
         }
         auto invalid = [&](std::string expected) {
             d.report(D::err_attribute_argument, a.span, {key, expected, text(a.span)});
@@ -81,7 +83,7 @@ Attributes Checker::attributes(const syntax::Attributes &list, On on) {
         }
         if (a.args.size() != 1) {
             invalid("one argument");
-            continue;
+            return out;
         }
         auto &arg = a.args.front().text;
         if (key == "callconv") {
@@ -96,7 +98,7 @@ Attributes Checker::attributes(const syntax::Attributes &list, On on) {
         auto n = syntax::parse_number(arg);
         if (!n.valid || n.floating) {
             invalid("an integer literal");
-            continue;
+            return out;
         }
         Integer value(n.digits, n.base);
         if (!n.suffix.empty()) {
@@ -104,12 +106,12 @@ Attributes Checker::attributes(const syntax::Attributes &list, On on) {
             if (kind && !value.fits(types[kind].size * 8, types[kind].is_signed)) {
                 d.report(D::err_literal_range, a.args.front().span,
                          {value.str(), types[kind].name});
-                continue;
+                return out;
             }
         }
         if (!value.fits(32, false)) {
             invalid("a 32-bit unsigned integer");
-            continue;
+            return out;
         }
         auto size = static_cast<unsigned>(value.low_bits());
         if (key == "bits") {
@@ -118,7 +120,7 @@ Attributes Checker::attributes(const syntax::Attributes &list, On on) {
         }
         if (key == "unroll" ? size == 0 : !std::has_single_bit(size) || size > (1u << 28)) {
             invalid(key == "unroll" ? "a positive count" : "a supported power of two");
-            continue;
+            return out;
         }
         out.*(spec->number) = size;
     }

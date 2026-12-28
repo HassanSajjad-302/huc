@@ -67,25 +67,20 @@ struct Loader {
                 diagnostics.report(D::err_module_identity, site, {expected});
                 return {};
             }
-            if (prev.state == Module::Loading) {
+            if (prev.loading) {
                 auto &d = diagnostics.report(D::err_import_cycle, site, {expected});
                 for (auto &[name, location] : stack)
                     if (location)
                         d.note(D::note_import, location, {name});
                 return {};
             }
-            if (prev.state == Module::Failed) {
-                diagnostics.report(D::err_dependency_failed, site, {expected});
-                return {};
-            }
             return it->second;
         }
-        auto errors = diagnostics.error_count();
         auto f = syntax::parse(tree, file, sources, diagnostics, syntax::Language::Huc0,
                                request.cancellation);
-        auto name = f.module;
-        if (name.empty())
+        if (diagnostics.stopped())
             return {};
+        auto name = f.module;
         if ((!root && expected != name) || graph.names.contains(name)) {
             diagnostics.report(D::err_module_identity, site, {expected})
                 .explain("found module " + name);
@@ -105,9 +100,11 @@ struct Loader {
         for (auto item : m.syntax.items) {
             auto &decl = tree.decls[item];
             if (decl.kind == syntax::Decl::Module) {
-                if (!root && decl.path.str(".") != name)
+                if (!root && decl.path.str(".") != name) {
                     diagnostics.report(D::err_module_section, decl.span,
                                        {name, decl.path.str(".")});
+                    return {};
+                }
                 continue;
             }
             if (decl.kind != syntax::Decl::Import)
@@ -117,27 +114,31 @@ struct Loader {
             if (!added) {
                 diagnostics.report(D::err_duplicate_import, decl.span, {target})
                     .note(D::note_import, it->second, {target});
-                continue;
+                return {};
             }
             auto file_id = resolve(target, decl.span);
             if (!file_id)
-                continue;
+                return {};
             auto imported = visit(file_id, target, decl.span);
             if (!imported)
-                continue;
+                return {};
             std::string alias = decl.alias ? decl.alias.text : decl.path.parts.back().text;
             if (alias == "c") {
                 diagnostics.report(D::err_import_alias, decl.span, {"c", "the C namespace"});
-            } else if (alias != "_") {
+                return {};
+            }
+            if (alias != "_") {
                 auto [before, unique] = m.aliases.emplace(alias, target);
-                if (!unique)
+                if (!unique) {
                     diagnostics.report(D::err_import_alias, decl.span, {alias, before->second});
+                    return {};
+                }
             }
             m.imports.push_back({imported, decl.span, alias, decl.published});
             expose(m, imported);
         }
         stack.pop_back();
-        m.state = errors == diagnostics.error_count() ? Module::Loaded : Module::Failed;
+        m.loading = false;
         graph.order.push_back(id);
         return id;
     }

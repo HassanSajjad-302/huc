@@ -41,6 +41,5 @@ TEST(module_duplicate) {
 TEST(module_sections) {
     Load w({{"root.huc0", "module root; import dep; module other; module root;"},
             {"dep.huc0", "module dep; module other;"}});
-    CHECK(w.diagnostics.error_count() == 1);
     CHECK(w.diagnostics.all().front().id == D::err_module_section);
 }

@@ -49,14 +49,14 @@ Diagnostic &Diagnostic::note(D code, Span where, std::vector<std::string> values
 
 Diagnostic &Diagnostics::report(D id, Span where, std::vector<std::string> values) {
     auto entry = make_diagnostic(id, where, std::move(values));
-    if (!options_.enabled(id) || errors_ >= 100) {
+    if (stopped_ || !options_.enabled(id)) {
         suppressed_ = std::move(entry);
         return suppressed_;
     }
-    if (!entry.is_error() && options_.as_errors)
-        entry.promoted = true;
     if (entry.is_error())
-        ++errors_;
+        stopped_ = true;
+    else if (options_.as_errors)
+        entry.promoted = promoted_ = true;
     entries_.push_back(std::move(entry));
     return entries_.back();
 }

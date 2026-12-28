@@ -9,7 +9,7 @@ void Checker::check_old(ExprId id, Guarded context, ExprId enclosing, unsigned d
         d.report(D::err_nesting_limit, where(id), {"expression", "384"});
         return;
     }
-    if (old_checked[id.index])
+    if (d.stopped() || old_checked[id.index])
         return;
     old_checked[id.index] = true;
     auto &e = tree.exprs[id];
@@ -35,17 +35,17 @@ void Checker::check_old(ExprId id, Guarded context, ExprId enclosing, unsigned d
 Diagnostic &Checker::type_error(D code, ExprId id, TypeId expected,
                                 std::vector<std::string> values) {
     auto &failure = d.report(code, where(id), std::move(values));
-    if (auto site = requirements[id.index]; site && expected && expected != error_type)
+    if (auto site = requirements[id.index]; site && expected)
         failure.note(D::note_required_type, site, {types[expected].name});
     return failure;
 }
 
 void Checker::convert(ExprId id, TypeId destination) {
-    if (!destination || destination == error_type)
+    if (d.stopped() || !destination)
         return;
     auto &h = p.expr(id);
     auto source = h.type;
-    if (source == destination || source == error_type || source == never_type)
+    if (source == destination || source == never_type)
         return;
     auto &s = types[source], &t = types[destination];
     if (types.rank(source, destination) >= 0) {
@@ -118,17 +118,14 @@ void Checker::check_move(ExprId id, bool base) {
 
 void Checker::consume(ExprId id, bool base) {
     auto &h = p.expr(id);
-    if (h.op == Op::Invalid || h.type == never_type || h.type == error_type)
+    if (h.type == never_type)
         return;
     h.transfer = h.op == Op::LogicalCopy ? Transfer::LogicalCopy
                  : h.op == Op::Take      ? Transfer::Take
                                          : Transfer::Direct;
     if (h.op == Op::LogicalCopy || h.op == Op::Take)
         return;
-    if (!types[h.type].complete && !types[h.type].foreign)
-        pending.push_back([this, id, base] { check_move(id, base); });
-    else
-        check_move(id, base);
+    check_move(id, base);
 }
 void Checker::transfer(ExprId id, TypeId dest, bool base) {
     expression(id, dest);
@@ -137,8 +134,6 @@ void Checker::transfer(ExprId id, TypeId dest, bool base) {
 }
 void Checker::writable(ExprId id, std::string_view action) {
     auto &h = p.expr(id);
-    if (h.type == error_type)
-        return;
     if (!h.place)
         d.report(D::err_not_place, where(id), {std::string(action)});
     else if (!h.writable)
@@ -172,11 +167,10 @@ TypeId Checker::symbol(ExprId id, TypeId expected, bool callee) {
     auto &s = symbols[sym];
     auto ty = s.type;
     auto &t = types[ty];
-    if (t.foreign && !c.complete(t.foreign, boundary))
-        p.incomplete_c_uses.insert(e.span);
+    record_type_use(e.span, ty);
     if (s.kind == SymbolKind::Constant) {
         h.op = Op::Value;
-        h.constant = true;
+        h.constant = s.constant;
         h.bits = s.value;
     } else if (s.is_type()) {
         h.op = Op::TypeName;
@@ -242,6 +236,9 @@ TypeId Checker::member(ExprId id, bool callee) {
     bool can_write =
         h.arrow ? types[t].writable : obj.writable || (!obj.place && types[t].aggregate());
     auto actual = h.arrow ? types[t].element : t;
+    if (types[actual].kind == Kind::Record &&
+        !require_object(actual, e.span, "member access", true))
+        return error_type;
     auto lookup_type = actual;
     auto &last = e.path.parts.back();
     bool exact = h.arrow ? !types[actual].inheritable : obj.exact;
@@ -249,15 +246,15 @@ TypeId Checker::member(ExprId id, bool callee) {
         syntax::Path parent = e.path;
         parent.parts.pop_back();
         auto decl = lookup(parent);
-        if (!decl || !symbols[decl].is_type() || !types.derived(actual, symbols[decl].type)) {
+        if (!decl)
+            return error_type;
+        if (!symbols[decl].is_type() || !types.derived(actual, symbols[decl].type)) {
             d.report(D::err_qualified_method, e.span, {parent.str()});
             return error_type;
         }
         lookup_type = symbols[decl].type;
         exact = true;
     }
-    if (types[actual].foreign && !require_c_layout(types[actual], boundary, e.span, "field access"))
-        return error_type;
     auto sym = p.member(lookup_type, last.text);
     if (!types[actual].foreign &&
         (last.text == "copy" || last.text == "drop" || last.text == "init")) {
@@ -347,8 +344,7 @@ TypeId Checker::index(ExprId id) {
     if (!t.pointer())
         h.root = place.root;
     h.volatile_ = !t.pointer() && place.volatile_;
-    require_object(t.element, e.span, "indexing", true);
-    return t.element;
+    return require_object(t.element, e.span, "indexing", true) ? t.element : error_type;
 }
 
 TypeId Checker::array_literal(ExprId id, TypeId expected) {
@@ -361,14 +357,10 @@ TypeId Checker::array_literal(ExprId id, TypeId expected) {
     if (!expected) {
         TypeId element;
         auto merge = [&](TypeId next) {
-            if (!next || next == null_type || next == never_type || element == error_type)
+            if (!next || next == null_type || next == never_type || next == element)
                 return;
-            if (!element || next == element) {
+            if (!element) {
                 element = next;
-                return;
-            }
-            if (next == error_type) {
-                element = error_type;
                 return;
             }
             auto common = types[element].numeric() && types[next].numeric()
@@ -389,15 +381,13 @@ TypeId Checker::array_literal(ExprId id, TypeId expected) {
                 merge(expression(child));
             }
         }
-        if (element == error_type)
-            return error_type;
         if (!element || !types[element].object()) {
             d.report(D::err_array_literal, e.span, {"array", "cannot infer a common element type"});
             return error_type;
         }
-        expected = types.array(element, e.args.size());
-        layout(expected, e.span, false);
-        require_object(expected, e.span, "an array literal");
+        expected = array_type(element, e.args.size(), e.span);
+        if (expected == error_type)
+            return error_type;
     }
     auto &t = types[expected];
     if (t.kind != Kind::Array || t.count != e.args.size()) {
@@ -422,6 +412,8 @@ TypeId Checker::expression(ExprId id, TypeId expected, bool callee) {
         old_checked.resize(p.exprs.size());
     if (!old_checked[id.index])
         check_old(id, {}, {});
+    if (d.stopped())
+        return error_type;
     Depth depth(*this);
     h.checked = true;
     if (nesting > 384) {
@@ -438,8 +430,10 @@ TypeId Checker::expression(ExprId id, TypeId expected, bool callee) {
                     : number->fits(64, true) ? builtin(Builtin::I64)
                                              : builtin(Builtin::U64);
         }
-        if (!number->fits(types[t].size * 8, types[t].is_signed))
+        if (!number->fits(types[t].size * 8, types[t].is_signed)) {
             type_error(D::err_literal_range, id, expected, {number->str(), types[t].name});
+            return error_type;
+        }
         mark_exact(id, t);
         return t;
     }
@@ -494,7 +488,10 @@ TypeId Checker::expression(ExprId id, TypeId expected, bool callee) {
     case Expr::Error:
         break;
     }
-    if (h.type != error_type && !h.place && types[h.type].aggregate())
+    check_projection(id);
+    if (d.stopped())
+        return h.type = error_type; // An error inside leaves no type.
+    if (!h.place && types[h.type].aggregate())
         h.exact = true;
     return h.type;
 }

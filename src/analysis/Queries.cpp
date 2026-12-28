@@ -58,9 +58,9 @@ SymbolInfo Analysis::State::describe(const Occurrence &entry) const {
     auto definition = s.definition ? program.tree.decls[s.definition].name.span : s.span;
     SymbolInfo info{s.name,     s.qualified,          type.name,  s.span,
                     definition, category(program, s), entry.span, entry.declaration};
-    if (info.kind == SymbolInfo::Kind::Label)
+    if (info.kind == SymbolInfo::Kind::Label || entry.type == front::error_type)
         info.type.clear();
-    if (s.kind == front::SymbolKind::Constant && type.size && type.size <= 8) {
+    if (s.kind == front::SymbolKind::Constant && s.constant && type.size && type.size <= 8) {
         info.constant_value = Integer::from_bits(s.value, type.size * 8, type.is_signed).str();
         if (auto it = type.enumerators.find(s.value); it != type.enumerators.end())
             info.original = program.symbols[it->second].span;
@@ -75,9 +75,9 @@ std::optional<TypeLayout> Analysis::layout_at(FileId file, uint32_t offset) cons
     auto &t = p.types[type];
     if (!t.complete || !t.object())
         return {};
-    if (t.foreign) {
-        auto it = p.incomplete_c_uses.upper_bound({file, offset, UINT32_MAX});
-        if (it != p.incomplete_c_uses.begin()) {
+    if (t.kind == front::Kind::Record) {
+        auto it = p.incomplete_uses.upper_bound({file, offset, UINT32_MAX});
+        if (it != p.incomplete_uses.begin()) {
             auto &use = *std::prev(it);
             if (use.file == file && offset < use.end)
                 return {};

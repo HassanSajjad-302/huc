@@ -204,6 +204,7 @@ void CodeGen::verify_inlining() {
                 auto &sym = p.symbols[id];
                 d.report(D::err_inline_required, site, {sym.name})
                     .note(D::note_declaration, sym.span, {sym.name});
+                return;
             }
 }
 Output CodeGen::run(const mir::Unit &unit) {

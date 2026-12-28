@@ -251,6 +251,7 @@ void Session::validate() const {
             reason += " C configuration";
         d.report(D::err_c_input_changed,
                  unit.input.blocks.empty() ? Span{} : unit.input.blocks.front(), {reason});
+        return;
     }
 }
 } // namespace huc::foreign

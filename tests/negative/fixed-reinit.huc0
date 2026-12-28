@@ -1,13 +1,11 @@
 module negative.fixed_reinit;
-fn nested() -> i32 {
+fn nested() -> void {
     let [noinit] x: i32;
     x = (x = 1);                     //~ err-fixed-reinit
-    return x;
 }
-fn conditional(b: bool) -> i32 {
+fn conditional(b: bool) -> void {
     let [noinit] y: i32;
     y = b ? (y = 1) : 2;             //~ err-fixed-reinit
-    return y;
 }
 fn sequential() -> i32 {
     let [noinit] z: i32;

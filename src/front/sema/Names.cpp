@@ -12,13 +12,21 @@ bool Checker::intrinsic_name(std::string_view name) const {
            name == "staged_line";
 }
 
+void Checker::record_type_use(Span span, TypeId id) {
+    auto &t = types[id];
+    if (t.kind == Kind::Record && (!t.complete || (t.foreign && !c.complete(t.foreign, boundary))))
+        p.incomplete_uses.insert(span);
+}
 void Checker::bind(DeclId decl, SymbolId id) {
+    if (d.stopped())
+        return; // Tools see only what was checked before the error.
     p.bindings.at(decl.index) = id;
     auto span = tree.decls[decl].name.span;
     p.references.push_back({span, id, true});
-    auto &type = types[symbols[id].type];
-    if (type.foreign && !c.complete(type.foreign, boundary))
-        p.incomplete_c_uses.insert(span);
+    // A type's defining name describes the resulting type. Other declarations,
+    // including parameters of forwards, have only the layout visible here.
+    if (symbols[id].kind != SymbolKind::Type)
+        record_type_use(span, symbols[id].type);
 }
 void Checker::refer(Span where, SymbolId id) {
     if (id)
@@ -70,7 +78,9 @@ SymbolId Checker::result_local() const {
     return {};
 }
 
-SymbolId Checker::lookup(const Path &path, bool report, TypeId *qualifier) {
+SymbolId Checker::lookup(const Path &path, TypeId *qualifier) {
+    if (d.stopped())
+        return {};
     auto &parts = path.parts;
     auto &last = parts.back();
     if (parts.size() == 1) {
@@ -81,14 +91,13 @@ SymbolId Checker::lookup(const Path &path, bool report, TypeId *qualifier) {
             }
         }
     } else if (parts.size() == 2 && parts[0].text == "c")
-        return foreign_name(last, report);
+        return foreign_name(last);
     auto &m = p.graph.modules[module];
     auto visible = [&](SymbolId sym, Span site) {
         auto &s = symbols[sym];
         if (s.module != module && !s.published) {
-            if (report)
-                d.report(D::err_private_name, site, {s.name, p.graph.modules[s.module].name})
-                    .note(D::note_declaration, s.span, {s.name});
+            d.report(D::err_private_name, site, {s.name, p.graph.modules[s.module].name})
+                .note(D::note_declaration, s.span, {s.name});
             return false;
         }
         refer(site, sym);
@@ -120,10 +129,11 @@ SymbolId Checker::lookup(const Path &path, bool report, TypeId *qualifier) {
             if (!visible(type_sym, parts[parts.size() - 2].span))
                 return {};
             auto type = symbols[type_sym].type;
+            record_type_use(parts[parts.size() - 2].span, type);
             if (qualifier)
                 *qualifier = type;
             auto sym = p.member(type, last.text);
-            if (!sym && report)
+            if (!sym)
                 d.report(D::err_unknown_member, last.span, {types[type].name, last.text});
             refer(last.span, sym);
             return sym;
@@ -131,32 +141,29 @@ SymbolId Checker::lookup(const Path &path, bool report, TypeId *qualifier) {
     }
     if (auto sym = find(parts.size(), false))
         return visible(sym, last.span) ? sym : SymbolId{};
-    if (report) {
-        if (parts.size() > 1) {
-            auto qual = path.str(".");
-            qual.resize(qual.size() - 1 - last.text.size());
-            if (!m.visible.contains(qual) && !m.aliases.contains(parts[0].text)) {
-                d.report(D::err_module_hidden, path.span(), {qual});
-                return {};
-            }
+    if (parts.size() > 1) {
+        auto qual = path.str(".");
+        qual.resize(qual.size() - 1 - last.text.size());
+        if (!m.visible.contains(qual) && !m.aliases.contains(parts[0].text)) {
+            d.report(D::err_module_hidden, path.span(), {qual});
+            return {};
         }
-        d.report(D::err_unknown_name, path.span(), {path.str()});
     }
+    d.report(D::err_unknown_name, path.span(), {path.str()});
     return {};
 }
 
-// Looking at a name to rank overloads must not resolve it again after
-// another C block, an impl or a namespace switch changes the lookup view.
+// Reuse the binding from overload ranking and record each reference once.
 Checker::NameBinding Checker::resolve_name(ExprId id) {
     auto [it, added] = resolved_names.try_emplace(id);
     auto &result = it->second;
     if (added)
-        result.symbol = lookup(tree.exprs[id].path, true, &result.qualifier);
+        result.symbol = lookup(tree.exprs[id].path, &result.qualifier);
     return result;
 }
 
-TypeId Checker::type(syntax::TypeId id) {
-    if (!id)
+TypeId Checker::type(syntax::TypeId id, std::string_view inline_field) {
+    if (d.stopped())
         return error_type;
     auto &binding = p.type_refs.at(id.index);
     if (binding)
@@ -175,9 +182,13 @@ TypeId Checker::type(syntax::TypeId id) {
             d.report(D::err_object_type, s.span, {s.name.str(), "a type"});
             break;
         }
+        if (!inline_field.empty() && symbols[sym].type == owner) {
+            d.report(D::err_recursive_layout, s.span,
+                     {types[owner].name, std::string(inline_field)});
+            break;
+        }
         binding = symbols[sym].type;
-        if (auto record = types[binding].foreign; record && !c.complete(record, boundary))
-            p.incomplete_c_uses.insert(s.span);
+        record_type_use(s.span, binding);
         break;
     }
     case syntax::Type::Pointer: {
@@ -190,10 +201,8 @@ TypeId Checker::type(syntax::TypeId id) {
         break;
     }
     case syntax::Type::Array: {
-        auto elem = type(s.element);
+        auto elem = type(s.element, inline_field);
         auto n = syntax::parse_number(s.count.text);
-        if (!n.valid)
-            break;
         Integer size(n.digits, n.base);
         if (!n.suffix.empty()) {
             auto kind = types.named(n.suffix);
@@ -206,9 +215,7 @@ TypeId Checker::type(syntax::TypeId id) {
             d.report(D::err_array_count, s.count.span, {s.count.text});
             break;
         }
-        binding = types.array(elem, size.low_bits());
-        require_object(elem, s.span, "array element");
-        layout(binding, s.span, false);
+        binding = array_type(elem, size.low_bits(), s.span);
         break;
     }
     case syntax::Type::Function: {
@@ -218,37 +225,18 @@ TypeId Checker::type(syntax::TypeId id) {
             sig.parameters.push_back(type(arg));
         binding = types.function(std::move(sig));
         validate_signature(binding, s.span);
-        // Function types may mention opaque structures. If a complete
-        // declaration is available, an abstract object still cannot
-        // cross this boundary by value.
-        auto check = [this, span = s.span](TypeId t) {
-            if (types[t].abstract)
-                d.report(D::err_abstract_value, span, {types[t].name});
-        };
-        auto validate = [this, check](TypeId t) {
-            if (types[t].kind != Kind::Record)
-                return;
-            if (types[t].complete)
-                check(t);
-            else
-                pending.push_back([check, t] { check(t); });
-        };
-        auto &signature = types[binding].signature;
-        validate(signature.result);
-        for (auto t : signature.parameters)
-            validate(t);
         break;
     }
     case syntax::Type::Error:
         break;
     }
+    if (d.stopped())
+        binding = error_type; // An error inside leaves no type.
     return binding;
 }
 
 bool Checker::c_signature(TypeId id, bool nested) const {
     auto &t = types[id];
-    if (t.kind == Kind::Invalid)
-        return true;
     if (t.kind == Kind::Enum)
         return false;
     if (t.aggregate()) {
@@ -275,8 +263,9 @@ void Checker::validate_signature(TypeId id, Span site) {
     auto &t = types[id];
     auto &sig = t.signature;
     if (sig.calling == Convention::Slot) {
-        if (sig.parameters.empty() || !types[sig.parameters.front()].pointer() ||
-            !types[types[sig.parameters.front()].element].dynamic)
+        auto first = sig.parameters.empty() ? TypeId{} : sig.parameters.front();
+        auto &receiver = types[first];
+        if (!receiver.pointer() || !types[receiver.element].dynamic)
             d.report(D::err_function_type, site,
                      {t.name, "a virtual slot needs a pointer to a virtual structure first"});
     }
@@ -290,8 +279,8 @@ void Checker::validate_signature(TypeId id, Span site) {
     }
 }
 
-SymbolId Checker::foreign_name(const syntax::Name &n, bool report) {
-    auto id = c.lookup(boundary, n.text, n.span, report);
+SymbolId Checker::foreign_name(const syntax::Name &n) {
+    auto id = c.lookup(boundary, n.text, n.span);
     if (!id)
         return {};
     auto &fact = c.decl(id);
@@ -325,11 +314,15 @@ SymbolId Checker::foreign_name(const syntax::Name &n, bool report) {
         s.mut = !fact.fixed;
         s.volatile_ = fact.is_volatile;
         s.thread_local_storage = fact.thread_local_storage;
+        s.constant = kind == SymbolKind::Constant;
         s.value = fact.constant;
         s.alignment = types[type].align;
-        if (type == error_type && report)
-            d.report(D::err_c_type, n.span, {c.type(fact.type).spelling, n.text});
         entry->second = sym;
+        if (type == error_type) {
+            refer(n.span, sym); // Tools can still go to the C declaration.
+            d.report(D::err_c_type, n.span, {c.type(fact.type).spelling, n.text});
+            return {};
+        }
     }
     refer(n.span, entry->second);
     return entry->second;
@@ -393,7 +386,6 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         t.foreign = t.representation = id;
         t.is_union = ct.is_union;
         t.foreign_declaration = ct.declaration;
-        t.sealed = ct.defined_record();
         t.complete = ct.size != 0;
         t.size = ct.size;
         t.align = ct.align;

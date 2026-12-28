@@ -13,7 +13,7 @@ Session::Session(const AnalysisRequest &r, bool emit, bool debug)
 void Session::run(const AnalysisRequest &r) {
     auto &d = state->diagnostics;
     auto &p = state->program;
-    if (d.failed())
+    if (d.stopped())
         return;
     if (r.target.triple != "x86_64-unknown-linux-gnu" && r.target.triple != "x86_64-pc-linux-gnu") {
         d.report(D::err_unsupported, {}, {r.target.triple, "the x86-64 Linux compiler"});
@@ -23,7 +23,7 @@ void Session::run(const AnalysisRequest &r) {
         poll(r.cancellation);
         front::check(p, state->sources, d, foreign, r);
         state->index(r, foreign);
-        if (!d.failed())
+        if (!d.stopped())
             foreign.validate();
         state->mir = mir::lower(p, state->sources, d, r.cancellation);
         for (size_t i = 0; i < state->mir.bodies.size(); ++i) {

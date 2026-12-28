@@ -49,6 +49,7 @@ void check_inline_calls(const Unit &unit, const Program &p, Diagnostics &d) {
                 auto &sym = p.symbols[edge.target];
                 d.report(D::err_inline_required, edge.site, {sym.name})
                     .note(D::note_declaration, sym.span, {sym.name});
+                return;
             }
         }
     }

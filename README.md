@@ -24,11 +24,11 @@ without a marker. Structures, methods, pointers, floating point, and
 [compile-time allocation](docs/huc1/huc1-specification.md#43-compile-time-allocation)
 all work; runtime memory, foreign calls, and untracked external effects are
 excluded, and undefined behavior is a compile-time error. Compile-time data can
-persist in `let1` storage across calls. Ordinary `fn` definitions still appear
-in HUC0; a generic `fn` specialization used only at compile time is checked and
-evaluated without requiring a runtime definition. Ordinary `fn` bodies are
-prepared when encountered; angle-header `fn` and `struct` bodies stay deferred
-until requested, even when their parameter list is empty (`fn helper<>()`).
+persist in `let1` storage across calls. Ordinary functions appear in HUC0.
+The translator checks ordinary inline methods just after their structure.
+Generic functions, including `fn helper<>()`, and methods of generic
+structures need a runtime body only on demand. Their bodies wait until
+the end of the requesting file. Compiler calls execute immediately.
 
 Declarations use `fn`, `struct`, and `let`, with angle-bracket parameters for
 families: `fn choose<T: auto>(left: T, right: T)`. A second list supplies a
@@ -38,8 +38,10 @@ Function calls may omit angles when arguments are deduced, defaulted, or absent:
 Generic variables always use a block: `let value<T: auto> { let value: T = T(); }`.
 The outer header has no attributes or binding `mut`; the same-name inner
 declaration supplies the variable's attributes, mutability, type, and initializer.
-`let1` and `import1` retain compiler-only bindings and imports. A module-level
-`let1` is typed compiler storage. Each module has its own state, so changing
+`let1` declares compiler storage. `import1` gives compiler-only access to a
+user module. Every HUC1 file can use the built-in
+[`meta::` namespace](docs/huc1/huc1-specification.md#21-bootstrap-boundary)
+without an import. Each module has its own state, so changing
 an imported `let1 mut` does not change the dependency or a sibling module.
 Imports merge completed states in source order: the later value wins for the
 same object, even if unchanged. Pointers, structures, and allocations follow
@@ -55,15 +57,16 @@ type layouts use their defining module's state. See the
 Specializations are selected by structural patterns, without declaration-level
 conditions. Use `if1` inside a selected body to choose code or report an invalid
 request with
-[`compiler::error(message)`](docs/huc1/huc1-specification.md#36-explicit-compile-time-errors).
+[`meta::error(message)`](docs/huc1/huc1-specification.md#36-explicit-compile-time-errors).
 A failed body does not cause another specialization to be tried. Patterns cover
 C++'s structural forms, including repeated binders such as `<T, T>` and family
 binders such as `<C<T>>`, so traits like `is_same` are library code.
 
-Each file is a module with its own namespace. `import` processes source once
+Each file is a module with its own namespace. HUC1 imports only `.huc1`
+files and HUC0 imports only `.huc0` files. `import` processes source once
 as part of the same translation unit, preserving the imported code's lexical
-scope. A file may name only the modules it imports, plus modules they
-re-export with `pub import`. Declarations are private to their file unless
+scope. A file gains access to other source modules through direct imports
+and re-exports with `pub import`. Declarations are private to their file unless
 marked `pub`. A specialization lives in the file that declares its family or
 one of its types. Generics can accept caller-defined types without reverse
 imports. Staging writes one flattened HUC0 file, using `module name;` sections
@@ -76,12 +79,12 @@ in `c::puts("hello")`. A Clang library embedded in the compiler reads the C
 text, so HUC never repeats a C declaration. See
 [C integration](docs/huc0/c-integration.md).
 
-Generated code is a value. Compile-time functions return `compiler::Code`,
-built with `compiler::local` or `compiler::around`, and
+Generated code is a value. Compile-time functions return `meta::Code`,
+built with `meta::local` or `meta::around`, and
 `#code;` inserts it where the `#` appears. `@` evaluates an expression; it does
 not insert the value that comes back, so `let x: i32 = @compute();` never
 inserts code into its caller. A direct module action, such as
-`@compiler::module(text);`, can publish declarations. Inside an `@`
+`@meta::module(text);`, can publish declarations. Inside an `@`
 or `#` operand, and in code already running in the compiler, compiler calls
 need no further `@`.
 
@@ -89,7 +92,8 @@ Built-in [attributes](docs/huc0/huc0-specification.md#49-attributes) use one
 bracket syntax right after the keyword: `struct [align(64)] Slot`,
 `struct [pack(1)] Header`, `let [bits(3)] mut mode: u32;`,
 `fn [inline] add(...)`, and `if [unlikely] (err)`. A generic `fn` or `struct`
-header's list is deferred with its body, so it can use the family's parameters.
+header's list can use the family's parameters. A runtime request can
+need the signature before the body is prepared.
 Generic `let` puts its attributes only on the inner declaration. Outside a
 generic variable's selection body, `#` can generate attributes. HUC has no
 user-defined attributes.
@@ -97,8 +101,8 @@ user-defined attributes.
 Compiler calls use ordinary parameters: the argument decides whether each
 receives a **value binding** or an **expression binding**. A `let1` or actual
 compiler local supplies a value; a runtime `let` supplies an unevaluated
-expression. `compiler::is_expr_param(name)` lets `if1` select the right branch
-without reading the argument. `compiler::expr(name)` extracts an expression
+expression. `meta::is_expr_param(name)` lets `if1` select the right branch
+without reading the argument. `meta::expr(name)` extracts an expression
 binding's HUC0 text. Existing deduction and partial specialization can choose
 traversal code for a vector, set, or custom container. Expression bindings do
 not expose runtime objects; ordinary runtime calls keep their value semantics.
@@ -113,17 +117,20 @@ Text generation has two
 [generation modes](docs/huc1/huc1-specification.md#31-program-mode-and-evaluation-mode):
 **program mode** prepares the HUC0 program; **evaluation mode** prepares a private
 body for the compiler to execute. Inserted local code is parsed and checked
-in both. `compiler::module(text)` and `compiler::module_before(text)` are
+in both. `meta::module(text)` and `meta::module_before(text)` are
 explicit program-mode actions; calling them in evaluation mode is an error.
 Builders return text and their callers choose the action. Local `Code` values
 still insert with `#`, including `around` blocks. Generated text is HUC1 and
-is prepared at its insertion point. All names must be declared before use.
+is processed at its insertion point. Ordinary names must be declared before use.
 
 [Declarations and preparation](docs/huc1/declarations-and-preparation.md) define
 forward declarations, incomplete types, `impl` blocks, explicit receivers,
-static functions, and `specialize` for another module's family. HUC1 resolves
-overloads once and prints distinct names in HUC0. Compiler execution permits
-at most 512 active HUC calls.
+static functions, and `specialize` for another module's family. Inline
+methods see their complete structure. In program mode, generic functions
+and methods use an end-of-file queue. HUC1 resolves overloads once and
+prints distinct names in HUC0. It puts every method body in an `impl`.
+Handwritten HUC0 and HUC1 allow inline bodies. Compiler execution needs
+the definition at the call and permits at most 512 active HUC calls.
 
 [Every compile-time call runs again](docs/huc1/huc1-specification.md#42-repeated-compiler-calls),
 even with identical arguments; only an explicit `let1` keeps a result. The
@@ -482,9 +489,10 @@ build/glowtide/bin/glowtide
   `-O3` apply to both HUC and C. Use `-g` for DWARF information.
 - `--diagnostics=json` writes one JSON object per report to standard
   error, including its code, named arguments, source range and notes.
-  The diagnostic catalog controls warning defaults. `-Wall` also enables
-  optional warnings, `-Wno-old-move` suppresses one warning, and
-  `-Werror` promotes enabled warnings to errors.
+  The compiler stops at the first error. The diagnostic catalog controls
+  warning defaults. `-Wall` also enables optional warnings,
+  `-Wno-old-move` suppresses one warning, and `-Werror` promotes enabled
+  warnings to errors, which are all reported.
 
 For the full list, run `huc --help`. The compiler can also record the C
 inputs of a translation unit and check them on a later invocation.
@@ -508,8 +516,9 @@ The [public translator](include/huc/huc0/Compiler.h) accepts a
 `Huc0CompileRequest` and returns artifacts, diagnostics, dependencies
 and effective C settings. The driver owns linking. The separate
 [analysis interface](include/huc/analysis/Analysis.h) handles unsaved
-file overlays, cancellation and revision-tagged snapshots. Positions
-use byte offsets into the snapshot's immutable files. The
+file overlays, cancellation and revision-tagged snapshots. After an
+error a snapshot holds what was checked before it. Positions use byte
+offsets into the snapshot's immutable files. The
 [client test](tests/unit/Client.cpp) shows both APIs.
 
 | Library | Responsibility |

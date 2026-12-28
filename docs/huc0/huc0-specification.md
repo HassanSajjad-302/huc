@@ -209,7 +209,6 @@ uses the existing declarations and runtime objects.
 | Unseen | Create a record and process the source |
 | Loading | Diagnose a cycle, showing the import chain |
 | Loaded | Use the existing record and bind the requested alias |
-| Failed | Report the dependency failure; do not build a partial second copy |
 
 The resolver must preserve source identity:
 
@@ -280,19 +279,22 @@ and command-line spelling remain open in [C integration](c-integration.md).
 ### 2.2 Declaration order
 
 Ordinary lookup requires a declaration before use for functions,
-globals, types and members. An inline method sees the members declared
-above it. Code after the structure body sees all members that body
-declares. A method added only by an `impl` is visible from its header
-onward. There is no argument-dependent lookup.
+globals, types and members. Check inline method bodies in source order
+immediately after the structure closes. They see every member declared
+in the structure. A member added by an `impl` becomes visible at its
+first declaration. There is no argument-dependent lookup.
+
+Method headers, field defaults and the fields named as initialization
+targets keep their written order. An initializer expression in an
+`init` entry belongs to the method body (section 4.6).
 
 An enum initializer may refer only to earlier members of the same enum
 (section 4.1.1). Labels have their own namespace and are visible
 throughout their block, including before the declaration (section 7.3.2).
 
-Layout checks can wait for a HUC structure or union to become complete.
-Only the [field path of `offset_of`](#674-target-layout-queries)
-defers member lookup with the layout. The type name must already be
-visible at the query. Ordinary field access keeps its declaration order.
+An operation that needs a [complete type](#462-incomplete-and-complete-types)
+requires it at the use. This includes every
+[layout query](#674-target-layout-queries) and the whole path of `offset_of`.
 
 A `c::` name must likewise have an earlier declaration in a C block, or one
 supplied by this module's imports. HUC code sees a C entity as C code at that
@@ -301,9 +303,10 @@ is complete only when its definition is above the use (section 9).
 
 Structure, union and function forwards permit mutual recursion.
 Definitions must follow in the same file. A structure or union may
-remain opaque. Forward declarations carry no attributes except
+remain opaque. Module-scope forwards carry no attributes except
 function `callconv` and `export`. Visibility, declaration kind and
 signatures must agree (sections 2.2.1, 4.1.2 and 4.6.2).
+Member forwards follow [section 4.6.3](#463-methods-and-impl).
 
 A global follows the type and initialization rules of a local,
 with the [self-link exception](#223-constant-initializers).
@@ -467,9 +470,8 @@ word.
   and the values must be constant, as the entry above says. So no value
   that needs cleanup becomes data by this rule.
 - **A `[noinit]` field with no parameter is no step.** Nothing is stored.
-- **Use the declarations visible at the initializer.** A layout
-  query can count as a constant step while its result and field
-  path wait for type completion (section 6.7.4).
+- **Use the declarations visible at the initializer.** A layout query
+  is a constant step only with a complete operand type (section 6.7.4).
 
 A valid initializer outside this set is a **runtime initializer**.
 Its classification is independent of optimization. A
@@ -1275,7 +1277,8 @@ member size up to that alignment. Reject target layout overflow.
   declarations, `impl`, bit-fields or packing of its own.
 - `union Payload;` follows the
   [forward rules](#462-incomplete-and-complete-types). It takes
-  no attributes and only a union may complete it.
+  no attributes and only a union may complete it. Each member type
+  must be complete at its declaration, even if never selected.
 - In a [packed structure](#495-alignment-and-packing), an
   under-aligned union field and its parts have no usable address.
   A scalar access by name is permitted. `init_at` requires an
@@ -1521,8 +1524,11 @@ struct Request {
 ```
 
 Each entry initializes the field as if by `let field: T = expression`,
-using the field's storage as the destination. The name before `=` names a
-field; the expression uses ordinary name lookup. Entries follow field
+using the field's storage as the destination. The name before `=` must
+name an earlier field of the structure. In an inline `init`, check the
+expression after the structure closes. It can use a later member, as
+can the block. This visibility gives no permission to read a field
+before it is initialized. Entries follow field
 declaration order and evaluate left to right. An omitted entry uses the
 field's declaration initializer or, for a mutable field, default initialization.
 A `[noinit]` field may have an entry, which builds it like any other field.
@@ -1577,9 +1583,8 @@ These are not two overloads. A structure declares one of them.
   a field already declared at the init, just as an ordinary init entry
   names only such a field (section 2.2). A field below the init is a
   field without a parameter.
-- **Only the names are matched there.** A check that needs a complete
-  type waits until the structure is complete, as for any `init`
-  (section 4.6.2).
+- **Check the complete field list at the closing brace.** This includes
+  the defaults of omitted fields, even those declared below the init.
 - **A parameter that matches no field is an error,** also when it is the
   last one. So a misspelled name is found, and it does not become an
   argument that nothing uses. A field of a base and unnamed padding
@@ -1746,10 +1751,9 @@ through a pointer then finds the object's real type (section 4.10.10).
 #### 4.6.2 Incomplete and complete types
 
 A structure or [union](#412-native-unions) has one identity from its
-first declaration. It is incomplete until
-its body has been processed and all types held inline are complete. Pointer
-fields do not require complete pointees. Method bodies, including later `impl`
-bodies, do not determine completion.
+first declaration. It completes at the closing brace of its definition.
+Each base and each type held by value must already be complete. Method
+bodies play no part in completion.
 
 ```huc
 struct Node;
@@ -1765,19 +1769,23 @@ struct Node {
 }
 ```
 
-Before completion, pointers, pointer chains, aliases, and function declarations
-taking or returning the type are allowed. A containing inline field or array
-waits for its element type to complete. A type containing itself inline,
-directly or through arrays, structures or unions, never completes
-and is an error.
+An incomplete type may appear behind a pointer, in an alias, in a
+function type or declaration, or before `::` to name an already declared
+member. An alias keeps the same type and the same restrictions. Pointers
+have their own complete layout.
 
-Checks that need a complete type can wait. These include layout,
-construction, copying, relocation, destruction, pointer arithmetic and
-the [layout queries](#674-target-layout-queries). They fail if the
-required type never completes. An inline method can therefore construct
-or copy its own type. Names follow section 2.2, including the exception
-for a pending `offset_of` field path.
-A pointer's size and alignment do not depend on the pointee's completeness.
+Every other use needs the definition above it. This includes
+
+- fields, including `[noinit]` fields, union members, array elements,
+  locals and globals;
+- by-value parameters and results of a function with a body or a call;
+- `p->x`, `*p`, `p[i]` and pointer arithmetic such as `p + 1`;
+- construction, copying, relocation, assignment and destruction;
+- `size_of`, `align_of` and `offset_of`.
+
+Diagnose an incomplete type at the use. Direct containment of a type
+within itself, including through an array, is a recursive layout error.
+A later definition cannot repair an earlier use.
 
 A structure or union forward declaration may repeat. It has no
 attributes or base clause. All declarations agree on kind and
@@ -1787,31 +1795,52 @@ only where an incomplete type suffices, such as behind a pointer.
 
 #### 4.6.3 Methods and `impl`
 
-Structure methods can be defined inline or in later `impl` blocks in
-the same file and namespace as the structure's definition.
+Structure methods and static functions can be defined inline or in later
+`impl` blocks in the same file and namespace as the structure.
+
+> Check an inline body as if it stood in an `impl` immediately after the
+> structure. Check the bodies in source order.
+
+This covers `init` with its entry expressions, `copy`, `drop` and virtual
+methods. The header declares the method at its written position. Check
+that the definition can take and return its by-value types when checking
+the body. A field default may call an earlier static function. It cannot
+itself query the size of the enclosing type.
 
 ```huc
-struct Parser {
-    let mut depth: u32;
-    fn parse_term(&mut self) -> i32;
-
-    fn parse_expression(&mut self) -> i32 {
-        return self.parse_term();
-    }
+struct Box {
+    fn shifted(&self, k: i32) -> Box { return Box(self.bits << k); }
+    let bits: i32;
+    fn [fieldwise] init(&mut self, bits: i32);
 }
+```
 
-impl Parser {
-    fn parse_term(&mut self) -> i32 {
-        if (self.depth == 0) { return 0; }
-        self.depth -= 1;
-        return self.parse_expression();
+`Box(1).shifted(3).bits` is 8. The body sees both `bits` and the
+constructor. The parameter `k` still hides an outer `k`.
+
+An ordinary method or static function can have one forward declaration
+across the type and all its `impl` blocks. Its matching definition must
+then follow in the same or a later `impl`. The receiver, parameters and
+result must match. This also permits mutually recursive methods of a
+closed enum.
+
+```huc
+enum Parity : u8 { even, odd }
+
+impl Parity {
+    fn is_odd(&self, n: u32) -> bool;
+    fn is_even(&self, n: u32) -> bool {
+        return n == 0 ? true : self.is_odd(n - 1);
+    }
+    fn is_odd(&self, n: u32) -> bool {
+        return n == 0 ? false : self.is_even(n - 1);
     }
 }
 ```
 
 An `impl` targets a directly named HUC structure or closed enum in
 the same file and namespace. Aliases and foreign types are ineligible.
-An enum `impl` may define only ordinary methods and static functions.
+An enum `impl` may declare and define only ordinary methods and static functions.
 Their names must be distinct from the enumerators. An `impl` takes no
 `pub`. All its members are public. Several blocks may target the same
 type, sharing one member namespace with its existing members. A field and
@@ -1826,21 +1855,18 @@ lifecycle member. Ordinary methods and static functions may instead be both
 declared and defined in an `impl`. A virtual method is declared in the
 structure too; an `impl` cannot add one (section 4.10.4).
 
-A body-less member declaration needs exactly one definition in an `impl` with
-the same signature, unless it is marked `[abstract]` or `[fieldwise]`. An
-abstract declaration is complete as written: it must not have a body, inline
-or in an `impl`. So are a fieldwise init (section 4.6) and a fieldwise copy
-(section 6.6). An `[override]` method in a derived structure is a separate
-declaration with its own body. `impl` blocks contain definitions, not
-body-less declarations, fields, or type attributes. Constructor entries and
-function attributes go on the definition; the declaration repeats only
-`callconv`, and `virtual` or `override` on a virtual method.
+An abstract method, a fieldwise init (section 4.6) and a fieldwise copy
+(section 6.6) are complete at their semicolon. None can have a body.
+Every other member forward needs exactly one matching definition in an
+`impl`. An `[override]` method in a derived structure is a separate
+declaration with its own body. An `impl` cannot add fields or type
+attributes. Put constructor entries and function attributes on the
+definition. Repeat only `callconv` and any `virtual` or `override` on
+the forward.
 
-Items are read sequentially. To call a later method, declare it in the
-structure. The compiler does not scan ahead for `impl` blocks. Changing a
-method's location does not change its runtime semantics. Parameter-to-field
-forwarding is not part of this design: passing an Advanced value into an
-ordinary by-value parameter and then into a field still relocates it.
+Read each `impl` in order. To call a later method, declare it first in
+the structure or in an `impl`. Passing an Advanced value into an ordinary
+by-value parameter and then into a field still relocates it.
 
 #### 4.6.4 Receivers and static functions
 
@@ -2853,7 +2879,8 @@ Write the base after the structure's name: `struct Circle : Shape { ... }`.
 - A base from another module must be `pub`, like any name used from another
   file.
 - A forward declaration has no base clause and no attributes: `struct Circle;`.
-  Converting `Circle*` to `Shape*` needs the complete `Circle`.
+  Converting `Circle*` to `Shape*` needs the complete `Circle`. A field
+  default inside `Circle` cannot use that conversion. An inline method can.
 - A C type cannot be a base. A derived structure has no C representation, like
   every HUC structure.
 
@@ -2952,9 +2979,9 @@ abstract structure:
 
 - must be a `[base]` structure. So a leaf that forgets to override an abstract
   method is an error at its own definition;
-- cannot be the type of a local, parameter, result, field, or array element.
-  The one exception is the result type of its own fieldwise copy
-  (section 4.10.11);
+- cannot supply a whole value in storage, a function body or a call. A
+  function type or declaration may name it by value, even before the
+  structure is known to be abstract (section 4.11.1);
 - cannot be constructed with `Shape(...)`, except in the base entry of a
   derived structure's `init` (section 4.10.9);
 - can be pointed to, and `size_of<Shape>()` works.
@@ -3707,9 +3734,8 @@ structure Advanced. A virtual `drop` does, because it is a `drop`.
     declaration means one thing only: a derived structure may copy this
     part. A `copy` expression on the abstract type itself stays an error.
   - **The declaration names its own structure as the result,** because the
-    signature of `copy` is fixed. An abstract structure cannot be a result
-    type anywhere else (section 4.10.4), and nothing ever calls this
-    declaration for a whole value.
+    signature of `copy` is fixed. A declaration may name an abstract result
+    (section 4.10.4). Nothing calls this declaration for a whole value.
   - This in-place copy never makes an abstract value, and it never goes
     around `[nocopy]`.
   - Each structure decides for itself. A fieldwise copy is not inherited:
@@ -3894,8 +3920,7 @@ fn [callconv(c)] (i32) -> void   // a C function (section 4.11.13)
 - The list holds types only. Parameter names, binding `mut`, and parameter
   attributes are not written. They are not part of the type (section 4.11.3).
 - The parameter types and the result type follow the rules of a function
-  declaration. A parameter cannot be `void`, `never`, or an abstract
-  structure. The result may be `void` or `never`.
+  declaration. Only the result may be `void` or `never`.
 - A function type takes two attributes: `callconv` (section 4.11.13) and
   `virtual` (section 4.11.10).
 - The result type takes everything that follows it: `fn(i32) -> i32*` returns
@@ -3919,9 +3944,12 @@ Two function types are the same type when their calling convention, their
 parameter types, and their result type are the same. A `[virtual]` function
 type is never the same type as a plain one.
 
-A function type may name a structure that is not complete yet, as a function
-declaration may (section 4.6.2). A call through the type
-needs the complete types.
+A function type or declaration may name an incomplete structure or union
+or an abstract structure by value (section 4.6.2). In a definition with a
+body and at a call, including an indirect call, the types of by-value
+parameters and results must be complete and not abstract. For example,
+`fn(A) -> void` can be named before or after an abstract `A`, but cannot
+be called.
 
 #### 4.11.2 Values
 
@@ -6319,8 +6347,8 @@ Two non-overloadable HUC0 intrinsics manage these lifetimes:
 | `drop_at(pointer)` | A live `T` | `void`; the slot becomes inactive |
 
 Both infer `T` from a first operand of type `mut T*`. The pointer binding
-itself may be fixed. `T` must be a complete runtime object type, not `void`
-or `never`. Pointer slots are valid destinations when the supplied pointer has
+itself may be fixed. `T` must be a complete runtime object type at the call.
+Pointer slots are valid destinations when the supplied pointer has
 the appropriate pointer-chain type. There is no additional type operand,
 untyped-address overload, or `std::` spelling.
 
@@ -6533,11 +6561,9 @@ Exchange the two fields in `Header` and the result becomes 4.
   first field in `T` and each later field in the preceding field's
   type. A local called `header` has no effect. A single trailing
   comma is valid. Outside this query, `.field` cannot start an expression.
-- Resolve `T` at the query. If it names an incomplete HUC structure
-  or union, keep the entire path until completion (section 4.6.2).
-  Then look up each field in the completed layout. An undeclared
-  type name is an immediate error. A C record must already be
-  complete in the applicable C context.
+- Resolve `T` and the entire path at the query. A structure or union
+  must already be complete (section 4.6.2). A C record needs a complete
+  layout in the applicable C context.
 - `T` must be a HUC structure, a native union, or a supported C
   structure or union. A union member adds zero to the path.
   No member needs to be live and the query selects none.
@@ -6552,9 +6578,6 @@ Exchange the two fields in `Header` and the result becomes 4.
   ([C fields](c-integration.md#36-tags-keywords-and-macro-defined-fields)).
 
 ```huc
-struct Frame;
-let count_offset: usize = offset_of<Frame>(.count);
-
 struct Frame {
     fn position(&self) -> usize {
         return offset_of<Frame>(.count);
@@ -6562,12 +6585,13 @@ struct Frame {
 
     let count: u32;
 }
+
+let count_offset: usize = offset_of<Frame>(.count);
 ```
 
-Both queries give zero. The forward declaration makes `Frame` visible
-to the global initializer. Both paths resolve when `Frame` completes.
-Reading `self.count` at the same point in `position` would be an
-error because ordinary member lookup occurs before `count` is declared.
+Both queries give zero. The body of `position` sees the complete
+structure, so it may also read `self.count`. Moving the global above
+the definition would be an error even with `struct Frame;` above it.
 
 All three queries are constant initializers of type `usize`.
 An array count or an integer attribute argument requires a literal
@@ -7638,9 +7662,10 @@ before its kind is fixed, in a similar way (section 4.11.6):
   it gives the implementation, and for a `[virtual]` callback parameter of
   its own type, where it gives the slot. Neither kind is preferred, so two
   inits that differ only in that kind are a tie;
-- a candidate that cannot take the name is skipped rather than reported. So
-  the name of an abstract method, which has no implementation, never ties:
-  only the `[virtual]` candidate can take it.
+- skip a candidate that cannot take the name. An unrelated parameter
+  such as `i32` cannot choose the default slot for the other candidates.
+  An abstract method has no implementation, so only a `[virtual]`
+  parameter can take it.
 
 To choose, pass a value that already has its type: a typed local, or
 `as<F>(name)` (section 4.11.11).

@@ -48,7 +48,6 @@ extern "C" { static _Thread_local int count; }
           "let value:u64=bit_as<u64>(i);", "let ptr:mut i32* = &c::count;"}) {
         Fixture f(defs + decl);
         f.expect(D::err_global_startup);
-        CHECK(f.diags.error_count() == 1);
         Fixture(defs + decl + entry).valid();
     }
     Fixture("let n:i32=n;").expect(D::err_global_self_read);
@@ -70,7 +69,6 @@ fn choose() -> bool { return true; }
     auto runtime = [&](const char *link, std::string first) {
         Fixture library(ring(link));
         library.expect(D::err_global_startup);
-        CHECK(library.diags.error_count() == 1);
         auto &msg = library.diags.all().front();
         CHECK(library.sources.text(msg.span) == first + "()");
         CHECK(msg.detail == "call to '" + first + "'");
@@ -89,7 +87,6 @@ fn choose() -> bool { return true; }
         auto source = ring(read) + entry;
         Fixture f(source);
         f.expect(D::err_global_self_read);
-        CHECK(f.diags.error_count() == 1);
         auto site = f.diags.all().front().span;
         CHECK(f.sources.text(site) == "ring");
         CHECK(f.sources[site.file].buffer->find("ring[0].next") == site.begin);
@@ -201,7 +198,6 @@ let skipped: bool = true || &"abc"[1] == "bc";
           R"(ptr_as<usize>("abc") + 1usize == ptr_as<usize>("bc"))", R"("left" != "right")"}) {
         Fixture f("let result: bool = " + std::string(expr) + ";");
         f.expect(D::err_global_startup);
-        CHECK(f.diags.error_count() == 1);
         auto op = f.sources.text(f.diags.all().front().span);
         CHECK(op == "==" || op == "!=");
     }

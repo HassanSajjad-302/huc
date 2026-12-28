@@ -32,8 +32,7 @@ TypeId Checker::unary(ExprId id, TypeId expected) {
         h.place = true;
         h.writable = ty.writable;
         h.exact = !types[ty.element].inheritable;
-        require_object(ty.element, e.span, "dereference", true);
-        return ty.element;
+        return require_object(ty.element, e.span, "dereference", true) ? ty.element : error_type;
     }
     if (op == "take" || op == "copy") {
         h.op = op == "take" ? Op::Take : Op::LogicalCopy;
@@ -42,10 +41,7 @@ TypeId Checker::unary(ExprId id, TypeId expected) {
         if (t == void_type)
             d.report(D::err_void_value, where(arg), {text(arg)});
         h.type = t;
-        if (!ty.complete)
-            pending.push_back([this, id] { check_move(id); });
-        else
-            check_move(id);
+        check_move(id);
         return t;
     }
     h.op = Op::Unary;
@@ -172,8 +168,10 @@ TypeId Checker::conditional(ExprId id, TypeId expected) {
     auto target = a && a != never_type ? a : b && b != never_type ? b : expected;
     auto l = expression(left, target), r = expression(right, target);
     auto common = types.common(l, r);
-    if (common == error_type && l != error_type && r != error_type)
+    if (common == error_type) {
         d.report(D::err_common_type, e.op.span, {types[l].name, types[r].name, "?:"});
+        return error_type;
+    }
     for (auto child : {left, right}) {
         convert(child, common);
         consume(child);
@@ -208,7 +206,7 @@ TypeId Checker::assignment(ExprId id) {
     auto &dest = p.expr(lhs);
     bool delayed =
         dest.root && dest.op == Op::Variable && symbols[dest.root].attrs.noinit && op == "=";
-    if (!dest.place && t != error_type)
+    if (!dest.place)
         d.report(D::err_assignment_target, left.span, {text(lhs)});
     else if (!delayed)
         writable(lhs, "assignment");
@@ -218,6 +216,8 @@ TypeId Checker::assignment(ExprId id) {
         transfer(rhs, t);
     } else {
         auto rhs_type = expression(rhs, types[t].numeric() ? t : TypeId{});
+        if (t == error_type || rhs_type == error_type)
+            return error_type;
         if (types[t].pointer() && (op == "+=" || op == "-=") &&
             types[rhs_type].kind == Kind::Integer) {
             require_object(types[t].element, e.span, "pointer arithmetic", true);
@@ -225,7 +225,7 @@ TypeId Checker::assignment(ExprId id) {
                                            op != "-=" && op != "*=" && op != "/=")) {
             d.report(D::err_operator, e.op.span, {op, types[t].name});
         } else if (op == "<<=" || op == ">>=") {
-            if (types[rhs_type].kind != Kind::Integer && rhs_type != error_type)
+            if (types[rhs_type].kind != Kind::Integer)
                 d.report(D::err_operator, e.op.span,
                          {op, types[t].name + " and " + types[rhs_type].name});
             if (auto k = exact(rhs);
@@ -237,42 +237,12 @@ TypeId Checker::assignment(ExprId id) {
     return types[t].advanced ? void_type : t;
 }
 
-// An opaque record may declare a destructor or contain an Advanced
-// field later. In that case its assignment never produces a temporary.
-// Propagate the completed result through any enclosing conditional
-// expressions before MIR decides which temporaries need cleanup.
-void Checker::finish_assignments() {
-    std::set<ExprId> became_void;
-    for (uint32_t n = 0; n < p.exprs.size(); ++n) {
-        ExprId id{n};
-        auto &h = p.expr(id);
-        if (h.op == Op::Conditional) {
-            auto &args = tree.exprs[id].args;
-            auto a = args[1], b = args[2];
-            if (!became_void.contains(a) && !became_void.contains(b))
-                continue;
-            auto no_value = [&](ExprId arm) {
-                return type_of(arm) == void_type || type_of(arm) == never_type;
-            };
-            if (!no_value(a) || !no_value(b))
-                continue;
-            became_void.erase(a);
-            became_void.erase(b);
-        } else if (h.op != Op::Assign || !types[h.type].advanced)
-            continue;
-        h.type = void_type;
-        h.convert_to = {};
-        if (h.transfer != Transfer::Discard)
-            became_void.insert(id);
-    }
-    for (auto id : became_void)
-        d.report(D::err_void_value, where(id), {text(id)});
-}
-
 TypeId Checker::intrinsic(ExprId id, TypeId) {
     auto &e = tree.exprs[id];
     auto &h = p.expr(id);
     auto target = type(e.target);
+    if (target == error_type)
+        return error_type;
     auto &t = types[target];
     auto op = e.op.text;
     bool layout_query = op == "size_of" || op == "align_of" || op == "offset_of";
@@ -283,47 +253,34 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
     }
     if (layout_query) {
         h.op = Op::Layout;
-        h.constant = true;
-        if (target == error_type)
-            return error_type;
         if (op == "offset_of") {
             if (t.kind != Kind::Record) {
                 d.report(D::err_object_type, tree.types[e.target].span,
                          {t.name, "an offset_of record"});
                 return error_type;
             }
-            auto query = [this, id, target, view = boundary] { resolve_offset(id, target, view); };
-            if (t.foreign || t.complete)
-                query();
-            else
-                pending.push_back(query);
+            resolve_offset(id, target);
             return usize_type;
         }
         if (!t.object()) {
             d.report(D::err_layout_query, e.span, {op});
             return error_type;
         }
-        require_object(target, e.span, op, true);
-        auto resolve = [this, target, id, op] {
-            auto &type = types[target];
-            p.expr(id).bits = op == "size_of" ? type.size : type.align;
-        };
-        if (t.complete)
-            resolve();
-        else
-            pending.push_back(resolve);
+        if (!require_object(target, e.span, op, true))
+            return error_type;
+        h.bits = op == "size_of" ? t.size : t.align;
+        h.constant = true;
         return usize_type;
     }
     auto arg = e.args[0];
     auto old = pointer_cast;
     if (op == "ptr_as")
         pointer_cast = arg;
-    auto before = d.error_count();
     auto from = expression(arg, op == "as" && (t.callable() || t.pointer()) ? target : TypeId{});
     pointer_cast = old;
     auto &s = types[from];
     h.op = Op::Cast;
-    if (from == error_type || target == error_type || d.error_count() != before)
+    if (from == error_type)
         return error_type;
     if (op == "bit_as") {
         h.op = Op::BitCast;
@@ -375,27 +332,21 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
                      {t.name, s.name, "the destination is not a base"});
             return error_type;
         }
-        auto check = [this, id, arg, from, target] {
-            auto &base = types[target], &source = types[from];
-            auto &operand = p.expr(arg);
-            std::string reason;
-            if (base.abstract)
-                reason = "the base is abstract";
-            else if (!source.relocatable)
-                reason = "the source cannot be relocated";
-            else if (source.advanced && operand.place && !operand.writable)
-                reason = "the source is fixed";
-            if (!reason.empty())
-                d.report(D::err_invalid_slice, where(id), {base.name, source.name, reason})
-                    .note(D::note_declaration, symbols[source.declaration].span, {source.name});
-            else
-                consume(arg);
-        };
-        require_object(from, e.span, "base conversion");
-        if (s.complete)
-            check();
+        if (!require_object(from, e.span, "base conversion"))
+            return error_type;
+        auto &operand = p.expr(arg);
+        std::string reason;
+        if (t.abstract)
+            reason = "the base is abstract";
+        else if (!s.relocatable)
+            reason = "the source cannot be relocated";
+        else if (s.advanced && operand.place && !operand.writable)
+            reason = "the source is fixed";
+        if (!reason.empty())
+            d.report(D::err_invalid_slice, e.span, {t.name, s.name, reason})
+                .note(D::note_declaration, symbols[s.declaration].span, {s.name});
         else
-            pending.push_back(check);
+            consume(arg);
     } else if (!((s.numeric() && t.numeric()) ||
                  ((t.pointer() || t.callable()) && types.rank(from, target) >= 0))) {
         d.report(D::err_cast, e.span, {s.name, t.name});

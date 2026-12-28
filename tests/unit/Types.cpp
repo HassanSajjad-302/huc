@@ -23,6 +23,182 @@ TEST(closed_enums) {
     Fixture("enum E:u8{a} impl E{fn drop(&mut self)->void{}}").expect(D::err_impl_member);
     Fixture("enum E:u8{a} impl E{fn [virtual] f(&self)->void{}}").expect(D::err_impl_member);
 }
+TEST(complete_type_at_use) {
+    const std::string prefix = "struct S; type Alias=S; type F=fn(S)->S;";
+    const std::string definition = "struct S{let mut x:i32; fn [fieldwise] init(&mut self);}";
+    Fixture(prefix + "fn next(p:S*)->S* {return p;} fn make(x:S)->Alias;" + definition +
+            "fn make(x:S)->Alias{return x;}")
+        .valid();
+    for (auto use : {"struct R{let [noinit] mut s:S;}",
+                     "union U{let mut s:S;}",
+                     "struct R{let items:S[2];}",
+                     "let mut s:Alias;",
+                     "fn f()->void {let [noinit] mut s:S;}",
+                     "fn f(s:S)->void {}",
+                     "fn f()->S {}",
+                     "fn f(p:S*)->i32 {return p->x;}",
+                     "fn f(p:S*)->void {*p;}",
+                     "fn f(p:S*)->void {p[0];}",
+                     "fn f(p:S*)->void {p+1;}",
+                     "fn f(p:S*)->void {p-p;}",
+                     "fn f()->void {S();}",
+                     "fn f(p:mut S*)->void {drop_at(p);}",
+                     "fn f(p:mut S*)->void {init_at(p,S());}",
+                     "fn f(p:mut S*)->void {*p=S();}",
+                     "fn f(p:mut S*)->void {copy *p;}",
+                     "fn f(p:mut S*)->void {take *p;}",
+                     "let n:usize=size_of<S>();",
+                     "let n:usize=align_of<S>();",
+                     "let n:usize=offset_of<S>(.x);"})
+        Fixture(prefix + use + definition).expect(D::err_incomplete_type);
+    Fixture("union U;fn get(p:U*)->i32{return p->x;}union U{let mut x:i32;}")
+        .expect(D::err_incomplete_type);
+    Fixture("struct S; type A=S; struct S{let field:A;}").expect(D::err_recursive_layout);
+    Fixture("struct S{let field:S[2];}").expect(D::err_recursive_layout);
+    for (auto use : {"(*p).x", "p[1].x", "make().x"}) {
+        Fixture f(prefix + "fn make()->S; fn f(p:S*)->i32{return " + use + ";}" + definition +
+                  "fn make()->S{return S();}");
+        f.expect(D::err_incomplete_type);
+    }
+}
+TEST(inline_completion) {
+    Fixture(R"(
+struct Part {
+    fn width() -> usize { return size_of<Part>(); }
+    let bytes: usize = Part::width();
+    fn init(&mut self) : bytes = Part::total() { self.flag = true; }
+    let mut flag: bool;
+    fn total() -> usize { return align_of<Part>() + offset_of<Part>(.flag); }
+})")
+        .valid();
+    Fixture("struct S{let n:usize=size_of<S>();}").expect(D::err_incomplete_type);
+    Fixture("struct S{let n:usize=align_of<S>();}").expect(D::err_incomplete_type);
+    Fixture("struct S{let n:usize=offset_of<S>(.n);}").expect(D::err_incomplete_type);
+    Fixture("struct S{let n:usize=S::width(); fn width()->usize{return 0;}}")
+        .expect(D::err_unknown_member);
+    std::string derived = "struct [base] B{} struct D:B {fn get()->mut D* {return null;} ";
+    Fixture(derived + "let p:D* = D::get(); fn base()->B* {return D::get();}}").valid();
+    Fixture(derived + "let p:B* = D::get();}").expect(D::err_pointer_conversion);
+    Fixture(derived + "let p:B* = as<B*>(D::get());}").expect(D::err_cast);
+    Fixture("struct S{fn init(&mut self): x=1 {} let x:i32;}").expect(D::err_init_entry);
+    Fixture("struct S{fn [fieldwise] init(&mut self,x:i32);let x:i32;}")
+        .expect(D::err_fieldwise_parameter);
+    Fixture("struct S{fn init(&mut self);let x:i32;}impl S{fn init(&mut self):x=1{}}").valid();
+    Fixture("struct A{fn early(&self)->void{self.later();}}"
+            "impl A{fn later(&self)->void{}}")
+        .expect(D::err_unknown_member);
+    Fixture("struct A{fn early(&self)->i32{return later();}} fn later()->i32{return 1;}")
+        .expect(D::err_unknown_name);
+}
+TEST(field_types) {
+    const std::string defs =
+        "struct Later; struct [virtual] Shape{fn [abstract] area(&self)->i32;} ";
+    for (auto [type, code] : {std::pair{"Missing", D::err_unknown_name},
+                              {"void", D::err_object_type},
+                              {"S", D::err_recursive_layout},
+                              {"S[2]", D::err_recursive_layout},
+                              {"Later", D::err_incomplete_type},
+                              {"Shape", D::err_abstract_value},
+                              {"u8[4611686018427387904]", D::err_layout_size}})
+        Fixture(defs + "struct S{let x:" + type + ";}").expect(code);
+    Fixture("struct S{let [bits(40)] x:i32;}").expect(D::err_bit_field);
+}
+TEST(base_types) {
+    for (auto text :
+         {"struct A:A::Missing {}", "struct A; type Alias=A; struct A:Alias::Missing {}"}) {
+        Fixture f(text);
+        f.expect(D::err_unknown_member);
+        CHECK(f.sources.text(f.diags.all().front().span) == "Missing");
+    }
+    for (auto base : {"struct B {let m:i32;}", "struct B;", "union B {let mut m:i32;}",
+                      "type B=i32;", "enum B:i32 {m}"})
+        Fixture(std::string(base) + " struct S:B {}").expect(D::err_base_type);
+    Fixture("struct S{fn init(&mut self):S(){}}").expect(D::err_base_entry);
+    Fixture("struct [base,pack(1)] S {let x:i32;}").expect(D::err_hierarchy_attribute);
+}
+TEST(derived_types) {
+    const std::string defs = "struct [virtual] B {} struct [base] S:B {let mut n:i32; "
+                             "fn [virtual] f(&self)->i32 {return 1;}} "
+                             "struct [base] X {let x:i32;} ";
+    for (auto [text, code] :
+         {std::pair{"fn f(s:S*)->i32* {return s;}", D::err_pointer_conversion},
+          {"union U{let mut x:i32;} fn f(s:S*)->U* {return s;}", D::err_pointer_conversion},
+          {"extern \"C\" { struct R { int x; }; } fn f(s:S*)->c::struct_R* {return s;}",
+           D::err_pointer_conversion},
+          {"struct T:S{} fn f(s:S*)->T* {return s;}", D::err_pointer_conversion},
+          {"fn f(s:S*)->mut X* {return s;}", D::err_pointer_conversion},
+          {"fn f(x:X*)->S* {return as<S*>(x);}", D::err_cast},
+          {"fn f(s:S*)->B {return *s;}", D::err_base_conversion},
+          {"fn f(s:S*)->i32 {return *s;}", D::err_type_mismatch},
+          {"struct T:S {let n:i32;}", D::err_inherited_name},
+          {"struct T:S {fn f(&self)->i32 {return 1;}}", D::err_missing_override},
+          {"struct T:S {fn [override] f(&self)->i64 {return 1;}}", D::err_override},
+          {"struct T:S {fn [virtual] g(&self)->i32 {return 1;}}", D::err_virtual_member},
+          {"struct T:S {fn [virtual] drop(&mut self)->void {}}", D::err_virtual_drop},
+          {"struct [pack(1)] T:S {}", D::err_hierarchy_attribute}})
+        Fixture(defs + text).expect(code);
+    Fixture("struct S{fn [override] f(&self)->i32{return 1;}}").expect(D::err_virtual_member);
+}
+TEST(signatures_and_returns) {
+    Fixture("fn f(x:void)->void{}").expect(D::err_object_type);
+    Fixture("fn f()->i32{return;}").expect(D::err_return);
+    Fixture("type Slot=fn [virtual] (i32[2])->i32;").expect(D::err_function_type);
+    Fixture("struct S {fn init(&mut self,x:i32) {} fn init(&mut self,x:i32) {}}")
+        .expect(D::err_duplicate_name);
+    Fixture("fn f(p:mut i32*)->void {p[0].[active]=true;}").expect(D::err_active_target);
+    Fixture("let x:i32;").expect(D::err_initializer_required);
+}
+TEST(attribute_names) {
+    for (auto text : {"struct [typo] S {}", "struct S {let [typo] x:i32;}", "fn [typo] f()->void;",
+                      "type F=fn [typo] ()->void;", "let [typo] x:i32=1;"})
+        Fixture(text).expect(D::err_unknown_attribute);
+    for (auto bad : {"callconv", "callconv()", "callconv(typo)", "callconv(c,c)"})
+        Fixture("fn [" + std::string(bad) + "] f()->void {}").expect(D::err_attribute_argument);
+    Fixture("fn f(x:i32)->i32 {return x;} let p:fn [callconv(c)](i32)->i32 = f;")
+        .expect(D::err_c_callback);
+}
+TEST(padding_diagnostics) {
+    for (auto bits : {"bits", "bits()", "bits(bad)", "bits(3,4)"})
+        Fixture("struct S{let [" + std::string(bits) + "] _:u32;}")
+            .expect(D::err_attribute_argument);
+    Fixture("struct S{let [bits(300u8)] _:u32;}").expect(D::err_literal_range);
+    Fixture("struct S{let _:u32;}").expect(D::err_reserved_name);
+    Fixture("struct S{let [bits(0)] _:u32;}").expect(D::err_bit_field);
+    Fixture("struct [align(8)] S{let [bits(0)] _:u16;let [bits(0)] _:u32;}")
+        .expect(D::err_bit_field);
+    Fixture("struct S{let [bits(0)] _:u32;let x:u8;}").valid();
+    Fixture("struct [virtual] S{let [bits(0)] _:u32;}").valid();
+}
+TEST(abstract_function_signatures) {
+    std::string defs = "struct A; type Before=fn(A)->void; "
+                       "struct [virtual] A{fn [abstract] size(&self)->i32; "
+                       "fn [fieldwise] copy(&self)->A;} type After=fn(A)->void;";
+    Fixture(defs + "fn convert(f:Before)->After{return f;}").valid();
+    Fixture(defs + "fn bad(x:A)->void{}").expect(D::err_abstract_value);
+    Fixture call(defs + "fn bad(f:Before,p:A*)->void{f(*p);}");
+    call.expect(D::err_abstract_value);
+    Fixture(defs + "fn bad(f:fn()->A)->void{f();}").expect(D::err_abstract_value);
+}
+TEST(impl_forwards) {
+    Fixture("struct T{} impl T{fn [fieldwise] init(&mut self);}").expect(D::err_fieldwise_form);
+    Fixture("struct T{} impl T{fn a(&self)->i32; fn b(&self)->i32{return self.a();}}"
+            "impl T{fn a(&self)->i32{return 1;}}")
+        .valid();
+    Fixture("enum E:u8{x} impl E{fn a()->i32; fn b()->i32{return E::a();}"
+            "fn a()->i32{return 1;}}")
+        .valid();
+    Fixture("impl T{}").expect(D::err_impl_target);
+    Fixture("struct T{} impl T{fn f()->void;}").expect(D::err_missing_definition);
+    Fixture("struct T{fn f()->void;} impl T{fn f()->void;}").expect(D::err_duplicate_name);
+    Fixture("struct T{} impl T{fn f()->void;} impl T{fn f()->void;}").expect(D::err_duplicate_name);
+    for (auto body : {"fn f(&mut self,x:i32)->i32{return x;}", "fn f(&self,x:i64)->i32{return 0;}",
+                      "fn f(&self,x:i32)->i64{return x;}"})
+        Fixture("struct T{} impl T{fn f(&self,x:i32)->i32;" + std::string(body) + "}")
+            .expect(D::err_forward_mismatch);
+    for (auto member : {"fn init(&mut self);", "fn drop(&mut self)->void;", "fn copy(&self)->T;",
+                        "fn [virtual] f(&self)->void;", "fn [override] f(&self)->void;"})
+        Fixture("struct T{} impl T{" + std::string(member) + "}").expect(D::err_impl_member);
+}
 TEST(enum_collision_hints) {
     Fixture implicit("enum E:u8{a=1,b=0,c}");
     implicit.expect(D::err_enum_value);
@@ -129,10 +305,11 @@ TEST(bit_as_types) {
     }
 }
 TEST(offset_paths) {
-    Fixture("struct P; fn f()->usize{return offset_of<P>(.x);}struct P {let x:i32;}").valid();
+    Fixture("struct P; fn f()->usize{return offset_of<P>(.x);}struct P {let x:i32;}")
+        .expect(D::err_incomplete_type);
     Fixture("struct P; let n:usize=offset_of<P>(.x);").expect(D::err_incomplete_type);
     Fixture("let n:usize=offset_of<P>(.x);struct P{let x:i32;}").expect(D::err_unknown_name);
-    Fixture("struct P {fn f(&self)->i32{return self.x;}let x:i32;}").expect(D::err_unknown_member);
+    Fixture("struct P {fn f(&self)->i32{return self.x;}let x:i32;}").valid();
     Fixture("struct P; let n:usize=offset_of<P*>(.x);").expect(D::err_object_type);
     Fixture(R"(extern "C" { struct P; } let n:usize=offset_of<c::struct_P>(.x);
              extern "C" {struct P {int x;};})")
@@ -143,12 +320,12 @@ TEST(offset_paths) {
     for (auto path : {"x", ".x()", ".p->x", ".p[0]", ".[active]", "old .x", ".x,.p", ""})
         Fixture(defs + "let n:usize=offset_of<P>(" + path + ");").expect(D::err_expected);
     Fixture("fn offset_of()->void{}").expect(D::err_intrinsic_name);
-    Fixture missing("struct P; let n:usize=offset_of<P>(.a.b);struct P{let a:Q;} struct Q{}");
+    Fixture missing("struct P{let a:Q;} struct Q{}");
     missing.expect(D::err_unknown_name);
-    Fixture deferred("struct Q{let val:u16;}struct P;let n:usize=offset_of<P>(.a.missing);"
-                     "struct P{let a:Q;}");
-    deferred.expect(D::err_unknown_member);
-    CHECK(deferred.sources.text(deferred.diags.all().front().span) == "missing");
+    Fixture invalid("struct Q{let val:u16;} struct P{let a:Q;} "
+                    "let n:usize=offset_of<P>(.a.missing);");
+    invalid.expect(D::err_unknown_member);
+    CHECK(invalid.sources.text(invalid.diags.all().front().span) == "missing");
     Fixture(R"(extern "C" { struct Bits {unsigned int old : 3;}; }
                let n:usize=offset_of<c::struct_Bits>(.old);)")
         .expect(D::err_offset_field);

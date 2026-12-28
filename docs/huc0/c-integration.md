@@ -226,11 +226,9 @@ fn later_size() -> usize {
 }
 ```
 
-C and C++ treat this code the same way. In a test, both rejected the early
-`sizeof` as applied to an incomplete type. HUC's own structures follow a
-different rule for their layout (HUC0 specification section 4.6.2), because a
-method written inside a structure must be able to use its own type. A C type
-has no HUC methods inside it, so it needs no such rule.
+Both C records and [HUC structures](huc0-specification.md#462-incomplete-and-complete-types)
+must be complete at a layout query. An inline HUC method may measure its
+own structure because its body is checked just after the closing brace.
 
 More details:
 

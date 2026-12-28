@@ -10,10 +10,10 @@ This guide explains what HUC is useful for and how its runtime and staging
 features work together. It includes small examples of individual rules and
 larger examples that resemble real applications.
 
-The compiler does not exist yet. These examples describe the intended design.
-As features are implemented, each example must become either an executable
-test or a generation test that compares generated HUC0 with expected output
-(a golden test).
+The HUC1 translator is planned. The HUC0 compiler can already run
+[the standalone declarations example](../huc0/examples/declarations-and-impl.huc0).
+As staging features are implemented, check each example by running it or
+comparing its generated HUC0 with the expected output.
 
 Separate source files live in [examples/](examples/):
 
@@ -58,7 +58,8 @@ The following syntax and behavior describe language rules, not library proposals
 - ordinary `struct`, deferred `struct Name<>`, and parameterized `struct Name<T: auto>`;
 - `if1`, `for1`, and `while1`;
 - `@` and `#`;
-- `import` and `import1`;
+- `import` and `import1` for source modules, and the built-in
+  [`meta` namespace](huc1-specification.md#21-bootstrap-boundary) in every HUC1 file;
 - constructors named `init`;
 - `copy` expressions, `copy` and `drop` methods, the `drop` statement, and
   the active flag of a local, set as `x.[active] = true;` or
@@ -66,7 +67,7 @@ The following syntax and behavior describe language rules, not library proposals
 - the `[nocopy]` and `[norelocate]` type attributes, and `[fieldwise]` on
   `init` and on `copy`;
 - family specialization with structural angle patterns;
-- `compiler::error(message)` for explicit compile-time diagnostics.
+- `meta::error(message)` for explicit compile-time diagnostics.
 
 Names under modules such as these are probable standard-library APIs:
 
@@ -857,7 +858,7 @@ sources. Copied Basic sources need no cleanup. Allocators must
 honor `align_of<T>()`, and `capacity * size_of<T>()` needs an overflow check.
 Zero capacity can use null; avoid pointer arithmetic on it.
 
-For compiler evaluation, `compiler::deallocate` requires every slot to be
+For compiler evaluation, `meta::deallocate` requires every slot to be
 inactive. Containers using that API must explicitly end copied Basic source
 lifetimes too; the runtime reuse example above does not do that bookkeeping.
 
@@ -1242,13 +1243,17 @@ struct PacketHeader {
 }
 ```
 
-Compact HUC0:
+For the compact layout, the printer puts the constructor body in an `impl`.
 
 ```huc
 struct PacketHeader {
     let kind: u16;
     let length: u16;
 
+    fn init(&mut self, kind: u16, length: u16);
+}
+
+impl PacketHeader {
     fn init(&mut self, kind: u16, length: u16)
         : kind = kind,
           length = length,
@@ -1262,14 +1267,12 @@ fields, and architecture-dependent layouts.
 
 #### 4.2.1 Checking a layout and reserving storage
 
-Use `let1` for target values and `compiler::error` for a layout
+Use `let1` for target values and `meta::error` for a layout
 requirement. Query the size of the entire array so the target
 layout must fit before the byte count is used.
 
 ```huc
 module examples.storage;
-
-import1 compiler;
 
 struct Entry {
     let mut tag: u8;
@@ -1280,7 +1283,7 @@ let1 count: usize = 256;
 let1 bytes: usize = size_of<Entry[count]>();
 
 if1 (offset_of<Entry>(.value) != 4) {
-    @compiler::error("Entry.value must start at byte 4");
+    @meta::error("Entry.value must start at byte 4");
 }
 
 let [align(align_of<Entry>())] mut storage: u8[bytes];
@@ -1402,16 +1405,18 @@ fn run() -> i32 {
 Illustrative HUC0:
 
 ```huc
+fn __huc_sum_constants_10_20_12() -> i32;
+
+fn run() -> i32 {
+    return __huc_sum_constants_10_20_12();
+}
+
 fn __huc_sum_constants_10_20_12() -> i32 {
     let mut result: i32 = 0;
     result += 10;
     result += 20;
     result += 12;
     return result;
-}
-
-fn run() -> i32 {
-    return __huc_sum_constants_10_20_12();
 }
 ```
 
@@ -1543,11 +1548,9 @@ back to the primary. Selection never depends on a body's conditions.
 To reject a request instead, use an explicit compile-time diagnostic:
 
 ```huc
-import1 compiler;
-
 fn bounded_count<Count: usize>() -> usize {
     if1 (Count > 64) {
-        @compiler::error("bounded_count requires Count <= 64");
+        @meta::error("bounded_count requires Count <= 64");
     }
     return Count;
 }
@@ -1744,9 +1747,8 @@ fn compile_case() -> i32 {
 HUC0:
 
 ```huc
-fn __huc_biased_add_5(left: i32, right: i32) -> i32 {
-    return left + right + 5;
-}
+// fn biased_add<5>(left: i32, right: i32) -> i32
+fn __huc_biased_add_5(left: i32, right: i32) -> i32;
 
 fn runtime_case(left: i32, right: i32) -> i32 {
     return __huc_biased_add_5(left, right);
@@ -1754,6 +1756,11 @@ fn runtime_case(left: i32, right: i32) -> i32 {
 
 fn compile_case() -> i32 {
     return 39;
+}
+
+// fn biased_add<5>(left: i32, right: i32) -> i32
+fn __huc_biased_add_5(left: i32, right: i32) -> i32 {
+    return left + right + 5;
 }
 ```
 
@@ -1861,7 +1868,7 @@ fallback. The full rules are in HUC1 specification section 4.1.
 ### 6.4 Compile-time data that persists across calls
 
 This example assumes a probable library `Vector<T>` whose allocator selects
-`compiler::allocate` while code runs in the compiler (HUC1 specification section 4.3).
+`meta::allocate` while code runs in the compiler (HUC1 specification section 4.3).
 
 ```huc
 module examples.compile_time_data;
@@ -2017,8 +2024,6 @@ These examples use a fixed array so the end of its storage is known.
 ```huc
 module examples.compile_time_checks;
 
-import1 compiler;
-
 extern "C" {
     void report_error(int code);
 }
@@ -2046,7 +2051,7 @@ fn read_last<>() -> i32 {
 }
 
 fn lose_slots<>() -> void {
-    let slots: mut i32* = compiler::allocate<i32>(4);
+    let slots: mut i32* = meta::allocate<i32>(4);
 }
 
 let1 quotient: i32 = checked_div(10, 2); // 5; report_error is not reached
@@ -2112,10 +2117,8 @@ function value exists at run time, and the call can be inlined.
 ```huc
 module examples.callsite_insert;
 
-import1 compiler;
-
-fn counter_decl<>() -> compiler::Code {
-    return compiler::local("let mut generated_counter: i32;");
+fn counter_decl<>() -> meta::Code {
+    return meta::local("let mut generated_counter: i32;");
 }
 
 fn run() -> i32 {
@@ -2146,7 +2149,7 @@ If the builder declared a different name, HUC1 would diagnose the use of
 
 ```huc
 fn answer<>() -> i32 {
-    #compiler::local("let result: i32 = 42;");
+    #meta::local("let result: i32 = 42;");
     return result;
 }
 
@@ -2168,26 +2171,25 @@ Code inserted into a type body becomes members of that type:
 ```huc
 struct Tagged<T: auto> {
     let payload: T;
-    #compiler::local("let tag: i32;");
+    #meta::local("let tag: i32;");
 }
 ```
 
 Requesting `Tagged<i32>` creates its `tag` field, not a `tag` local in the
-requesting function. Its module insertion anchor can still belong to the caller.
+requesting function. A module action in this body would place its code next
+to `Tagged<i32>`, not next to that function.
 
 ### 7.2 Module code from a builder
 
 ```huc
 module examples.module_insert;
 
-import1 compiler;
-
-fn health_check_decl<>() -> compiler::Text {
+fn health_check_decl<>() -> meta::Text {
     return "fn health_check() -> i32 { return 200; }";
 }
 
 fn run() -> i32 {
-    @compiler::module_before(health_check_decl());
+    @meta::module_before(health_check_decl());
     return health_check();
 }
 
@@ -2229,12 +2231,10 @@ for: the HUC0 program or a private body executed by the compiler.
 ```huc
 module examples.generation_modes;
 
-import1 compiler;
-
 fn generated_value<Extra: i32>() -> i32 {
-    #compiler::local("let local: i32 = 40;");
-    if1 (compiler::emitting()) {
-        @compiler::module("fn generation_marker() -> i32 { return 1; }");
+    #meta::local("let local: i32 = 40;");
+    if1 (meta::emitting()) {
+        @meta::module("fn generation_marker() -> i32 { return 1; }");
     }
     return local + Extra;
 }
@@ -2252,8 +2252,8 @@ fn main() -> i32 {
   action, so no `generation_marker` is published.
 - The runtime calls require the same specialization in program mode. Its local
   declaration appears inside the emitted function, and `generation_marker`
-  appears after `main`, the original requesting top-level declaration. There
-  is one definition of each, not one per runtime call.
+  follows the queued definition of `generated_value<2>` at file end.
+  Both runtime calls share that definition.
 - This remains true if the evaluation request is processed first. If only the
   forced call existed, neither function would be emitted for that request.
 
@@ -2275,21 +2275,19 @@ a duplicate-declaration error showing both origins. Builders therefore need
 distinct names only for declarations that differ.
 
 A definition that needs generated module declarations at runtime can still be
-evaluated if it takes a separate path in each mode. `compiler::emitting()`
+evaluated if it takes a separate path in each mode. `meta::emitting()`
 returns `true` in program mode and `false` in evaluation mode:
 
 ```huc
 module examples.mode_query;
 
-import1 compiler;
-
-fn square_decl<>() -> compiler::Text {
+fn square_decl<>() -> meta::Text {
     return "fn square(x: i32) -> i32 { return x * x; }";
 }
 
 fn area<Scale: i32>(side: i32) -> i32 {
-    if1 (compiler::emitting()) {
-        @compiler::module_before(square_decl());
+    if1 (meta::emitting()) {
+        @meta::module_before(square_decl());
         return Scale * square(side);
     } else {
         return Scale * side * side;
@@ -2307,7 +2305,6 @@ Generated HUC0:
 ```huc
 module examples.mode_query;
 
-fn square(x: i32) -> i32;
 // fn area<2>(side: i32) -> i32
 fn __huc_area_2(side: i32) -> i32;
 
@@ -2315,6 +2312,8 @@ fn main() -> i32 {
     let live: i32 = __huc_area_2(4);
     return 18 + live;
 }
+
+fn square(x: i32) -> i32;
 
 // fn area<2>(side: i32) -> i32
 fn __huc_area_2(side: i32) -> i32 {
@@ -2326,7 +2325,8 @@ fn square(x: i32) -> i32 {
 }
 ```
 
-The declaration of `square` is printed before `main`; its body follows it.
+The declaration of `square` comes just before the queued definition of
+`area<2>`. Its body follows that definition.
 The evaluated `area<2>` takes the other branch, so `@area<2>(3)` becomes `18`.
 Without the guard, its module action is an evaluation-mode error, even if a
 runtime request has already published an identical helper.
@@ -2341,13 +2341,11 @@ evaluated bodies differ.
 ```huc
 module examples.generated_loop;
 
-import1 compiler;
-
 // The lower-level text builder remains useful without typed capture.
-fn loop_forward_text<>(items: compiler::Text, item: compiler::Text, index: compiler::Text)
-        -> compiler::Code {
-    let c: compiler::Text = "__items_" + item;
-    return compiler::around(
+fn loop_forward_text<>(items: meta::Text, item: meta::Text, index: meta::Text)
+        -> meta::Code {
+    let c: meta::Text = "__items_" + item;
+    return meta::around(
         "{ let " + c + ": auto = " + items + "; "
             + "for (let mut " + index + ": usize = 0; "
             + index + " < " + c + "->size(); " + index + " += 1) { "
@@ -2356,9 +2354,9 @@ fn loop_forward_text<>(items: compiler::Text, item: compiler::Text, index: compi
     );
 }
 
-fn loop_forward<P: auto>(items: P, item: compiler::Text, index: compiler::Text)
-        -> compiler::Code {
-    return loop_forward_text(compiler::expr(items), item, index);
+fn loop_forward<P: auto>(items: P, item: meta::Text, index: meta::Text)
+        -> meta::Code {
+    return loop_forward_text(meta::expr(items), item, index);
 }
 
 fn sum_visible(widgets: Vector<Widget>*) -> i32 {
@@ -2394,7 +2392,7 @@ fn sum_visible(widgets: Vector_Widget*) -> i32 {
 }
 ```
 
-`compiler::around` returns code with one hole. HUC1 parses the text around the
+`meta::around` returns code with one hole. HUC1 parses the text around the
 hole together with the next source block, which fills it; the block is never
 passed to `loop_forward`. `continue` runs the generated updates. `item` and
 `index` stay local to the generated loop, so a second such loop in the same
@@ -2412,7 +2410,7 @@ name.
 
 `items` gets an expression binding because `widgets` is a runtime parameter.
 Binding it resolves the type of `widgets`
-without reading that pointer in the compiler. `compiler::expr(items)` returns
+without reading that pointer in the compiler. `meta::expr(items)` returns
 ordinary parenthesized text. `item` and `index` remain value parameters holding
 compiler text. The same distinction works if the returned code is first stored
 in a `let1` and inserted later; it is not special behavior attached to `#`.
@@ -2425,13 +2423,13 @@ has `first()` returning a read-only node pointer or null, and each node has
 ```huc
 fn loop_forward<E: auto><Set<E>*>(
     items: Set<E>*,
-    item: compiler::Text,
-    index: compiler::Text,
-) -> compiler::Code {
-    let source: compiler::Text = compiler::expr(items);
-    let c: compiler::Text = "__set_" + item;
-    let cursor: compiler::Text = "__node_" + item;
-    return compiler::around(
+    item: meta::Text,
+    index: meta::Text,
+) -> meta::Code {
+    let source: meta::Text = meta::expr(items);
+    let c: meta::Text = "__set_" + item;
+    let cursor: meta::Text = "__node_" + item;
+    return meta::around(
         "{ let " + c + ": auto = " + source + "; "
             + "let mut " + index + ": usize = 0; "
             + "for (let mut " + cursor + ": auto = " + c + "->first(); "
@@ -2453,7 +2451,7 @@ This does not mean every container needs two complete traversal implementations.
 The generic primary already accepts either pointer permission when the
 container has the expected operations. A container-specific pattern such as
 `<Set<E>*>`, however, does not also match `<mut Set<E>*>`. Two thin specializations
-can share a text-building helper using `compiler::expr(items)`; the loop body
+can share a text-building helper using `meta::expr(items)`; the loop body
 need not be duplicated. An expression-bound pointer cannot be cast in executing
 compiler code. Permission-dropping conversion during forwarding would be a
 different rule from the current exact-type match, not an automatic consequence
@@ -2463,8 +2461,8 @@ A wrapper can forward the expression without replacing it with the wrapper's
 parameter name:
 
 ```huc
-fn each<P: auto>(source: P, item: compiler::Text, index: compiler::Text)
-        -> compiler::Code {
+fn each<P: auto>(source: P, item: meta::Text, index: meta::Text)
+        -> meta::Code {
     return loop_forward(source, item, index);
 }
 ```
@@ -2483,25 +2481,25 @@ builder for a runtime call that has no runtime inputs.
 
 The declaration does not select value versus expression binding. Query the
 current call's binding kind to support both. This builder accepts either a
-runtime expression or an already-computed `compiler::Text`:
+runtime expression or an already-computed `meta::Text`:
 
 ```huc
-fn source_text<T: auto>(argument: T) -> compiler::Text {
-    if1 (compiler::is_expr_param(argument)) {
-        return compiler::expr(argument);
+fn source_text<T: auto>(argument: T) -> meta::Text {
+    if1 (meta::is_expr_param(argument)) {
+        return meta::expr(argument);
     } else {
         return argument;
     }
 }
 
 fn emit_use(pointer: Widget*) -> void {
-    let1 written: compiler::Text = "pointer";
-    let1 from_expression: compiler::Text = source_text(pointer);
-    let1 from_value: compiler::Text = source_text(written);
+    let1 written: meta::Text = "pointer";
+    let1 from_expression: meta::Text = source_text(pointer);
+    let1 from_value: meta::Text = source_text(written);
 }
 ```
 
-The value branch requires `T` to be `compiler::Text`; another actual value type
+The value branch requires `T` to be `meta::Text`; another actual value type
 would need its own conversion or a different body. For the expression branch,
 that return conversion is not checked because `if1` discards the other branch.
 Unlike an ordinary `if`, `if1` lets the two kinds use different operations.
@@ -2510,7 +2508,7 @@ The query accepts one parameter name, optionally parenthesized. A call can mix
 both kinds: `loop_forward(widgets, "item", "index")` has an expression-bound
 first parameter and two value-bound parameters. Type and binding kind are
 known during preparation, but ordinary parameter values and captured text are
-not. `compiler::expr` therefore runs in the executing builder, not behind an
+not. `meta::expr` therefore runs in the executing builder, not behind an
 `@` inside its body.
 
 An actual object may call its supported methods in the value branch; an
@@ -2575,9 +2573,9 @@ nor storing its text owns the represented object. Ordinary generated bindings
 can nevertheless own temporaries, including Advanced containers:
 
 ```huc
-fn with_owned_value<T: auto>(value: T) -> compiler::Code {
-    return compiler::around(
-        "{ let mut owned: auto = " + compiler::expr(value) + ";",
+fn with_owned_value<T: auto>(value: T) -> meta::Code {
+    return meta::around(
+        "{ let mut owned: auto = " + meta::expr(value) + ";",
         "}",
     );
 }
@@ -2603,12 +2601,12 @@ Value parameters continue to receive actual compiler values, including objects
 declared with plain `let` inside compiler execution. A direct `let1` object or
 literal selects a value binding, not an expression binding. The same parameter
 can receive either on separate calls; the body must support the selected kind.
-Use the text builder directly when the input is already `compiler::Text`, or a
+Use the text builder directly when the input is already `meta::Text`, or a
 wrapper such as `source_text` above.
 
 #### Captured calls to generic functions
 
-If `make_vector` above is a function family, `compiler::expr(value)` renders its
+If `make_vector` above is a function family, `meta::expr(value)` renders its
 selected specialization's concrete HUC0 name, not `make_vector<...>(count)`.
 That name is assigned by the same naming machinery used by the final printer.
 Inserted text resolves it to the already-selected concrete signature and, if
@@ -2627,8 +2625,8 @@ Assume a library provides `Mutex` and an Advanced `LockGuard`. Constructing
 builder below does not need to know or inspect the statements it protects:
 
 ```huc
-fn locked<>(mutex: compiler::Text) -> compiler::Code {
-    return compiler::around(
+fn locked<>(mutex: meta::Text) -> meta::Code {
+    return meta::around(
         "{ let __lock_guard: LockGuard = LockGuard(" + mutex + ");",
         "}",
     );
@@ -2679,10 +2677,8 @@ for the whole page. A helper can take the name of the exit as text.
 Assume `draw_row` and `finish_page` are declared before `render`.
 
 ```huc
-import1 compiler;
-
-fn with_exit<>(name: compiler::Text) -> compiler::Code {
-    return compiler::around("{ ", " label " + name + ": {} }");
+fn with_exit<>(name: meta::Text) -> meta::Code {
+    return meta::around("{ ", " label " + name + ": {} }");
 }
 
 fn render(cancelled: bool, skip_row: bool) -> void {
@@ -2729,7 +2725,7 @@ shows when a generator may safely reuse a label.
 ### 7.5 Generated text is prepared as HUC1
 
 ```huc
-@compiler::module("if1 (true) { fn generated() -> i32 { return 1; } }");
+@meta::module("if1 (true) { fn generated() -> i32 { return 1; } }");
 ```
 
 At a module-level program-preparation site this is valid. HUC1 prepares the
@@ -2742,42 +2738,36 @@ constructs: only the prepared runtime result crosses the textual boundary.
 Errors retain the generated span, action/# site, and builder call chain. The
 original block wrapped by around keeps its original locations and aliases.
 
-### 7.6 Nested requests share the original module insertion anchor
+### 7.6 Nested requests join the queue
 
 ```huc
 module examples.nested_generation;
 
-import1 compiler;
-
-fn generated() -> i32; // Available to B's lexical lookup, before its body.
+fn generated() -> i32;
 
 fn B<Tag: i32>() -> i32 {
     return generated() + Tag;
 }
 
 fn A<Tag: i32>() -> i32 {
-    if1 (compiler::emitting()) {
-        @compiler::module("fn generated() -> i32 { return 42; }");
+    if1 (meta::emitting()) {
+        @meta::module("fn generated() -> i32 { return 42; }");
     }
     return B<Tag>();
 }
 
-fn main() -> i32 {
-    return A<0>();
-}
-
-fn later() -> i32 {
-    return @B<0>();
-}
+fn main() -> i32 { return A<0>(); }
+fn later() -> i32 { return B<0>(); }
 ```
 
-The forward makes B's runtime call valid without seeing a later declaration.
-Preparing main requests A, then B; both inherit main's anchor. The definition
-of generated is published after main, so a compiler call to B inside main
-would fail: it needs the body. The call in later succeeds. A's placed names
-would not otherwise become B's lexical names, so module-before alone cannot
-replace this source forward. A/B forwards print before main; their bodies print
-after it, before the queued generated definition.
+`main` queues `A<0>`. The ordinary call in `later` queues `B<0>`.
+Preparing `A<0>` at file end finds that `B<0>` is already queued.
+Without `later` the nested request would append `B<0>`. Either way,
+the printer puts `generated`'s definition after `A<0>`. The source
+forward supplies the name in `B`'s definition context.
+
+Changing `later` to `return @B<0>();` fails. Compiler execution needs
+`generated`'s definition there, before the queue has run.
 
 ### 7.7 Imported families can use caller-defined types
 
@@ -2786,10 +2776,8 @@ In `library/read.huc1`:
 ```huc
 module library.read;
 
-import1 compiler;
-
 pub fn read_value<T: auto>(item: T*) -> i32 {
-    @compiler::module_before("fn bonus() -> i32 { return 1; }");
+    @meta::module_before("fn bonus() -> i32 { return 1; }");
     return item->value + bonus();
 }
 ```
@@ -2831,7 +2819,6 @@ struct UserType;
 
 module library.read;
 
-fn bonus() -> i32;
 // fn read_value<app::main::UserType>(item: app::main::UserType*) -> i32
 fn __huc_read_user(item: app::main::UserType*) -> i32;
 
@@ -2839,6 +2826,10 @@ module app.main;
 
 struct UserType {
     let value: i32;
+    fn init(&mut self, value: i32);
+}
+
+impl UserType {
     fn init(&mut self, value: i32) : value = value {}
 }
 
@@ -2848,6 +2839,8 @@ fn main() -> i32 {
 }
 
 module library.read;
+
+fn bonus() -> i32;
 
 // fn read_value<app::main::UserType>(item: app::main::UserType*) -> i32
 fn __huc_read_user(item: app::main::UserType*) -> i32 {
@@ -2859,7 +2852,8 @@ fn bonus() -> i32 {
 }
 ```
 
-`bonus` is declared before main and defined after it, in the library namespace.
+At file end, `bonus` is declared before the definition of `__huc_read_user`
+and defined after it in the library namespace.
 The unguarded action makes a compiler call to read_value invalid; a dual-mode
 version would use an emitting guard and a separate evaluation path.
 Repeated `module` sections simply select naming scopes; they do not reload
@@ -3046,15 +3040,13 @@ The probable compiler text helper `format` below is illustrative.
 ```huc
 module case_studies.uart_registers;
 
-import1 compiler;
-
 struct RegisterSpec<> {
-    let name: compiler::Text;
+    let name: meta::Text;
     let offset: usize;
     let writable: bool;
 
     fn init(&mut self,
-        name: compiler::Text,
+        name: meta::Text,
         offset: usize,
         writable: bool,
     )
@@ -3065,14 +3057,14 @@ struct RegisterSpec<> {
     }
 }
 
-fn register_text<>(spec: RegisterSpec<>) -> compiler::Text {
-    let read: compiler::Text = compiler::format(
+fn register_text<>(spec: RegisterSpec<>) -> meta::Text {
+    let read: meta::Text = meta::format(
         "fn read_{0}(base: u32*) -> u32 { return volatile_load(&base[{1}]); }",
         spec.name,
         spec.offset / 4,
     );
     if (spec.writable) {
-        return compiler::format(
+        return meta::format(
             "fn write_{0}(base: mut u32*, value: u32) -> void { volatile_store(&base[{1}], value); }",
             spec.name,
             spec.offset / 4,
@@ -3081,9 +3073,9 @@ fn register_text<>(spec: RegisterSpec<>) -> compiler::Text {
     return read;
 }
 
-@compiler::module(register_text(RegisterSpec<>("status", 0x00, false)));
-@compiler::module(register_text(RegisterSpec<>("control", 0x04, true)));
-@compiler::module(register_text(RegisterSpec<>("baud", 0x08, true)));
+@meta::module(register_text(RegisterSpec<>("status", 0x00, false)));
+@meta::module(register_text(RegisterSpec<>("control", 0x04, true)));
+@meta::module(register_text(RegisterSpec<>("baud", 0x08, true)));
 
 fn initialize_uart(base: mut u32*, baud: u32) -> void {
     write_control(base, 0);
@@ -3126,7 +3118,7 @@ Usefulness:
 - future structured generation can replace raw formatting without changing the
   two-stage architecture.
 
-`compiler::format` and construction of compiler-resident records
+`meta::format` and construction of compiler-resident records
 belong to the future compiler-library proposal; this case study records the
 intended experience, not bootstrap API commitments beyond code values and `#`.
 
@@ -3246,7 +3238,6 @@ accidentally clash with or refer to existing names.
 ```huc
 module case_studies.commands;
 
-import1 compiler;
 import std.io as io;
 import std.text as text;
 
@@ -3268,7 +3259,7 @@ fn command_test(arguments: text::Text) -> i32 {
     return 0;
 }
 
-fn dispatcher_text<>() -> compiler::Text {
+fn dispatcher_text<>() -> meta::Text {
     return
         "fn dispatch(name: std::text::Text, "
         "mut arguments: std::text::Text) -> i32 {"
@@ -3280,7 +3271,7 @@ fn dispatcher_text<>() -> compiler::Text {
         "}";
 }
 
-@compiler::module(dispatcher_text());
+@meta::module(dispatcher_text());
 ```
 
 The generated text spells `std::text::Text` and `std::io::error_line` in
@@ -3307,7 +3298,6 @@ The reflection call below is a probable future compiler type query.
 ```huc
 module case_studies.ecs;
 
-import1 compiler;
 import std.collections as collections;
 import std.memory as memory;
 
@@ -3329,7 +3319,7 @@ struct Sprite {
 }
 
 struct ComponentStore<T: auto> {
-    if1 (compiler::type<T>().is_advanced()) {
+    if1 (meta::type<T>().is_advanced()) {
         let mut values: collections::Vector<T>;
 
         fn add(&mut self, mut value: T) -> usize {
@@ -3377,26 +3367,25 @@ first implementation. It shows why HUC plans to provide stable type metadata:
 
 ## 13. Future compiler/reflection use cases
 
-The APIs in this section are proposals, not current language rules. They
-describe the capabilities required from the future `import1 compiler` design.
+The APIs in this section illustrate possible additions to the
+[built-in `meta` namespace](huc1-specification.md#21-bootstrap-boundary).
+They remain proposals.
 
 ### 13.1 Environment inspection
 
 ```huc
-import1 compiler;
-
 fn report_environment<>() -> void {
-    let environment: compiler::Environment = compiler::current_environment();
+    let environment: meta::Environment = meta::current_environment();
 
-    let target: compiler::Target = environment.target();
-    compiler::log(target.triple());
-    compiler::log(environment.language_revision());
+    let target: meta::Target = environment.target();
+    meta::log(target.triple());
+    meta::log(environment.language_revision());
 
     let modules: auto = environment.modules();
     let mut index: usize = 0;
     for (; index < modules.size(); index += 1) {
-        let module: compiler::Module = modules[index];
-        compiler::log(module.qualified_name());
+        let module: meta::Module = modules[index];
+        meta::log(module.qualified_name());
     }
 }
 
@@ -3418,27 +3407,25 @@ Required design properties:
 ### 13.2 Serializer generation
 
 ```huc
-import1 compiler;
-
-fn serializer<>(target_type: compiler::Type) -> compiler::Code {
-    let record: compiler::Class = target_type.as_class();
+fn serializer<>(target_type: meta::Type) -> meta::Code {
+    let record: meta::Class = target_type.as_class();
     let fields: auto = record.fields();
-    let mut body: compiler::Code = compiler::Code();
+    let mut body: meta::Code = meta::Code();
     let mut index: usize = 0;
     for (; index < fields.size(); index += 1) {
-        let field: compiler::Field = fields[index];
+        let field: meta::Field = fields[index];
         if (!field.attributes().contains("skip")) {
-            body = (old body) + compiler::statement(
+            body = (old body) + meta::statement(
                 "writer.write_field({name}, value.{field})",
                 field.name(),
                 field.identifier(),
             );
         }
     }
-    return compiler::function("serialize_" + record.name(), body);
+    return meta::function("serialize_" + record.name(), body);
 }
 
-#serializer(compiler::type<Packet>());
+#serializer(meta::type<Packet>());
 ```
 
 The future structured API should eventually replace strings and provide:

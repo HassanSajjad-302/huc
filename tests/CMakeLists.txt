@@ -29,7 +29,6 @@ add_executable(huc_tests
     unit/Source.cpp
     unit/Syntax.cpp
     unit/Modules.cpp
-    unit/Library.cpp
     unit/Check.cpp
     unit/Control.cpp
     unit/Constants.cpp
@@ -44,6 +43,8 @@ add_executable(huc_tests
     unit/Records.cpp
     unit/Robustness.cpp)
 target_include_directories(huc_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
+# Clang and GCC diagnose a discarded Fixture under different warning groups.
+target_compile_options(huc_tests PRIVATE -Werror=unused-value -Werror=unused-result)
 target_link_libraries(huc_tests PRIVATE
     huc_client_tests huc_driver huc_backend huc_llvm_options Threads::Threads ${HUC_LLVM_LIBS})
 target_compile_definitions(huc_tests PRIVATE

@@ -2,7 +2,7 @@ module negative.scope;
 fn same() -> i32 {
     let [result] chosen: i32 = 7;
     let [result] second: i32 = 5;        //~ err-result-overlap
-    return second;
+    return chosen;
 }
 fn shadow() -> i32 {
     let [result] value: i32 = 3;

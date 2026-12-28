@@ -2,15 +2,17 @@ module native.fieldwise_init;
 
 // The caller precedes both overloads in MIR.
 struct Level;
-fn [noinline] set(slot: mut Level*, price: u32, shares: u32) -> void {
-    *slot = Level(price, shares);
-}
+fn set(slot: mut Level*, price: u32, shares: u32) -> void;
 
 struct Level {
     let price: u32;
     let shares: u32 = 7;
     fn [fieldwise] init(&mut self, price: u32, shares: u32);
     fn [fieldwise] init(&mut self, price: u32);
+}
+
+fn [noinline] set(slot: mut Level*, price: u32, shares: u32) -> void {
+    *slot = Level(price, shares);
 }
 
 let mut events: i32;

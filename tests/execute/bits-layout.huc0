@@ -4,13 +4,12 @@ extern "C" {
     struct Event { char label; unsigned old; };
     union Value { double d; int i; };
 }
-struct Frame;
-let early: usize = offset_of<Frame>(.count);
 struct Frame {
     fn position(&self) -> usize { return offset_of<Frame>(.count); }
     let mut count: u32;
     fn [fieldwise] init(&mut self);
 }
+let position: usize = offset_of<Frame>(.count);
 struct [base] Base { let byte: u8; let length: u32; }
 struct Header : Base { let size: u64; }
 struct Packet { let tag: u8; let header: Header; }
@@ -33,7 +32,7 @@ fn [noinline] fp64(bits: u64) -> bool {
 fn main() -> i32 {
     let header: i32 = 1;
     if (offset_of<Packet>(.header.length,) != 12 || offset_of<Header>(.length) != 4) { return 1; }
-    if (early != 0 || Frame().position() != 0 || offset_of<Virtual>(.n) != 8) { return 2; }
+    if (position != 0 || Frame().position() != 0 || offset_of<Virtual>(.n) != 8) { return 2; }
     if (offset_of<c::struct_Event>(.old) != 4 || offset_of<c::union_Value>(.d) != 0) { return 3; }
     if (offset_of<Packed>(.bits) != 1 || bit_as<u32>(1.0f32) != 0x3f800000) { return 4; }
     let bytes: u8[2][2] = bit_as<u8[2][2]>(get());

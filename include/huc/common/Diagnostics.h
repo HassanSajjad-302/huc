@@ -43,9 +43,12 @@ struct Diagnostic {
 class Diagnostics {
   public:
     explicit Diagnostics(WarningOptions options = {}) : options_(std::move(options)) {}
+    // The first error stops the translation. Every pass returns early after
+    // it, and anything reported on the way out is dropped.
     Diagnostic &report(D id, Span span = {}, std::vector<std::string> values = {});
-    bool failed() const { return errors_ != 0; }
-    size_t error_count() const { return errors_; }
+    bool stopped() const { return stopped_; }
+    // A warning promoted by -Werror fails the translation without stopping it.
+    bool failed() const { return stopped_ || promoted_; }
     std::vector<Diagnostic> take() { return std::move(entries_); }
     const std::vector<Diagnostic> &all() const { return entries_; }
     bool enabled(D code) const { return options_.enabled(code); }
@@ -53,7 +56,8 @@ class Diagnostics {
   private:
     WarningOptions options_;
     std::vector<Diagnostic> entries_;
-    size_t errors_ = 0;
+    bool stopped_ = false;
+    bool promoted_ = false;
     Diagnostic suppressed_{D::err_expected};
 };
 

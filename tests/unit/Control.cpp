@@ -17,7 +17,6 @@ fn test(n:i32)->void {
     for (auto bad : {"label label_name: label label_name: {}", "label one: label two: return;"}) {
         Fixture f("fn test()->void{" + std::string(bad) + "}");
         f.expect(D::err_multiple_labels);
-        CHECK(f.diags.error_count() == 1);
         CHECK(f.diags.all().front().notes.at(0).id == D::note_declaration);
     }
     for (auto bad : {"label x:{} { label x:{} }", "{ label x:{} } label x:{}"})
@@ -30,7 +29,6 @@ fn test(n:i32)->void {
                      "break x; label x: while(true){}", "label x:for(;;){} continue x;"}) {
         Fixture f("fn test()->void{" + std::string(bad) + "}");
         f.expect(D::err_loop_target);
-        CHECK(f.diags.error_count() == 1);
         CHECK(f.diags.all().front().notes.at(0).id == D::note_declaration);
     }
     Fixture("fn f()->void{label a:{} label a:{}}").expect(D::err_duplicate_name);

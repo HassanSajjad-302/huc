@@ -143,8 +143,8 @@ struct Vector<T: auto> {
         }
     }
 
-    if1 (is_default_initializable<T>()) {
-        fn resize(&mut self, count: usize) -> void {
+    fn resize(&mut self, count: usize) -> void {
+        if1 (is_default_initializable<T>()) {
             self.reserve(count);
             while (self.length < count) {
                 let mut fresh: T; // default initialization
@@ -154,13 +154,16 @@ struct Vector<T: auto> {
                 self.length -= 1;
                 drop_at(self.data + self.length);
             }
+        } else {
+            @meta::error("resize requires a default-initializable element");
         }
     }
 }
 ```
 
-`Vector<File>` is then valid and simply lacks the methods its element type
-can't support; only a use of a missing method is an error.
+`Vector<File>` is valid. The default-initialization query needs a complete
+element type, so it runs only when preparing `resize`. A call fails for
+an element without a default. The copyability query may run earlier.
 `is_copyable<Vector<File>>()` is false, because the structure has a written
 `drop` and no `copy`.
 
@@ -211,13 +214,17 @@ This is the same container-level value model as C++ RAII, with two policy
 changes: HUC makes expensive logical copying explicit and makes relocation of
 an Advanced type automatic and non-overridable.
 
-A recursively embedded container must not query its incomplete element type
-during preparation. Pointer-only Links<Node> works, but a Vector<Node> whose
-selected body queries Node does not. Declare unconditional lifecycle members
-on a concrete pointer-backed NodeList, then define their bodies in impl blocks
-after Node completes. Moving a generic querying method into its generic impl
-does not defer preparation past the structure request. See the worked
+A `Node` can contain a `Vector<Node>`. The vector holds a pointer and
+counts. Only copyability and relocatability have early answers. The
+end-of-file queue gives `reserve` and `resize` the completed element
+type. Declare `[nocopy]` on `Node` and its forwards if the early
+copyability answer would otherwise be wrong. See the worked
 [recursive-container examples](../huc1/declarations-and-preparation.md#5-recursive-containers).
+
+For a native union with a live Advanced member, the Basic copy made
+during growth leaves the destination empty. Discarding the old storage
+can then leak the payload. Use a tagged owner with a `drop` that releases
+the live member and a valid `copy` if duplication is needed.
 
 **Elements in a hierarchy.** A `Vector<T>` may hold a `[base]` structure by
 value. Its elements are exactly `T`, so it moves them correctly.

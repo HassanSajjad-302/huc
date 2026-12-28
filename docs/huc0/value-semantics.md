@@ -277,9 +277,11 @@ parameter at call entry; a fresh relocatable result is handed to the caller
 at return. Neither handover promises to preserve the constructor's address.
 A non-relocatable value keeps its place across both boundaries (section 8.2).
 
-Constructor initializer entries use `field = expression`. The left name is a
-field; the expression uses ordinary lookup. Each entry initializes its field
-as an ordinary `let` initializer would, using that field's storage. Entries:
+Constructor initializer entries use `field = expression`. Write the
+target field above the `init`. In an inline method the expression and
+the block see the complete structure, so they can use later members.
+Each entry initializes its field as an ordinary `let` initializer would,
+using that field's storage. Entries follow three rules.
 
 1. must follow field declaration order;
 2. are evaluated left-to-right;

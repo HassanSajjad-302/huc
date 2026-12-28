@@ -2,7 +2,6 @@
 module examples.phases;
 
 import std.io as io;
-import1 compiler;
 
 // All let1 storage and every numbered construct disappear in generated HUC0.
 let1 BuildDiagnostics: bool = true;
@@ -42,7 +41,7 @@ struct Cell<><bool> {
 struct CountedCell<T: auto, Count: usize> {
     // Validate the selected body; a failed check does not try another definition.
     if1 (Count == 0) {
-        @compiler::error("CountedCell requires a nonzero Count");
+        @meta::error("CountedCell requires a nonzero Count");
     }
     let mut value: T;
     let count: usize = Count;
@@ -96,7 +95,7 @@ struct BuildRecord<> {
 // Its runtime definition remains in HUC0 even if only used by compiler calls.
 fn add_values(left: i32, right: i32) -> i32 {
     // Inserted local code is parsed in both program and evaluation mode.
-    #compiler::local("let sum: i32 = left + right;");
+    #meta::local("let sum: i32 = left + right;");
     return sum;
 }
 
@@ -105,18 +104,18 @@ fn add_at_compile_time<>(left: i32, right: i32) -> i32 {
 }
 
 // A code builder returns code; the # that uses it decides where it goes.
-fn counter_decl<>() -> compiler::Code {
-    return compiler::local("let mut generated_counter: i32 = 0;");
+fn counter_decl<>() -> meta::Code {
+    return meta::local("let mut generated_counter: i32 = 0;");
 }
 
 // Both value evaluation and runtime preparation keep this local inside answer.
 fn answer<>() -> i32 {
-    #compiler::local("let result: i32 = 42;");
+    #meta::local("let result: i32 = 42;");
     return result;
 }
 
 // At module scope, the generated declaration is inserted after this item.
-@compiler::module("fn generated_answer() -> i32 { return 42; }");
+@meta::module("fn generated_answer() -> i32 { return 42; }");
 
 fn main() -> i32 {
     let left: i32 = 3;

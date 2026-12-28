@@ -181,7 +181,7 @@ class Lexer {
         uint32_t bad = 0;
         if (!utf8(source, bad))
             diags.report(D::err_encoding, {file.id, bad, bad + 1}, {std::to_string(bad)});
-        while (pos < source.size()) {
+        while (pos < source.size() && !diags.stopped()) {
             poll(cancel);
             auto start = pos;
             auto c = peek();
@@ -366,11 +366,5 @@ std::string Path::str(std::string_view sep) const {
         result += part.text;
     }
     return result;
-}
-const Attribute *find(const Attributes &v, std::string_view name) {
-    for (auto &a : v)
-        if (a.name.text == name)
-            return &a;
-    return nullptr;
 }
 } // namespace huc::syntax

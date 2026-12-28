@@ -88,8 +88,8 @@ No request is upgraded from Clang's final AST. The emitted type and function
 identities remain shared, and printing uses the foreign-type aliases of
 section 4.
 
-HUC1 may import `.huc0` modules. Its own `#` is code insertion, not
-preprocessing. When `build` lowers the staged HUC0, C macros still apply
+HUC1 imports only `.huc1` modules. Its own `#` inserts code.
+When `build` lowers the staged HUC0, C macros still apply
 only to C text; they cannot rewrite names that staging already checked.
 
 C-name availability depends on the module's own C blocks and imported contexts.
@@ -380,7 +380,7 @@ module that declares `Owned`, so that module must declare the same `fclose`
 - Test contextual enumeration constants, including array counts and values
   that do not fit their destination; counts print as literals.
 - Test a C-header change affecting only a compile-time branch. A macro from
-  an imported HUC0 module must work in the importer's C blocks without
+  an imported HUC1 module must work in the importer's C blocks without
   rewriting an identically named HUC variable at either stage.
 - A C block's `__LINE__` and `__FILE__` must have the same values at both
   stages, including an enumeration constant set from `__LINE__` and used in

@@ -256,7 +256,7 @@ void Analyzer::run(const mir::Unit &unit) {
 
 namespace huc::front {
 void warnings(const Program &p, const mir::Unit &unit, const Sources &s, Diagnostics &d) {
-    if (!d.failed())
+    if (!d.stopped())
         warning::Analyzer(p, s, d).run(unit);
 }
 } // namespace huc::front

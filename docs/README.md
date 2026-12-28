@@ -20,6 +20,13 @@ resolves generic requests and runs compile-time code. The resulting
 HUC0 shows the concrete types, calls and control flow that the
 runtime compiler checks.
 
+Handwritten files may define methods inline. The translator prints fields
+and declarations in structures and **all method bodies in `impl` blocks**.
+Ordinary inline bodies follow the structure and its dependencies. Generic
+function and method bodies follow the [request queue](huc1/declarations-and-preparation.md#program-mode-preparation)
+at the end of the requesting file. Only a use needing the definition
+starts preparing a generic structure. A pointer may need just a forward.
+
 This gives tools a useful starting point. A static analyzer can
 follow the concrete branches. A debugger can show the two
 statements that came from one line. A programmer investigating
@@ -105,7 +112,7 @@ statement shows that choice.
 A call to [`panic`](huc0/huc0-specification.md#71-runtime-functions)
 uses ordinary name lookup, so a tool can navigate to the program's
 own declaration. A check that should stop translation can use
-[`compiler::error`](huc1/huc1-specification.md#36-explicit-compile-time-errors).
+[`meta::error`](huc1/huc1-specification.md#36-explicit-compile-time-errors).
 
 The rules for [result storage](huc0/abi.md#53-storage-for-an-indirect-result)
 and [`noalias`](huc0/huc0-specification.md#497-function-and-parameter-attributes)
@@ -167,6 +174,12 @@ Start with [HUC1 diagnostics](huc1/diagnostics.md) for a staged program.
 The reference includes shared warnings, staging errors, execution
 errors, and notes about generated code.
 
+Every HUC1 file and every HUC1 insertion can use the built-in
+[`meta` namespace](huc1/huc1-specification.md#21-bootstrap-boundary).
+For example, `meta::error` reports a compile-time error and
+`meta::local` builds code for `#`. Neither needs an import.
+`import1` gives compiler-only access to user modules.
+
 HUC1 has `auto` in the type of a `let`, the permission forms `mut?` and
 `mut<...>`, `type_of`, the four property queries and compiler expressions
 in layout positions.
@@ -174,6 +187,11 @@ Its printer resolves them to concrete HUC0 types and literals.
 HUC1 also adds the usual inits and a fieldwise `copy` to a structure
 and prints them as declarations. HUC0 itself adds none. HUC1 also
 enforces stricter namespace ownership than the HUC0 root-file rule.
+
+The [draft compiler interface](../lib/meta.huc1) and
+[standard library](../lib/std.huc1) illustrate the text forms
+`meta::local(text)` and `meta::around(before, after)` used in the
+specification.
 
 ## Source examples
 

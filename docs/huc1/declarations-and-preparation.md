@@ -1,40 +1,39 @@
 # Declarations and Preparation
 
-Status: normative companion to the language specification
-([HUC0](../huc0/huc0-specification.md) and [HUC1](huc1-specification.md)).
-Standalone runtime rules are also specified independently in
+This normative companion to the [HUC1 specification](huc1-specification.md)
+defines completion, declaration order, receivers, implementation blocks
+and placement in generated HUC0. The standalone runtime rules appear in
 [HUC0 specification sections 2 and 4.6](../huc0/huc0-specification.md#22-declaration-order).
-These rules apply to the complete language design; release 0.1 may implement
-a documented subset. This document defines completion, declaration order,
-receivers, implementation blocks, generated declarations, and residual HUC0
-placement. It is not a pending proposal.
 
 ## 1. Summary
 
-- **Incomplete and complete types.** As in C++, a structure is incomplete
-  until its body has been processed and every type it holds inline is
-  complete. Compile-time work that needs its layout or value properties
-  before then is an error. No answer is guessed (section 2).
+- **Completion.** Check uses that need layout when preparing the code
+  that uses it. Early copyability and relocatability answers must agree
+  with the completed type (section 2).
+- **Bodies.** In program mode, check ordinary inline methods just after
+  their structure. Queue required bodies of generic functions, generic
+  methods and methods of generic structures for the end of the requesting file.
+  Compiler execution needs the body at the call (section 3.5).
 - **Declare before use.** Ordinary names require prior declarations.
   Labels are visible throughout their prepared block. A generic body
-  sees only the outside names declared above it. Its
-  point of call adds only its arguments, their members, and specializations.
+  sees only the outside names declared above it. Resolve dependent members
+  at preparation and preserve supplied C views.
   Forward declarations of structures, functions, methods, and generic
   families let code use something defined later. Printed specializations
   follow the placement rules below. Printed HUC0 keeps every call target
   that HUC1 resolved (section 3).
 - **Generated code.** `#` inserts only local code. Module code is
-  generated directly: `compiler::module` and the new
-  `compiler::module_before` are actions that add it after or before the
+  generated directly. `meta::module` and
+  `meta::module_before` are actions that add it after or before the
   current item. They are allowed only in program mode, and an error in
   evaluation mode, so a builder returns text for its caller to pass to
   them. Generated text may contain any HUC1 code that would be valid
   written there, including generic families and compile-time constructs
   (section 3.4).
-- **`impl` blocks.** Method bodies may follow the structure in Rust-style
-  `impl` blocks, for generic structures too. `init`, `copy`, and `drop` stay
-  declared in the structure, so the structure alone decides the type's
-  properties. Like a structure body, an `impl` is read in order and may use
+- **`impl` blocks.** Source methods may be inline or in an `impl`, also
+  for generic structures. The structure declares `init`, `copy`, `drop`,
+  virtual methods and overrides. The printer puts every method body
+  in an `impl` (section 3.5). Like a structure, an `impl` is read in order and may use
   `if1`, `let1`, `@`, and `#`. An `impl` may itself be selected by `if1` or
   generated as module code (section 4).
 - **Receivers and deduction.** As in Rust, a method declares its receiver
@@ -55,107 +54,69 @@ placement. It is not a pending proposal.
   file's own module. Generated module code may use `specialize` too
   (section 7).
 
-A generic container that queries an incomplete element type still fails.
-Section 5 explains this limit and a pattern that works. Parameter-to-field
-forwarding in constructors is a separate topic.
+Section 5 works through recursive containers.
 
 ## 2. Incomplete and complete types
 
 Structures and [native unions](huc1-specification.md#584-native-unions)
-keep one identity from their first declaration. A union completes
-when its body and all its inline member layouts are complete.
-Apply the same forward, recursion and layout-query rules as for
-structures. Unions have no methods, bases or `impl` blocks.
-
-For structures the following definitions apply.
-
-- An **incomplete type** is a structure that is declared but not complete:
-  after a forward declaration (section 3.2) and before its definition, or
-  inside its own body. A structure that is never defined stays incomplete.
-- A **complete type** is a structure whose body has been processed and every
-  type it holds inline is complete. Pointer fields do not need a complete
-  pointee. Completion establishes the structure's fields, layout, member
-  declarations, and value properties. Method bodies, including those in
-  later `impl` blocks, are not part of it.
-
-A structure's name cannot be used before its first declaration
-(section 3.1).
-
-```huc
-struct Node {
-    let mut next: mut Node*; // Allowed: the pointer's size is known.
-    let value: i32;
-}
-```
-
-A structure that holds itself inline never completes:
-
-```huc
-struct Node {
-    let child: Node; // Error: Node would contain itself.
-}
-```
-
-No declaration can make this valid: every `Node` would contain another whole
-`Node`. An array such as `Node[2]` has the same problem. This is the existing
-recursive-layout error.
+have one identity from their first declaration. Apply the
+[HUC0 completion rules](../huc0/huc0-specification.md#462-incomplete-and-complete-types)
+after phase selection and insertion. Each inline field, array element
+and base needs a complete type. Section 5 explains the limited case of
+preparing a generic structure to answer a property query.
 
 ### 2.1 What each stage allows
 
-| Use of `Node` | Rule |
-|---|---|
-| `Node*`, `mut Node*`, pointer chains, pointer fields, type aliases, and function declarations taking or returning `Node` | Always allowed |
-| Size, alignment or a type property of `Node*` | The pointer type is complete. `offset_of` needs a record type |
-| An inline `Node` field, or an array of `Node` | Allowed; the containing type completes only after `Node` |
-| Ordinary access to a field or method of `Node` | Only after that member's declaration (section 3.1) |
-| `offset_of<Node>(.field)` in an ordinary expression | `Node` must already be declared. The path may wait for completion. Keep the concrete query in HUC0 (section 2.2) |
-| Runtime code that constructs, copies, relocates, or destroys a `Node`, or does arithmetic on `Node*` | Checked after preparation; an error if `Node` never becomes complete |
-| Compile-time evaluation of those operations | Only once `Node` is complete |
-| A query about `Node` whose result is needed during preparation | Only once `Node` is complete |
+A generic structure such as `Arena<Node>` has three stages.
 
-Naming `Node` in a generic argument is not an error. Preparing the generic
-body is an error if it needs facts about `Node` that are not yet known.
+| Stage | When | What it establishes |
+|---|---|---|
+| Selected | First use of the name with arguments | The primary, partial or full specialization |
+| Prepared | First use that needs the definition | Fields, compile-time items, method headers and applicable `impl` blocks |
+| Complete | After the closing brace and completion of everything held by value | Layout and final type properties. Check early answers here |
 
-### 2.2 Queries need a complete type
+A pointer, alias, function type, function declaration or type argument
+needs only the name. For example, a `Ptr<Link<1>>` holding a `Link<1>*`
+selects `Link<1>` without preparing its fields. Using `::` for member
+lookup or asking a property of the structure needs its definition.
+A query on a pointer concerns the pointer itself.
 
-When preparation needs the result of a
-[type query](huc1-specification.md#53-layout-and-property-queries),
-the type must be complete at that point.
-Even the offset of the first field requires the whole layout.
+At the point a body is prepared, the types of its by-value parameters
+and result must be complete and not abstract. The same applies at a call.
+A function type or forward may name an abstract structure by value.
+Field access, construction, copying, relocation, assignment, destruction,
+indexing, dereference and pointer arithmetic require complete object
+types. A structure that contains itself inline, including through an
+array, has no finite layout and is an error.
 
-```huc
-struct Node {
-    let value: i32;
+### 2.2 Early property answers
 
-    if1 (is_copyable<Node>()) { // Error: Node is not complete yet.
-        // ...
-    }
-}
-```
+Until its closing brace a native structure counts as copyable and
+relocatable. `[nocopy]` makes the first answer false and `[norelocate]`
+makes the second false. Neither answer depends on members seen so far.
+Both answers are true for a native union, which takes neither attribute.
+The answers concern the union itself. A live Advanced member still leaves
+a [copy of the union](../huc0/huc0-specification.md#412-native-unions) empty.
 
-This holds even if `Node` has already declared `copy`. Replacing the
-condition with `offset_of<Node>(.value) == 0` fails for the same
-reason. An answer that appears obvious cannot bypass completion.
+Record what `is_copyable` and `is_relocatable` returned and where the
+query occurred. A queried type must complete. Check each answer against
+the actual property at completion, including the declarations HUC1 adds
+(HUC1 specification section 5.15). A mismatch gives
+[err-early-answer](diagnostics.md#err-early-answer). Show the query and
+the cause, including a field path, base or `drop`. Suggest an attribute
+on the definition and all its forwards only where legal. An abstract
+structure with a fieldwise copy cannot take `[nocopy]`.
 
-Runtime code is checked after preparation for facts that need a complete
-type. This extends HUC1 specification section 5.3's rule for queries left in runtime code.
-So an inline method may construct, copy, or destroy its own type, as the
-`copy` method of `SelfLinked` does in HUC0 specification section 6.13.
-For an [`offset_of`](huc1-specification.md#field-offsets) in such
-code, resolve the field path when the structure or union completes. Print
-the query with its concrete type and path. Preparation fails if
-the method needs facts about its incomplete type in either of
-the following cases.
-
-- an `if1` or `let1` query about it;
-- a request for a generic helper whose body runs such a query, such as a
-  `swap<T>` that branches with `if1 (is_basic<T>())`.
-
-Write such a method in an `impl` block instead (section 4).
+`is_basic`, `is_default_initializable`, `size_of`, `align_of` and
+`offset_of` require completion at the query. Resolve the whole field path
+there. Keep layout queries in ordinary expressions in printed HUC0.
+A field default cannot measure its enclosing type. An inline method
+can, including in an `init` entry expression. Foreign types follow
+[C staging](c-integration-staging.md#1-inputs-and-staging).
 
 ### 2.3 Future reflection
 
-Reflection will be available through `compiler::`, but its API is not
+Reflection will be available through `meta::`, but its API is not
 decided (HUC1 specification section 2.2). A reflection query returns a snapshot, and
 iterating over it is not affected by declarations made during the
 iteration. For example, declaring fields based on a structure's field list
@@ -200,33 +161,20 @@ fn compute() -> i32 {
 The error should suggest a forward declaration. Runtime and compile-time
 code use the same declaration order.
 
-- **Members.** Ordinary access requires an earlier declaration of
-  the field, method or static function. An inline method can use
-  `self.value` only after `value` is declared. The field path of a
-  pending `offset_of` is resolved with the layout (section 2.2).
-  Code after the structure body, including its `impl` blocks, sees every
-  member that the body declares. A method that only an `impl` defines is
-  declared at its own header, so only code below it can name it
-  (section 4.4). Read a field of the receiver through `self`, as in
-  `self.value`. An `offset_of` path uses the type alone. A bare name
-  never finds a member (section 4.5).
-- **Generic bodies.** Like an ordinary body, a generic body sees only the
-  outside names declared above its definition, in its own lookup
-  environment (compilation model, section 6.3). Its definition is the
-  primary or specialization that contains it, or, for a method, the method
-  itself. Its own parameters and locals become visible in order, as in any
-  body. Code that a `#` inserts follows the same rules (HUC1 specification section 3.2).
-  So does module code that its own compile-time code places before the
-  current item (section 3.4). The body is still prepared at its point of
-  call (section 3.5), which supplies only:
-  - the type and value arguments;
-  - the choice among the overloads declared above, made with the
-    arguments' real types;
-  - the members of the type arguments and of types built from them, such
-    as `value->hash()` or the static function `T::make()`;
-  - the specialization selected for each family request, which may be
-    declared below the definition but above the point of call (HUC1 specification section 1.3);
-  - compiler state, such as an earlier `let1 mut`, as it is then.
+- **Members.** An inline method sees all members of its structure,
+  including later fields and methods. Headers and field defaults see
+  earlier declarations. The field before `=` in an inline `init` entry
+  and the field named by a `[fieldwise]` parameter must precede the
+  constructor in the selected source. The entry expression sees the
+  complete structure. Check this before moving any body into an `impl`.
+  A member introduced by an `impl` is visible from its first declaration
+  (section 4.4). A bare name never finds a member (section 4.5).
+- **Generic bodies.** Capture outside names, imports and ordinary
+  overloads where the selected definition was written. Bind parameters
+  and locals in order. A request supplies the arguments and selects the
+  specialization among the candidates then available. Each nested
+  request is made when preparation reaches it. Code inserted with `#`
+  obeys these rules too. Compiler state follows section 3.5.
 - **Local generic variables.** Their runtime declarations stay where the
   family is declared (section 3.5). So, besides their generic parameters
   and their own declarations, such as a `let1`, their bodies see only the
@@ -242,8 +190,8 @@ code use the same declaration order.
   `fn first<P: auto>(items: P) -> P`. This applies only to value
   arguments. A captured expression in a compiler call still needs an exact
   match (HUC1 specification section 1.7.1), so no conversion wraps it.
-- **Type facts.** Facts that need a complete type, such as its layout or
-  whether it has `drop`, are still checked after preparation (section 2.2).
+- **Type facts.** Check each operation when its containing code is
+  prepared (section 2.2).
 - **Compile-time calls.** A compile-time call needs the callee's
   definition, not just a forward declaration (section 3.3).
 - **HUC0.** Handwritten and printed HUC0 follow the same rule, as in C++.
@@ -278,50 +226,24 @@ each other need a forward declaration (section 3.3).
 
 #### Definition and completeness contexts
 
-A generic has two contexts. Neither is a new scope or a new generic argument:
+A generic keeps its **definition context**. Outside names, aliases and
+free-function candidates come from the definition. Arguments select
+among those candidates without adding functions from the caller.
+For example, `measure(value)` uses those candidates. In
+`value->measure()` lookup depends on the type of `value`.
 
-- **Definition context:** the source environment where the selected body is
-  defined. It determines outside names, imports, aliases, and the candidates
-  for free-function calls. Argument types may select among those candidates,
-  but do not add functions from the caller. There is no ADL.
-- **Completeness context:** the view of a supplied type at the request that
-  supplies it. It determines which of that type's members and completion
-  facts are available to operations that depend on the argument. This covers
-  field access, method and static-member lookup, construction, and type
-  queries such as `size_of<T>()`, `align_of<T>()` and
-  `offset_of<T>(.field)`, for HUC and foreign types.
+For a HUC type, use the members and facts available when the body is
+prepared. The type can gain members and facts. Reusing a prepared body
+keeps its resolved calls. No per-request completeness snapshot is needed
+for HUC types.
 
-For example, `value->measure()` on a parameter of type `T*` uses `T`'s
-completeness context. A free call `measure(value)` still looks up `measure`
-in the definition context, even though its argument has type `T*`. After a
-callee is selected, its own body follows its own definition context; a method
-call does not import the caller's outside names into the method.
-
-This is not a requirement that a whole type be complete for every member
-call. A method needs its declaration; a layout query needs a complete type.
-Apply section 2 at each request. An `offset_of<T>(.field)` left
-in ordinary code may wait for a native HUC layout. A `let1`
-initializer or `if1` condition needs the offset at the request.
-Foreign-type operations never wait for a later C block
-(C staging section 1).
-
-Each supplied type keeps its view when forwarded through another generic.
-Pointers, arrays, aliases, and dependent types preserve the relevant views
-of their constituent types. A nested request cannot gain a later definition
-just because its helper was declared later or is prepared later. A fresh
-request written after a type completes can supply the completed view.
-Types and members declared by the selected body become available in the
-body's own processing order. Names that do not depend on an argument keep
-the ordinary declaration-order rules; the caller does not make a later
-outside member or `c::` declaration visible to the body.
-
-These views do not change type identity, specialization keys, or emitted
-names. A program-mode specialization still has one prepared body. Record
-the argument-dependent member and completeness requirements of that body,
-including requirements of nested requests. Every request must satisfy them
-under its own supplied views and the stage rules, even when the body was
-prepared earlier. Reuse does not rerun overload selection or compiler effects,
-and it cannot make an unavailable member or incomplete foreign type usable.
+For a C type, retain the **completeness context** of each supplied
+argument. A use through pointers, aliases, arrays or nested requests
+keeps that view. A later C block or the end-of-file queue cannot supply
+a missing fact. Record the C requirements of the body and its nested
+requests and check them at every request, including reuse. They do not
+change the specialization key. A C name written in the body uses the
+definition's own view (C staging section 1).
 
 ### 3.2 Structure forward declarations
 
@@ -351,19 +273,26 @@ declaration has two uses:
   example in `mut Node*`, `size_of<Node*>()`, or a pointer-only generic
   such as `Links<Node>` (section 5.1). Structures that point to each other
   need this.
-- **Opaque types.** A structure that is declared but never defined is an
-  opaque type, as in C. It stays incomplete, so it is usable only behind
-  pointers. An incomplete C type works the same way through `c::`
+- **Opaque types.** A structure that is declared but never defined stays
+  incomplete. Use it only where the name suffices, for example behind
+  pointers. An incomplete C type has its own rules through `c::`
   ([C integration](../huc0/c-integration.md), section 4).
 
-A definition, if any, is in the same file as the forward declaration. A forward
-declaration may be repeated. It takes no attributes and no base clause, and all
-declarations of one type have the same visibility. A structure family can be
-forward-declared too, such as `struct Forest<T: auto>;` (section 3.3).
+A forward may repeat. Keep the same kind, visibility, file and namespace
+through the definition, if any. A forward has no base clause.
+For a non-generic structure, every forward and the definition must
+agree on the presence of `[nocopy]` and `[norelocate]` in any order.
+Adding or removing either gives
+[err-forward-mismatch](../huc0/diagnostics.md#err-forward-mismatch)
+even without a query. These are the only permitted forward attributes.
+Omit them from printed HUC0 forwards and keep them on the definition.
 
-These rules also cover `union U;`. Only a union definition can
-complete it. An ordinary union can be a type argument to an
-existing family. There is no union family syntax.
+A union forward takes no attributes and only a union may complete it.
+A structure family forward such as `struct Forest<T: auto>;` takes no
+attributes either. It supplies a name, but a property query needs the
+selected definition (section 2.1). That definition may
+[generate attributes](huc1-specification.md#55-generated-attributes)
+from its arguments (section 3.3).
 
 ### 3.3 Function and family forward declarations
 
@@ -390,12 +319,11 @@ fn compute() -> i32 {
 - A function may be forward-declared more than once, with the same
   signature. Function and parameter attributes go only on the definition.
   The exceptions are `callconv` and `export`, which are part of the signature
-  (HUC0 specification section 4.9.3), so every declaration repeats them. Callers
-  above the
-  definition need it, because a `gpu_kernel` function cannot be called
+  (HUC0 specification section 4.9.3), so every declaration repeats them.
+  Callers need the convention because a `gpu_kernel` function cannot be called
   directly (HUC0 specification section 4.9.7). All declarations of one function have
   the same visibility.
-- Methods are declared in their structure instead (section 4.1).
+- Methods follow the single-forward rule in section 4.1.
 
 A generic family's primary can be forward-declared the same way: its header,
 binders included, without a body. A generic body sees only the names
@@ -428,57 +356,47 @@ so that generic structures can point to each other.
 - The definition follows in the same file. The first forward declaration
   carries the binder defaults. Later forward declarations and the
   definition repeat the header without them, as an `impl` header does
-  (section 4.2). Attributes go on the definition too, apart from a
-  function's `callconv` and `export`, which every declaration repeats.
+  (section 4.2). Only `callconv` repeats on a generic function forward.
+  A generic family cannot have `export` (C staging section 5).
 - A family may be forward-declared more than once. All its declarations
   have the same visibility. A forward declaration with no definition in the
   file is an error.
 - Only a primary is forward-declared. Specializations are selected at the
   point of call, so they need none, and they may follow the forward
   declaration.
-- A request needs the definition that it selects, as a compile-time call
-  does. Preparing `even<i32>` requests `odd<i32>`, so `odd`'s definition must
-  come before that point of call. A call from a `main` below both is valid.
+- A runtime call may use a matching forward before the definition.
+  A compiler call needs the selected definition immediately. A generic
+  structure needs its definition when preparation begins (section 2.1).
 - Generic variable families have no forward declarations. Declare them
   above their uses.
 
 ### 3.4 Generated code
 
 **Module code is generated directly.** `#` inserts only local code:
-code from `compiler::local` and `compiler::around`, and attributes (HUC1 specification section
+code from `meta::local` and `meta::around`, and attributes (HUC1 specification section
 5.5, HUC1 specification section 3.2). Module code needs no `#`. The two module
 operations are compiler actions. They add module code when they run,
 and return nothing:
 
 ```huc
-compiler::module(text)        // module code after the anchor
-compiler::module_before(text) // module code before the anchor
+meta::module(text)        // module code after the anchor
+meta::module_before(text) // module code before the anchor
 ```
 
-So a `compiler::Code` value holds only local code. Module actions follow
+So a `meta::Code` value holds only local code. Module actions follow
 these rules:
 
-- **Program mode only.** A module action is allowed only in program mode,
-  where `compiler::emitting()` is true. Calling one in evaluation mode is
-  an error (HUC1 specification section 3.1, HUC1 specification section 3.2). The error covers
-  every compiler
-  call: a builder runs in evaluation mode, so it cannot call a module
-  action. It returns the text instead, and its caller passes the text to
-  the action. A body that is also called at compile time guards its
-  actions with `if1 (compiler::emitting())`, as HUC1 specification section 3.1's `area`
-  does.
-- **Generation site.** So an action is called directly in compile-time
-  code that runs in program mode, usually an `@` item or statement. HUC1 specification section
-  3.2 calls a `#`'s position its generation site, and the
-  action's position is the same idea. The code goes where a `#` there
-  would have put it, with the same anchor, file, and namespace.
-- **Timing.** The code is processed when the compile-time code at its site
-  finishes. `compiler::module` output then waits for its anchor, as
-  before.
-
-Module actions are the exception to the rule that `@` does not insert
-code. A builder cannot call them: the action must occur in program-mode
-preparation at an explicit generation site.
+- **Program mode only.** Call the action directly, usually in an `@`
+  item or statement. A builder runs in evaluation mode, where an action
+  is an error. It returns text to the caller. A body used in both modes
+  can guard the action with `if1 (meta::emitting())`
+  ([HUC1 specification section 3.1](huc1-specification.md#31-program-mode-and-evaluation-mode)).
+- **Generation site.** The action's site determines the file and
+  namespace. The declaration being prepared determines the anchor
+  (section 4.4). A module-scope action anchors itself.
+- **Timing.** Process `meta::module_before` output when the generating
+  computation finishes. Publish `meta::module` output when its anchor
+  completes (section 4.4).
 
 **What generated text may contain.** Generated text may contain any HUC1
 code that would be valid written where it is inserted. It may contain generic
@@ -487,28 +405,28 @@ families, `specialize`, `impl` blocks, and compile-time constructs such as
 written source at that point:
 
 - Local code is processed in place of its `#`, before the source after it.
-  `compiler::module` output is processed when it is published after its
-  module insertion anchor (HUC1 specification section 3.2). `compiler::module_before`
+  `meta::module` output is processed when it is published after its
+  module insertion anchor (HUC1 specification section 3.2). `meta::module_before`
   output is processed when the code that generated it finishes (below).
 - Compile-time items in the text run then, in order. Code that the text
   generates belongs to the same file as the text (HUC1 specification section 3.2).
-- A family body in the text is prepared when it is selected, like a
-  written one, and its compile-time code runs then.
+- A generated family follows the same selection and preparation rules
+  as a written family (sections 2.1 and 3.5).
 - Generation that never ends, such as text that generates itself again, is
   stopped by the limits of HUC1 specification section 1.11, as a `while1` that never
   ends is.
 
-**Declaration order.** `compiler::module` output is published after its
+**Declaration order.** `meta::module` output is published after its
 module insertion anchor, so code above that point cannot name it. A
 function that generates a helper and calls it is an error:
 
 ```huc
-fn health_check_text<>() -> compiler::Text {
+fn health_check_text<>() -> meta::Text {
     return "fn health_check() -> i32 { return 200; }";
 }
 
 fn run() -> i32 {
-    @compiler::module(health_check_text());
+    @meta::module(health_check_text());
     return health_check(); // Error: health_check is published after run.
 }
 ```
@@ -519,51 +437,44 @@ same rule. As for any later function, a forward declaration of
 `health_check` above `run` fixes the error, because the generated
 definition is in the same file. Three patterns avoid the error altogether:
 
-- Place the code above the function with `compiler::module_before`
+- Place the code above the function with `meta::module_before`
   (below).
 - Generate the code at module scope, above the code that uses it. Module
   code generated by a module-scope item is published right after that
   item.
 - Write an on-demand helper as a generic family. Its point of call names a
   family declared earlier, and its body can be generated with
-  `compiler::local`.
+  `meta::local`.
 
-**Module code before an item.** `compiler::module_before` places module
+**Module code before an item.** `meta::module_before` places module
 code right before the current item, instead of after it. With it, the
 helper example above is valid:
 
 ```huc
 fn run() -> i32 {
-    @compiler::module_before(health_check_text());
+    @meta::module_before(health_check_text());
     return health_check(); // Valid: health_check is placed above run.
 }
 ```
 
 - **Placement.** The code goes right before the module insertion anchor
-  that `compiler::module` output would follow. Several pieces go in the
+  that `meta::module` output would follow. Several pieces go in the
   order they were generated.
-- **Printing.** Printed HUC0 puts the placed declarations before the item
-  too, but every function body goes right after the item, as for a
-  specialization (section 3.5). A placed structure keeps its fields before
-  the item, and its method bodies go in an `impl` right after it. So a
-  placed body may use what the item declared before the call, as in the
-  example below.
+- **Printing.** Put placed declarations before the anchor. An ordinary
+  function definition may follow the anchor, with a forward before it.
+  Structures contain declarations and fields. Apply the method and
+  generic body placement rules of section 3.5.
 - **Visibility.** The code is processed as soon as the compile-time code
   at its site finishes. It sees the module-scope names declared so far,
-  including the current item and the members that the item declares above
-  the site. Code processed after that can name what it declares: the rest
-  of the item and the code below it. Code above the item cannot, and
-  neither can the part of the item before the site. A generic body may
+  including the completed structure for an inline method. The rest
+  of the item and the code below it can name what it declares. Earlier
+  code cannot. A generic body may
   name what its own compile-time code placed, although it is not above the
   body's definition.
-- **No more module code.** Processing the placed code must generate no
-  module code, either directly or through an instantiation it causes.
-  Otherwise it is an error, reported where that code was generated, with
-  the chain back to the placed code. Local code is fine, and so are
-  compile-time calls, which never generate module code. So placed code may
-  contain full structure and function definitions, as long as preparing
-  them generates no module code. An instantiation runs only at its first
-  request, so whether placed code causes one can depend on order.
+- **No more module code.** While processing placed code, reject further
+  module actions, including those caused by nested preparation. A body
+  queued during this work runs later and may generate module code.
+  Show the chain back to the placed code on failure.
 - **Other rules.** Placed code follows the rules of other module code. The
   action is an error in evaluation mode, and in a finished module the
   placed names are late names (HUC1 specification section 3.2, and late module output
@@ -577,36 +488,33 @@ struct Item {
     let value: i32;
 
     fn read(&self) -> i32 {
-        @compiler::module_before(
+        @meta::module_before(
             "fn read_item(p: Item*) -> i32 { return p->value; }");
         return read_item(&self);
     }
 }
 ```
 
-HUC1 resolves `p->value`, because `value` is declared above the method.
-Printed whole before `Item`, the helper would be invalid HUC0: a forward
-declaration of `Item` declares no fields. So the printer splits it:
+The body of `read` sees the complete `Item`. Its implicit `impl` is the
+anchor. The printer places the helper declaration between `Item` and the
+`impl` and the helper body after the `impl`.
 
 ```huc
-struct Item;
-
-fn read_item(p: Item*) -> i32;
-
 struct Item {
     let value: i32;
-
-    fn read(&self) -> i32 {
-        return read_item(&self);
-    }
+    fn read(&self) -> i32;
 
     // generated
     fn [fieldwise] init(&mut self, value: i32);
 }
 
-fn read_item(p: Item*) -> i32 {
-    return p->value;
+fn read_item(p: Item*) -> i32;
+
+impl Item {
+    fn read(&self) -> i32 { return read_item(&self); }
 }
+
+fn read_item(p: Item*) -> i32 { return p->value; }
 ```
 
 **Late module output.** A deferred body may be prepared after its module
@@ -617,31 +525,73 @@ generated it. A late specialization or `impl`, by contrast, applies to all
 code after its insertion point, and code before that point does not see
 it.
 
-A specialization that would change an earlier request is still an error
-(HUC1 specification section 1.3). So is a generic `impl` that comes after a point of call
-it applies to (section 4.2). Which requests come first depends on which
-file requests the body first, and so on the root file's import order. One
-program may therefore compile in one import order and fail in another. With
-a late `impl` that adds a better overload, both orders may compile but call
-different methods.
-
-Generating module code is like using macros: it needs great care, both in
-designing a builder and in using one. This is most true in a deferred body
-that other files may request.
+Reject a specialization that changes an earlier selection (HUC1
+specification section 1.3). An applicable generic `impl` must precede the
+start of structure preparation (section 4.2). Both rules apply to generated
+code. A later ordinary `impl` may affect later overload choices.
 
 ### 3.5 Point of call and point of instantiation
 
-HUC distinguishes where a specialization is requested from where its
-definition is printed:
+The **point of call** is where a specialization is requested. Its
+**point of instantiation** is where HUC0 gets the definition. Preparation
+and printing have separate rules.
 
-- The **point of call** is where code requests a specialization: a call
-  such as `twice(x)`, or a type such as `Box<i32>`.
-- The **point of instantiation** is where printed HUC0 places the
-  specialization's definition.
+#### Program-mode preparation
 
-A generic body is prepared at its point of call, as specified. Its point of
-instantiation may see more declarations than its point of call did, so one
-rule governs printing:
+The first runtime request for a generic function selects the specialization
+and fixes its signature, including any `callconv`. A forward suffices.
+The definition must match. Prepare its attributes, including generated
+attributes, once per specialization. Do so at the first runtime request
+when the definition is visible, otherwise with the body.
+
+Queue the bodies of generic functions and methods, including full
+specializations, empty `<>` families and every method of a generic
+structure. Process this queue at the end of the requesting file. A
+library request on a caller's behalf belongs to the caller's file.
+
+- Queue each concrete program body once. A recursive request for it
+  reuses its signature. Calls, implicit calls and function values retained
+  in the program count. Include calls in field initializers and fieldwise
+  inits even when no written call uses them.
+- When runtime code first needs a generic structure's definition, request
+  the bodies of `copy`, `drop` and virtual methods even if uncalled. A
+  name alone queues nothing. If a query already prepared the type,
+  reuse its fields and headers without repeating its compile-time items.
+  A fieldwise or abstract declaration has no body to queue.
+- Process requests in order, breaking simultaneous requests by declaration
+  order in the structure. Append newly requested bodies to the back.
+  Run the file's final checks and save its compiler state after the queue
+  empties.
+- While a defining file is being processed, its bodies share its compiler
+  state in queue order. A first request after that file finishes gets a
+  [fresh private view](compilation-model.md#88-late-preparations-start-fresh)
+  of its saved state. Later writes never change a prepared body.
+- A body's module actions use its function or `impl` as the anchor.
+  Earlier code cannot observe the declarations or the compiler state
+  changes produced by the body.
+- Keep the request that first queued each body. For mandatory methods
+  this is the first runtime use needing the structure's definition.
+  Trace failures outward along that chain. The specialization-depth
+  limit counts this chain even when the work does not nest on the stack.
+
+A compiler call needs the definition and required type facts at the call.
+It prepares and executes the body privately. Report a failure at the
+actual invocation. A compiler-only call, a function value kept in the
+compiler or a `type_of` operand alone requests no runtime body.
+
+```huc
+fn bytes<T: auto>() -> usize { return size_of<T>(); }
+
+struct Item;
+fn width() -> usize { return bytes<Item>(); }
+struct Item { let value: i32; }
+```
+
+The signature suffices for `width`. When the queue reaches `bytes<Item>`,
+`Item` is complete. Writing `@bytes<Item>()` at the call would require
+its size too early.
+
+#### Printing
 
 > Printed HUC0 keeps every call target that HUC1 resolved. Moving a
 > definition never runs overload selection again against a different set
@@ -664,11 +614,11 @@ printing time. The printer then makes each target explicit:
   nothing to rename. It is printed as it is, so construction directly
   into the destination and argument order do not change. An assignment is
   printed as it stands too, with each `old` where the author wrote it, and
-  each argument of a fieldwise init stays a direct result. Choosing the
-  init in HUC0 is safe. A structure declares all its inits in its body
-  (section 4.1), and init selection waits until the structure is
-  complete, in HUC1 and HUC0 alike. The printer writes the inits that
-  HUC1 added into that body too. So every position sees the same inits.
+  each argument of a fieldwise init stays a direct result. Both languages
+  select the init on the complete structure. Keep every fieldwise init
+  and every init selected by a runtime use, including implicit calls.
+  An unused ordinary init of a generic structure can be absent from
+  HUC0. Removing a losing candidate cannot change the winner.
   The backend gives each init its own symbol, for example from its
   position in the structure. No other symbols need to tell apart
   functions with the same name. Because HUC0 chooses the init again, the
@@ -705,97 +655,60 @@ printing time. The printer then makes each target explicit:
   Generated text is resolved when it is inserted, and its calls are printed
   like any other.
 
-For example, `invoke<Item>` below is prepared inside `Item`, where only
-`pick(i64)` is declared. So it calls `pick(i64)`, as an inline method at
-that point would:
+**Structure bodies in printed HUC0 contain no method bodies.** Keep
+declarations in the structure and put every method definition in an
+`impl` in the type's namespace. This includes static functions and
+source methods whose entire body could have stayed inline. Preserve
+member order and the receiver. Keep constructor entries and definition
+attributes on the definition. Repeat the required signature attributes.
+`[abstract]` and `[fieldwise]` declarations are complete as written.
 
-```huc
-fn invoke<T: auto>(p: T*) -> i32 {
-    return p->pick(1);
-}
+- **Structures.** Print a required definition once, after everything it
+  holds by value and before the first use requiring it. Place module
+  output around that definition. Print a forward if the name is needed
+  earlier or if runtime code needs only the name.
+- **Members.** Keep the declarations of `copy`, `drop`, virtual, abstract
+  and fieldwise methods. In a generic structure, declare other methods
+  only when prepared for runtime. Put the inits and fieldwise copy added
+  by HUC1 last. An ordinary method or static function whose signature
+  needs a name unavailable in the structure can have its forward in an
+  `impl` once that name is visible (section 4.1).
+- **Ordinary inline bodies.** Print these in source order in an `impl`
+  immediately after the structure and the declarations or definitions
+  its bodies require. These may include structures completed immediately
+  afterward, as in section 5.2, and `meta::module_before` output.
+  Keep ordinary definitions written in an `impl` at their source positions.
+- **Queued bodies.** Declare each concrete function before its first
+  printed use. Print queued definitions at the end of the requesting
+  file's output in queue order and in the function or type's namespace.
+  Use `impl` blocks for the methods. Place module output around the
+  corresponding function or `impl` (section 3.4).
+- **Local variables.** Keep a generic local at its family's declaration,
+  so it initializes on every execution reaching that site.
+- **Globals.** Start at the selected primary, partial or full
+  specialization. For an imported declaration, start after the first
+  requesting file's imports. Print each variable once, as soon as its
+  type and initializer can be checked in HUC0. The first direct use can
+  be too late if an earlier initializer reaches it through a queued body.
 
-struct Item {
-    fn pick(&self, value: i64) -> i32 { return 64; }
+At a shared position, a global is ready once the other globals it names
+have been printed. Ignore its own storage address in a valid self-link.
+Choose the ready global with the earliest selected declaration in
+[source order](../huc0/huc0-specification.md#222-globals), following
+imports depth first and reading each file once. Break ties by first
+runtime request. If none is ready because of a cycle, report
+[err-variable-cycle](diagnostics.md#err-variable-cycle) with the chain.
+Do not follow function calls for placement. HUC0 diagnoses possible
+early reads through statically resolved calls with
+[warn-global-order](../huc0/diagnostics.md#warn-global-order).
 
-    fn run(&self) -> i32 {
-        return invoke(&self); // Calls pick(i64): pick(i32) is declared later.
-    }
+For example, if `a<i32>` names `c<i32>` and the selected declarations
+stand in order `a`, `b`, `c`, print `b<i32>`, `c<i32>`, `a<i32>`.
+Two independent requests for `tick<2>` then `tick<1>` from one primary
+initialize in that order. A cycle such as `ring<0> → ring<1> → ring<0>`
+cannot be expressed with earlier declarations.
 
-    fn pick(&self, value: i32) -> i32 { return 32; }
-}
-```
-
-Its definition is printed after `Item`, where `pick(i32)` is also visible
-and HUC1 specification section 5.7 would prefer it for the literal `1`. The printed call
-names the selected overload, so the result stays 64:
-
-```huc
-struct Item;
-
-// fn invoke<Item>(p: Item*) -> i32
-fn __huc_invoke_item(p: Item*) -> i32;
-
-struct Item {
-    // fn pick(&self, value: i64) -> i32
-    fn __huc_pick_i64(&self, value: i64) -> i32 { return 64; }
-
-    fn run(&self) -> i32 {
-        return __huc_invoke_item(&self);
-    }
-
-    // fn pick(&self, value: i32) -> i32
-    fn __huc_pick_i32(&self, value: i32) -> i32 { return 32; }
-
-    // generated
-    fn [fieldwise] init(&mut self);
-}
-
-// fn invoke<Item>(p: Item*) -> i32
-fn __huc_invoke_item(p: Item*) -> i32 {
-    return p->__huc_pick_i64(1);
-}
-```
-
-Placement then only has to make each declaration available before its use.
-Printed HUC0 places definitions as follows (HUC1 specification section 1.3, HUC1 specification
-section 1.4):
-
-- **Functions.** A function specialization goes right after the top-level
-  declaration that contains the point of call, before the module code
-  queued there. The printer declares it before that top-level declaration.
-- **Structures.** The requesting code may need a structure's layout, so a
-  structure specialization goes right before that top-level declaration.
-  Its methods are declared there without bodies. Their bodies, including
-  those from a generic `impl`, go in an `impl` right after the top-level
-  declaration. A fieldwise init and a fieldwise copy are complete in the
-  structure, written or added, and they have no part in the `impl`
-  (HUC1 specification section 5.15.6).
-- **Variables.** A module-scope variable specialization goes right before
-  that top-level declaration. A local one stays at its family's
-  declaration, so its initialization point does not move (section 3.1).
-- **Deferred method families.** A method specialization is declared in its
-  structure, at the family's position. Its body goes in an `impl` right
-  after the top-level declaration, like a function specialization. A
-  family declared only in an `impl` has no position in the structure
-  (section 4.3). Its requested specializations are then declared at the
-  end of the printed structure, in the order of their first requests, and
-  their bodies go after the requesting top-level declaration under these rules.
-  The printer forward-declares any later type that their signatures name.
-  Deferred static functions are printed the same way (section 4.5).
-- **Nested requests.** A request made while preparing another
-  specialization follows the same rules, using the top-level declaration
-  that contains the original point of call. A structure that another
-  structure's definition needs goes right before that definition.
-- **Placed code.** Code from `compiler::module_before` is printed the same
-  way: its declarations right before the top-level declaration, and its
-  function and method bodies right after it (section 3.4).
-
-Specialization bodies are printed after the top-level declaration that
-contains their point of call, where every name they use is already
-declared. What is printed before it uses only names declared before it,
-plus later structures that the printer forward-declares, such as `Node` in
-`Links<Node>` (section 5.1). A specialization is printed once, for the
-first point of call that needs it in HUC0.
+Here `Box<i32>` is needed by value, while `get` and `twice<i32>` wait.
 
 ```huc
 struct Box<T: auto> {
@@ -816,7 +729,7 @@ fn main() -> i32 {
 }
 ```
 
-Printed HUC0, with shortened names:
+The generated HUC0 uses shortened names.
 
 ```huc
 // fn twice<i32>(value: i32) -> i32
@@ -875,11 +788,9 @@ impl Node {
 }
 ```
 
-An `impl` method behaves exactly like an inline one. Only its position
-differs. An ordinary method is defined once, inline or in an `impl`, and the
-structure may also declare it (section 4.1). `Node` is complete before
-`value_bytes` is prepared, so its `let1` query is valid. The same query in
-an inline method of `Node` would be an error. Inline methods remain allowed.
+An ordinary method has one definition, inline or in an `impl`. Both
+forms can query the completed `Node`. The printer always puts the body
+in an `impl` (section 3.5).
 
 ### 4.1 Method declarations in the structure
 
@@ -908,10 +819,8 @@ impl Ticket {
 }
 ```
 
-Ordinary methods may be declared in the structure too. Under declaration
-order (section 3.1), a method that calls a method defined below it needs
-this, whether it is inline or in an `impl` (section 4.4). So does code
-between the structure and its `impl`:
+Inline methods see all the members in the structure. A member supplied
+by an `impl` needs an earlier declaration for a call before its definition.
 
 ```huc
 struct Parser {
@@ -935,40 +844,41 @@ impl Parser {
 }
 ```
 
-- A structure `T` may declare any of its methods without a body:
-  `fn init(&mut self, ...);`, `fn copy(&self) -> T;`,
-  `fn drop(&mut self) -> void;`, or an ordinary method. Static functions
-  may be declared the same way.
-- A body-less declaration needs exactly one definition in an `impl` in the
-  same file, with the same signature, unless it is marked `[abstract]` or
-  `[fieldwise]`. An abstract method is complete as declared, and so are a
-  fieldwise init and a fieldwise copy; giving one a body is an error
-  (HUC0 specification section 4.6.3). A derived override
-  is a different declaration. An `impl` may also define ordinary
-  methods and static functions that the structure does not declare, but
-  not lifecycle members.
-- A non-abstract method declared inside a type-level `if1` may be defined
-  inside an `if1` in the `impl` (section 4.3). Each selected non-abstract
-  declaration still needs exactly one definition.
-- Constructor entries and function attributes go on the definition, as
-  for forward-declared functions (section 3.3). The declaration in the
-  structure repeats only `callconv`, and `virtual` or `override` on a
-  virtual method (HUC0 specification section 4.6.3).
-- A virtual method is declared in the structure body. An `impl` cannot add
-  one, because the body alone decides the table
-  (HUC0 specification section 4.10.4).
-- A deferred method family may be declared without a body too, as a
-  generic function may be (section 3.3). Only its primary is declared this
-  way. The definition repeats the header without binder defaults, and a
-  request needs the definition that it selects.
+- A structure must declare its `init`, `copy`, `drop`, virtual methods
+  and overrides. It may declare ordinary methods and static functions
+  too. An `impl` can introduce only ordinary methods and static functions.
+- An ordinary method or static function permits one forward per overload
+  across the type and all its `impl` blocks. Its definition follows in
+  the same or a later `impl` in the same file and namespace. The receiver,
+  parameter types and result must match. A method family permits a
+  forward of the primary only. Omit binder defaults on the definition.
+- A selected forward needs exactly one matching definition. Under `if1`
+  select or omit the declaration and the separate body together. A
+  `[fieldwise]` init or copy and an `[abstract]` method are complete at
+  their semicolon and must never have a body.
+- Constructor entries and definition attributes belong on the definition.
+  Repeat `virtual` or `override` where required. The structure fixes the
+  virtual method table and the set of constructors.
 
-The structure body alone therefore decides every rule that depends on
-declaring `init`, `copy`, or `drop`. An `impl` only supplies bodies and adds
-ordinary methods, which affect no type property, so the compiler never scans
-ahead for `impl` blocks.
+A method family can need a type that was declared below its structure.
+Suppose `Mapper` has `fn id<T: auto>(value: T) -> T { return value; }`.
+HUC0 has no enum forwards. For `Mapper::id<Color>(Color::blue)` the
+printer emits this sequence after `Mapper`, with shortened names.
 
-If constructor parameter forwarding is adopted later, a forwarding entry
-would affect callers, so it would have to appear in the declaration.
+```huc
+enum Color : u8 { red, blue }
+impl Mapper {
+    // fn id<Color>(value: Color) -> Color
+    fn id_color(value: Color) -> Color;
+}
+
+fn blue() -> Color { return Mapper::id_color(Color::blue); }
+
+impl Mapper {
+    // fn id<Color>(value: Color) -> Color
+    fn id_color(value: Color) -> Color { return value; }
+}
+```
 
 ### 4.2 Generic structures
 
@@ -1000,18 +910,37 @@ impl Cell<T: auto><T*> {
 
 - The header must match an existing primary or specialization, with the
   same binders and pattern. It never declares a specialization.
-- Its methods belong to every specialization selected from that
-  declaration. Like a family body, the block stays unparsed until such a
-  specialization is selected.
-- An `impl` must come before every point of call for a specialization it
-  applies to (section 3.5). Otherwise it is an error, like a late
-  specialization (HUC1 specification section 1.3).
-- The block's methods are prepared with the specialization, under the same
-  rules as its inline methods. Section 4.1's checks apply to each selected
-  specialization.
-- A generic structure's base clause is resolved when a specialization is
-  prepared. The base must be complete at that point
-  (HUC1 specification section 5.11).
+- Register each block after the definition it extends and before the
+  first preparation of any type selected from that definition. A pointer
+  or a type argument alone only selects a specialization. Starting
+  preparation of the primary leaves an unused partial specialization
+  open to its own `impl`.
+- Report [err-late-impl](diagnostics.md#err-late-impl) at a late block
+  and point to the use that started preparation. This applies even to
+  an `impl` generated while preparation is underway.
+- Process the applicable blocks' compile-time items and headers with
+  the structure. Their method bodies follow section 3.5. Resolve a base
+  clause at preparation and require a complete base.
+
+```huc
+struct Arena<T: auto>;
+struct Node { let arena: Arena<Node>*; }
+
+struct Arena<T: auto> {
+    let mut items: Vector<T>;
+}
+
+impl Arena<T: auto> {
+    fn size(&self) -> usize { return self.items.size(); }
+}
+
+fn count(a: Arena<Node>*) -> usize { return a->size(); }
+```
+
+The pointer in `Node` selects the primary. `count` starts preparation
+and sees `size`. A `size_of<Arena<Node>*>()` before the `impl` would
+still leave it valid. A `size_of<Arena<Node>>()` or
+`is_copyable<Arena<Node>>()` there would make it late.
 
 ### 4.3 Initial scope
 
@@ -1025,10 +954,8 @@ impl Cell<T: auto><T*> {
 - Several blocks may target one structure. Their methods share one member
   namespace with inline methods, under the normal overload and duplicate
   rules.
-- A block contains method definitions: bodies for methods the structure
-  declares, other ordinary methods, static functions, and deferred method
-  families. It has no body-less declarations; those go in the structure
-  (section 4.1).
+- A block may supply bodies, introduce ordinary methods or static
+  functions, and forward-declare them under section 4.1.
 - A block cannot add fields or attributes. Like a structure body, it may
   contain `if1`, `for1`, `while1`, `let1`, compiler assignments, standalone
   `@` items, and `#` (HUC1 specification section 1.6, HUC1 specification section 1.9, HUC1
@@ -1048,7 +975,7 @@ impl Cell<T: auto><T*> {
 A `let1` in an `impl` block, outside its methods, lives until the block's
 closing brace, so its lifetime is its scope. Only the block's compile-time
 items can use it. A method in the block cannot name it, because the method
-may be prepared after the brace: a deferred method at its first call, and
+may be prepared after the brace: a generic method at file end, and
 any method again at each compiler call (HUC1 specification section 4.2).
 
 ```huc
@@ -1063,7 +990,7 @@ impl Item {
         fn big(&self) -> bool { return true; }
     }
 
-    @compiler::module_before("let1 placed_answer: i32 = 42;");
+    @meta::module_before("let1 placed_answer: i32 = 42;");
 
     fn read<>(&self) -> i32 {
         return answer; // Error: a method cannot name the block's let1.
@@ -1076,7 +1003,7 @@ impl Item {
 ```
 
 Put a value that methods need in a module-level `let1`. Compile-time code
-in the block can place one above the block with `compiler::module_before`,
+in the block can place one above the block with `meta::module_before`,
 as `read_placed` shows (section 3.4). A block's `let1` is destroyed at the
 brace, so a pointer to it dangles after that (HUC1 specification section 4.1).
 
@@ -1085,7 +1012,7 @@ Placing a `let1` works while the module is being processed. A generic
 a late private view of the module's saved state (HUC1 specification section 1.8). A
 `let1` that it places lives only in that private view, which is discarded
 afterwards, and its name is a late name (section 3.4). A method prepared
-later, such as a deferred method at its first call, starts again from the
+later, such as a queued method, starts again from the
 saved state, which has no such `let1`. The fallback for missing objects
 reads only that saved state too (HUC1 specification section 1.8.1). So naming the
 placed `let1` there is an error.
@@ -1105,46 +1032,34 @@ an error for now. This does not settle whether a future design may support it.
 
 ### 4.4 Preparation order
 
-An `impl` block is processed in order, like a structure body or module
-scope. Each item is handled when it is reached:
+Read an `impl` in order. Compile-time items run where they stand. An
+ordinary method on a non-generic type becomes visible at its header if
+it has no earlier declaration. Prepare its body there. For a generic
+method or a method of a generic structure, register the header and use
+the queue in section 3.5. A compiler call still needs the definition at
+the call, including for implicit `init`, `copy` and `drop` calls.
 
-- An ordinary method is declared at its header, and its attributes are
-  evaluated there. This is their one program-mode evaluation (HUC1 specification section 5.6).
-  For a non-generic target, its body is then prepared,
-  before the next item.
-- A deferred method is registered like any family (HUC1 specification section 1.5) and
-  prepared at its first point of call, as specified. Its attribute list stays
-  unparsed until a specialization is prepared, because the list may use
-  the method's own binders (HUC1 specification section 5.4).
-- Compile-time items run in source order (section 4.3).
+Inline bodies of ordinary methods on a non-generic structure are
+prepared in source order immediately after completion, as if written in
+an `impl` there. During the structure's preparation none of its own inline
+bodies count as defined for compiler execution. An inline method can use a
+later field or method in its structure, but it cannot introduce a later
+`impl` member into scope. An ordinary body added in an `impl` needs a
+forward for any later method it calls.
 
-So a method sees the members that the structure declares and the methods
-defined above it. To call a method defined below, declare it in the
-structure (section 4.1). A generic `impl` is processed the same way when its
-specialization is prepared (section 4.2).
+Module code is anchored at the declaration whose preparation generates it:
 
-A compiler call to an `impl` method evaluates its attributes again, as for
-any function (HUC1 specification section 5.6). Compile-time code in the block can run
-the methods defined above it.
+- An `impl` is the anchor for its methods. This includes the implicit
+  `impl` for inline methods and the end-of-file `impl` of a queued method.
+  An `impl` of a non-generic type is also the anchor for its own
+  compile-time items.
+- A structure is the anchor for the compile-time items in its body. The
+  items of a generic `impl` run with the structure (section 4.2), so the
+  structure is their anchor too.
 
-Code before an `impl` can call only the methods that the structure declares
-(section 4.1). Compile-time execution needs the definition to be available,
-and the call then prepares the body as usual. This includes implicit calls:
-constructing, copying, or destroying a value at compile time runs its
-lifecycle bodies.
-
-The `impl` block is the insertion anchor for module code generated by its
-ordinary methods and by compile-time code in the block. `compiler::module`
-output is published after the whole block, and `compiler::module_before`
-output right before it. Local output stays where its `#` is, and deferred
-requests keep their existing anchor.
-
-HUC0 supports `impl` blocks, structure and function forward declarations, and
-body-less method declarations. HUC1 prints each block at its position,
-which for a generated block is where its generation put it. Each block has
-the methods that its compile-time items selected or inserted. HUC1 prints
-specializations at their points of instantiation (section 3.5), and checks
-the same-file rule before flattening.
+An item that only requests a specialization never becomes its anchor.
+Process placed code as in section 3.4. Static functions follow the same
+rules.
 
 ### 4.5 The receiver `self` and static functions
 
@@ -1299,104 +1214,118 @@ struct Node {
 An inline container that holds `T[N]` instead needs a complete element type,
 so it cannot hold its incomplete owner.
 
-### 5.2 Where the strict rule fails
+### 5.2 Recursive values behind a pointer
 
-A generic structure's whole selected body, including its inline and `impl`
-methods, is prepared at its point of call. Any preparation-time query there
-about its element type needs that type complete:
-
-- the `Vector<T>` in section 1 of the
-  [generic value-semantics guide](value-semantics-staging.md) chooses its `copy` and
-  `resize` members with `if1 (is_copyable<T>())` and
-  `if1 (is_default_initializable<T>())`;
-- a method body may branch with `if1 (is_basic<T>())` or call a helper that
-  queries, such as `relocate_one` in HUC1 specification section 5.3.
-
-So `Vector<Node>` as a field of `Node` is an error, even though the vector's
-pointer-and-count layout would fit. Moving either type's methods into an
-`impl`, or adding a forward declaration, does not help: the queries are in
-the vector's selected body.
-
-Order matters as well, even without recursion. If
-`struct A { let items: Vector<B>; }` comes before `struct B`, it is an error,
-even with a forward declaration of `B`, because `B` is not complete when
-`Vector<B>` is prepared. The error should suggest moving `B` above `A`.
-
-### 5.3 Unconditional operations break the cycle
-
-A concrete container can declare its operations unconditionally, so that no
-query about its incomplete element type is needed:
+`Vector<T>` stores a pointer and two counts. It tests
+`is_relocatable<T>()` and selects a `copy` with `is_copyable<T>()`.
+Both queries have early answers. A test of `is_basic<T>()` in `reserve`
+requires the completed type, so it belongs in the body. The same applies
+to the default-initialization test in `resize`.
 
 ```huc
-import std.memory as memory;
-
-struct Node;
-
-struct NodeList {
-    let mut data: mut Node*;
-    let mut length: usize;
-    let mut capacity: usize;
-
-    fn copy(&self) -> NodeList;
-    fn drop(&mut self) -> void;
-}
-
 struct Node {
     let value: i32;
-    let mut children: NodeList;
+    let mut children: Vector<Node>;
+
+    fn append(&mut self) -> void {
+        self.children.push(Node(1, Vector<Node>()));
+    }
 }
 
-// Assumes both memory helpers accept a zero count.
-impl NodeList {
-    fn copy(&self) -> NodeList {
-        let mut result: NodeList = NodeList(
-            memory::allocate_raw_items<Node>(self.length), 0, self.length);
-        while (result.length < self.length) {
-            init_at(result.data + result.length,
-                copy *(self.data + result.length));
-            result.length += 1;
-        }
-        return result;
-    }
+struct [nocopy] Window {
+    let file: File;
+    let mut children: Vector<Window>;
+}
+```
 
-    fn drop(&mut self) -> void {
-        while (self.length > 0) {
-            self.length -= 1;
-            drop_at(self.data + self.length);
-        }
-        memory::free_raw_items<Node>(self.data, self.capacity);
+The vector selects its copy for `Node`. At completion `Node` gets a
+fieldwise copy. When `reserve` is prepared, `is_basic<Node>()` is false.
+Assume `File` is relocatable and cannot be copied. Without `[nocopy]` the
+query about `Window` would give the wrong answer. Report the cause at
+`file`. Two structures may likewise hold vectors of each other using
+matching forwards.
+
+When one of the structures is generic, declare the non-generic one
+first and put the family definition above the query that needs it.
+
+```huc
+struct [nocopy] Panel;
+
+struct Tree<T: auto> {
+    let value: T;
+    let mut panels: Vector<Panel>;
+}
+
+struct [nocopy] Panel {
+    let mut trees: Vector<Tree<File>>;
+}
+```
+
+`Vector<Tree<File>>` can now inspect `Tree<File>`. In turn,
+`Vector<Panel>` can use the early answers for `Panel`. Since `Panel`
+is noncopyable, so is `Vector<Panel>`. This prevents a fieldwise copy of
+`Tree<T>` even for a copyable `T`. With only a forward of `Tree` above the
+body of `Panel`, the first query about `Tree<File>` would give
+[err-generic-definition](diagnostics.md#err-generic-definition).
+
+A query may need to inspect a generic structure that itself holds an
+unfinished type. Prepare its fields and headers once. If a held type is
+unfinished, use its early answers when computing the queried property
+from those fields, base, attributes and method declarations. The
+specialization remains incomplete until all its parts complete. It still
+cannot be built, measured or accessed by value in the meantime.
+
+```huc
+struct Entry<K: auto, V: auto> {
+    let key: K;
+    let mut value: V;
+}
+
+struct Json {
+    let mut members: Vector<Entry<String, Json>>;
+
+    fn first_key(&self) -> String* {
+        if (self.members.empty()) { return null; }
+        return &self.members.slots[0].key;
     }
 }
 ```
 
-1. `NodeList` declares `copy` and `drop`, so it is Advanced and supports
-   copying. It holds only a pointer and integers, so it completes without
-   `Node`.
-2. `Node` completes. HUC1 adds a fieldwise copy to it
-   (HUC1 specification section 5.15.2). That copy uses `NodeList`'s
-   declared `copy`.
-3. The `impl NodeList` bodies are prepared after `Node` is complete.
+The vector asks about `Entry<String, Json>`. It can store a pointer to
+that type. The vector completes, then `Json`, then `Entry`, before
+`first_key` is prepared. Print a forward of `Entry`, the vector, `Json`,
+the definition of `Entry` and the `impl` containing `first_key` in that
+order. Generic method bodies come at file end.
 
-No query is answered by assuming an incomplete type is copyable. The bodies
-request `memory::allocate_raw_items<Node>` and `memory::free_raw_items<Node>`.
-If those helpers query `Node` while they are prepared, as a generic allocator
-may, the bodies must come after `Node` is complete. The `impl` puts them
-there.
+### 5.3 Requests during preparation
 
-### 5.4 Reporting a cycle
+A query about a specialization already being prepared uses its early
+answer without starting preparation again. A by-value field referring
+back to a type still being prepared during a query waits for that type's
+layout. A cycle of by-value fields remains an error.
 
-A query about an incomplete type is an error even when the types depend
-on each other in a cycle.
-[err-completion-cycle](diagnostics.md#err-completion-cycle) shows the
-query and the chain that reached it, innermost first.
-
-```text
-error [err-completion-cycle]
-  completing 'Node' depends on its own unfinished copyability
-note [note-dependency] 'Vector<Node>::copy' requires 'is_copyable<Node>()' here
-note [note-specialization] while preparing 'Vector<Node>'
-note [note-dependency] 'Node.children' requires 'Vector<Node>' here
+```huc
+struct Tree<T: auto> {
+    let value: T;
+    let mut children: Vector<Tree<T>>;
+}
 ```
+
+Either `Tree<i32>` or `Vector<Tree<i32>>` may be prepared first. With
+`File`, a generated `[nocopy]` on `Tree<File>` works in both orders.
+Without it, starting with the tree gives an early answer of true for
+its copyability. That fails when `value` is checked. Starting with the
+vector lets the query inspect the tree's fields. The `File` already
+makes the answer false. Both types complete and neither is copyable.
+
+### 5.4 Checking early answers
+
+Compare only the property of the type that was queried. If `Json` gains
+a noncopyable `file: File` field, report the dependency path
+`Entry.value → Json.file → File` at the failing early answer. With
+`Vector<Entry<File, Json>>` the key alone makes the answer false, so
+`Json` needs no `[nocopy]` for that query. A queried type that never
+completes is an error even if the answer looked certain.
 
 ## 6. At most 512 active compile-time calls
 
@@ -1437,7 +1366,7 @@ let1 rejected: usize = @descend(512); // Attempts call 513: error.
 A runtime call to `descend(1000)` is not limited. Recursion over
 compile-time data counts the same way: destroying a compile-time linked list
 whose `drop` destroys the next node uses one frame per node, and copying the
-section 5.3 tree uses two per level.
+recursive tree can require several calls per level.
 
 [err-eval-call-depth](diagnostics.md#err-eval-call-depth) names the
 limit and the attempted call. It then lists the active
@@ -1445,9 +1374,9 @@ frames from the innermost out, each with its function or specialization and
 call site, and ends with the evaluation or insertion that started the chain.
 The default diagnostic shows the 5 innermost and 5 outermost frames and
 replaces the rest with one line saying how many it skipped. An
-implementation option may show every frame. Type-completion and
-specialization cycles are not calls. Their errors show the dependency chain
-instead (section 5.4).
+implementation option may show every frame. The specialization-depth
+limit follows the original request chain
+(section 3.5). It is independent of the active compiler call count.
 
 ## 7. Specializing another module's family
 
@@ -1523,16 +1452,17 @@ impl Box<><app::point::Point> { ... }
   (HUC0 specification section 2.1).
 
 For example, these lines in `app.point`, below `Point`, generate the `hash`
-specialization from the start of this section. The file also needs
-`import1 compiler;`.
+specialization from the start of this section. The
+[`meta` namespace](huc1-specification.md#21-bootstrap-boundary) is
+already in scope.
 
 ```huc
-fn hash_text<>() -> compiler::Text {
-    let point: compiler::Text = "app::point::Point";
+fn hash_text<>() -> meta::Text {
+    let point: meta::Text = "app::point::Point";
     return "specialize library.hash fn hash<><" + point + ">(value: "
         + point + "*) -> u64 { return as<u64>(value->x); }";
 }
 
-@compiler::module(hash_text()); // Allowed: this file owns Point.
+@meta::module(hash_text()); // Allowed: this file owns Point.
 ```
 

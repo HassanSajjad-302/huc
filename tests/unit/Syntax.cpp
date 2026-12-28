@@ -60,10 +60,11 @@ TEST(parser_precedence) {
     CHECK(add.op.text == "+");
     CHECK(t.exprs[add.args[1]].op.text == "*");
 }
-TEST(parser_recovery) {
+TEST(parser_first_error) {
     Parsed p;
-    p.parse("fn bad() -> void { let a i32; let b: i32 = ; } fn good() -> i32 { return 2; }");
-    CHECK(p.d.error_count() == 2);
+    p.parse("fn good() -> void {} fn bad() -> void { let a i32; let b: i32 = ; } fn late(");
+    CHECK(p.d.all().size() == 1 && p.d.all().front().id == D::err_binding_syntax);
+    CHECK(p.src.text(p.d.all().front().span) == "i32");
     CHECK(p.tree.decls[p.file.items.back()].name.text == "good");
 }
 TEST(parser_runtime_only) {

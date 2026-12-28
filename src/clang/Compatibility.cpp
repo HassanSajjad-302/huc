@@ -191,6 +191,8 @@ void Session::check_imports() {
         std::set<UnitId> seen;
         auto include = [&](UnitState &unit, Span site) {
             for (auto &[key, b] : names[unit.id.index]) {
+                if (s.diagnostics.stopped())
+                    return;
                 auto [prev, added] = visible.try_emplace(key, Binding{b.owner, b.fact, site});
                 if (added || compatible(prev->second, b))
                     continue;

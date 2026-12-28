@@ -16,7 +16,8 @@
    does not turn the body into tokens. If selected, the body is parsed later
    using the grammar for its enclosing module, type, function, or block.
    A generic fn or struct declaration's attribute list is scanned the same
-   way, to its matching outer bracket, and parsed only with the selected body.
+   way, to its matching outer bracket. A runtime request may need attributes
+   before the queued function body (HUC1 specification section 1.5).
 
    HUC1 parses inserted text using the applicable HUC1 productions, including
    deferred definitions and compile-time constructs. When an insertion-item's
@@ -34,7 +35,8 @@ huc1-compilation-unit
 
 module-section-1 = module-decl, { module-item-1 } ;
 
-(* Imports use the shared spelling. In HUC1 every file, including the root,
+(* All three source import forms resolve .huc1 files only.
+   In HUC1 every file, including the root,
    may reopen only its own namespace. Foreign specializations use specialize.
    Neither construct creates a compilation boundary. *)
 
@@ -43,7 +45,10 @@ compiler-import   = "import1", qualified-module-name,
 import-decl-1     = runtime-import | compiler-import ;
 
 (* There is no "pub import1". Importing one module twice in a file, by any
-   import form or alias, is a semantic error. *)
+   import form or alias, is a semantic error. The compiler binds meta before
+   the imports of every HUC1 file. It uses ordinary qualified names such as
+   meta::Code. The word meta remains an identifier. Module and alias conflicts
+   are checked under HUC1 specification section 5.1. *)
 
 (* ---------- Module and type declarations ---------- *)
 
@@ -140,7 +145,11 @@ specialize-decl   = "specialize", qualified-module-name,
 
 (* specialize requires a second angle list and an existing visible foreign
    family; an impl target must be the specialization defined in this file.
-   impl adds no fields or attributes and contains no body-less declarations.
+   impl adds no fields or type attributes. Ordinary methods and static
+   functions may have one forward per overload across the type and its
+   impl blocks. Special methods are declared in the structure.
+   An impl of a family definition must follow it and precede the start of
+   preparation of any type selected from it. Naming a pointer is allowed.
    All targets and signatures are checked semantically. *)
 
 field-decl-1      = "let", [ attribute-list-1 ], [ "mut" ], identifier,
@@ -174,6 +183,8 @@ deferred-base-clause
    own binder defaults; definitions repeat the header without defaults.
    Specializations and generic let always require a body.
 
+   A non-generic struct forward may carry nocopy and norelocate. All forwards
+   and the definition agree on both. Family forwards have no type attributes.
    A base clause names one base structure. A generic structure's clause ends
    before the "{" that opens its body: the first "{" outside parentheses and
    brackets. It is kept as an opaque span and parsed as a base-clause-1 when
@@ -243,10 +254,12 @@ function-type-pattern
 
 (* ---------- Compiler-only storage ---------- *)
 
-(* fn and struct with a generic-header stay deferred, even with no binders.
-   Their runtime definitions are demand-driven. Without a generic-header,
-   functions and types are prepared when encountered. Methods/constructors
-   in a deferred type are reached only when that type body is selected.
+(* Selecting a structure by name does not prepare it. A use needing its
+   definition prepares members and headers. Ordinary inline bodies see
+   the complete structure. Generic functions, generic methods and methods
+   of a generic structure use the file-end queue for program bodies.
+   Compiler execution requires the definition at the call. Generated HUC0
+   puts all method bodies in impl blocks. Authored bodies may be inline.
    fn1 and struct1 are not declaration keywords. Fields and working locals
    use let; let1 explicitly declares storage used during preparation. *)
 
@@ -292,7 +305,7 @@ insertion-item    = "#", expression-1, ";" ;
 (* A phase-expression-item evaluates its expression in the compiler; it must
    have type void or never. It inserts no returned value; a module action that
    it calls can still publish declarations. An insertion-item's expression is
-   compiler code of type compiler::Code; the item inserts that code here. A
+   compiler code of type meta::Code; the item inserts that code here. A
    code value holds local code only. If the code has a hole, the next
    source item must be a block-1, which fills it. Inside an @ or # operand,
    and in other compiler-only clauses, nested value calls need no further @.
@@ -400,7 +413,7 @@ deferred-attribute-list
    integer argument may be any compiler expression; expansion writes a
    literal.
 
-   A "#" entry is one complete expression-1 of type compiler::Code; the token
+   A "#" entry is one complete expression-1 of type meta::Code; the token
    after it must be "," or "]". Commas and brackets inside the expression do
    not end the entry. Its text must parse as zero or more attribute-0 items.
    Empty results drop their separators; a list left empty is omitted, so
@@ -429,10 +442,10 @@ parameter-1       = [ attribute-list-1 ], [ "mut" ], identifier, ":", type-1 ;
    calls, arguments determine the binding kind under HUC1 specification section 1.7.1.
    A plain let in an executing compiler function holds an actual value.
    An expression binding has no value slot even if its parameter spells mut.
-   compiler::is_expr_param(parameter) queries the per-call binding metadata;
+   meta::is_expr_param(parameter) queries the per-call binding metadata;
    it is available to if1 without reading the argument. In runtime preparation
-   it is false for ordinary parameters. compiler::expr(parameter) extracts
-   compiler::Text from an expression binding during compiler execution.
+   it is false for ordinary parameters. meta::expr(parameter) extracts
+   meta::Text from an expression binding during compiler execution.
    Both accept a parameter name, optionally parenthesized; neither is a
    first-class function. HUC0 has neither expression bindings nor these queries. *)
 
@@ -562,5 +575,6 @@ type-intrinsic-call-1
                   | "offset_of", "<", type-1, ">", "(",
                     field-path-0, [ "," ], ")" ;
 
-(* Resolve the type operand after substitution. The dotted field
-   path has the same syntax at both stages. *)
+(* Resolve the type operand and any field path at the query. Only
+   is_copyable and is_relocatable allow early answers for native record
+   types (HUC1 specification section 5.3). *)

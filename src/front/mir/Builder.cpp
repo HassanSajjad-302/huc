@@ -358,38 +358,42 @@ Body Builder::startup(bool shutdown) {
 
 Unit lower(Program &p, const Sources &sources, Diagnostics &diags, std::stop_token cancel) {
     Unit result;
-    if (diags.failed())
+    if (diags.stopped())
         return result;
+    // Returns false at the first error.
     auto add = [&](Body body) {
         poll(cancel);
         verify(body, p);
         if (!check(body, p, diags))
-            return;
+            return false;
         verify(body, p);
         elaborate(body, p);
         verify(body, p);
         result.bodies.push_back(std::move(body));
+        return true;
     };
     for (auto id : p.functions) {
         auto &f = p.symbols[id];
         if (f.attrs.abstract || !f.definition)
             continue;
-        add(Builder(p, sources, diags).function(id));
+        if (!add(Builder(p, sources, diags).function(id)))
+            return result;
     }
     for (uint32_t i = 0; i < p.types.size(); ++i) {
         auto &type = p.types[TypeId{i}];
-        if (type.advanced && type.complete)
-            add(Builder(p, sources, diags).destructor(TypeId{i}));
+        if (type.advanced && type.complete &&
+            !add(Builder(p, sources, diags).destructor(TypeId{i})))
+            return result;
     }
     if (p.entry) {
         for (bool shutdown : {false, true}) {
             auto b = Builder(p, sources, diags).startup(shutdown);
-            if (!b.blocks[BlockId{0}].instructions.empty() || b.blocks.size() > 1)
-                add(std::move(b));
+            if ((!b.blocks[BlockId{0}].instructions.empty() || b.blocks.size() > 1) &&
+                !add(std::move(b)))
+                return result;
         }
     }
-    if (!diags.failed())
-        check_inline_calls(result, p, diags);
+    check_inline_calls(result, p, diags);
     return result;
 }
 } // namespace huc::mir

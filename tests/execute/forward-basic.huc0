@@ -1,10 +1,13 @@
 module native.forward_basic;
 struct Item;
-fn update(p: mut Item*) -> Item { return *p = Item(42); }
+fn update(p: mut Item*) -> Item;
+
 struct Item {
     let tag: i32;
     fn [fieldwise] init(&mut self, tag: i32);
 }
+
+fn update(p: mut Item*) -> Item { return *p = Item(42); }
 fn main() -> i32 {
     let mut x: Item = Item(0);
     let y: Item = update(&x);

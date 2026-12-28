@@ -41,7 +41,8 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
         add(expr.span, value.type);
         // A method use can carry a derived receiver or a virtual slot.
         // Navigation still points to the original declaration.
-        if (value.op == front::Op::Function && !expr.path.parts.empty()) {
+        if (value.op == front::Op::Function && value.type != front::error_type &&
+            !expr.path.parts.empty()) {
             auto it = names.find(expr.path.parts.back().span);
             if (it != names.end() && it->second.symbol == value.symbol)
                 it->second.type = value.type;
@@ -65,7 +66,8 @@ front::TypeId Analysis::State::type_at(FileId file, uint32_t offset) const {
     if (cancelled)
         return {};
     if (auto *entry = resolve(file, offset)) {
-        if (program.symbols[entry->symbol].kind == front::SymbolKind::Label)
+        if (program.symbols[entry->symbol].kind == front::SymbolKind::Label ||
+            entry->type == front::error_type)
             return {};
         return entry->type;
     }

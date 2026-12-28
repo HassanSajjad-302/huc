@@ -23,10 +23,10 @@ struct Node {
 }
 
 struct [nocopy] Ticket {
+    fn read(&self) -> i32;
     let mut value: i32;
 
     fn drop(&mut self) -> void;
-    fn read(&self) -> i32;
 
     // generated
     fn [fieldwise] init(&mut self, value: i32);
@@ -34,12 +34,14 @@ struct [nocopy] Ticket {
 }
 
 impl Ticket {
-    fn drop(&mut self) -> void {
-        drops += 1;
-    }
-
     fn read(&self) -> i32 {
         return self.value;
+    }
+}
+
+impl Ticket {
+    fn drop(&mut self) -> void {
+        drops += 1;
     }
 
     fn renew(mut self) -> Ticket {
@@ -60,6 +62,18 @@ impl Ticket {
     }
 }
 
+struct Mapper {
+    // generated
+    fn [fieldwise] init(&mut self);
+}
+
+enum Color : u8 { red, blue }
+
+impl Mapper {
+    // fn id<Color>(value: Color) -> Color
+    fn id_color(value: Color) -> Color;
+}
+
 fn answer() -> i32;
 
 // struct Cell<i32>
@@ -77,6 +91,7 @@ fn __huc_read_i32(value: i32*) -> i32;
 fn main() -> i32 {
     let expected: i32 = 42;
     let mut first: Ticket = Ticket::make(1);
+    if (first.read() != 1) { return 1; }
     first = (old first).renew();
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish();
@@ -88,6 +103,7 @@ fn main() -> i32 {
     let cell: __huc_cell_i32 = __huc_cell_i32(7);
     let mut number: i32 = *cell.address();
     let copied: i32 = __huc_read_i32(&number);
+    if (Mapper::id_color(Color::blue) != Color::blue) { return 2; }
     return answer() == expected && two == 2 && three == 3
         && copied == 7 && drops == 3 ? 0 : 1;
 }
@@ -106,4 +122,9 @@ impl __huc_cell_i32 {
 // fn read<i32>(value: i32*) -> i32
 fn __huc_read_i32(value: i32*) -> i32 {
     return *value;
+}
+
+impl Mapper {
+    // fn id<Color>(value: Color) -> Color
+    fn id_color(value: Color) -> Color { return value; }
 }

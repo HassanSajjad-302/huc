@@ -1,7 +1,5 @@
 module examples.declarations_and_impl;
 
-import1 compiler;
-
 let mut drops: i32 = 0;
 
 struct Node;
@@ -16,19 +14,18 @@ struct Node {
 }
 
 struct [nocopy] Ticket {
+    fn read(&self) -> i32 {
+        return self.value;
+    }
+
     let mut value: i32;
 
     fn drop(&mut self) -> void;
-    fn read(&self) -> i32;
 }
 
 impl Ticket {
     fn drop(&mut self) -> void {
         drops += 1;
-    }
-
-    fn read(&self) -> i32 {
-        return self.value;
     }
 
     fn renew(mut self) -> Ticket {
@@ -63,7 +60,13 @@ fn read<T: auto>(value: T*) -> T {
     return *value;
 }
 
-fn helper_text<>() -> compiler::Text {
+struct Mapper {
+    fn id<T: auto>(value: T) -> T { return value; }
+}
+
+enum Color : u8 { red, blue }
+
+fn helper_text<>() -> meta::Text {
     return "fn answer() -> i32 { return 42; }";
 }
 
@@ -77,10 +80,11 @@ fn descend<>(remaining: usize) -> usize {
 let1 deepest: usize = @descend(511); // Exactly 512 active HUC calls.
 
 fn main() -> i32 {
-    @compiler::module_before(helper_text());
-    #compiler::local("if1 (true) { let expected: i32 = 42; }");
+    @meta::module_before(helper_text());
+    #meta::local("if1 (true) { let expected: i32 = 42; }");
 
     let mut first: Ticket = Ticket::make(1);
+    if (first.read() != 1) { return 1; }
     first = (old first).renew(); // The receiver takes first: no old drop.
     let pointer: mut Ticket* = &first;
     let two: i32 = pointer->finish(); // Unchecked extraction, one cleanup.
@@ -92,6 +96,7 @@ fn main() -> i32 {
     let cell: Cell<i32> = Cell<i32>(7);
     let mut number: i32 = *cell.address();
     let copied: i32 = read(&number); // Drop pointer permission during deduction.
+    if (Mapper::id<Color>(Color::blue) != Color::blue) { return 2; }
     return answer() == expected && two == 2 && three == 3
         && copied == 7 && drops == 3 ? 0 : 1;
 }

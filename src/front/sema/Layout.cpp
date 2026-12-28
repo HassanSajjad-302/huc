@@ -40,7 +40,7 @@ foreign::TypeId Checker::representation(TypeId id) {
     return {};
 }
 
-void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
+void Checker::resolve_offset(ExprId id, TypeId target) {
     auto &e = tree.exprs[id];
     uint64_t bytes = 0;
     SymbolId previous;
@@ -56,9 +56,7 @@ void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
             invalid(previous, "the previous field is not an inline record");
             return;
         }
-        if (record.foreign && !require_c_layout(record, view, part.span, "offset_of"))
-            return;
-        if (!layout(target, e.span, true))
+        if (!require_object(target, record.foreign ? part.span : e.span, "offset_of", true))
             return;
         auto member = p.member(target, part.text);
         if (!member) {
@@ -78,55 +76,39 @@ void Checker::resolve_offset(ExprId id, TypeId target, foreign::Position view) {
         target = s.type;
     }
     p.expr(id).bits = bytes;
+    p.expr(id).constant = true;
 }
 
-bool Checker::require_c_layout(const Type &t, foreign::Position view, Span span,
-                               std::string_view use) {
-    if (!c.complete(t.foreign, view))
-        d.report(D::err_c_incomplete, span, {t.name});
-    else if (!t.size)
-        d.report(D::err_c_type, span, {t.name, std::string(use)})
-            .explain("the target gives this C record a size of zero");
-    else
-        return true;
-    return false;
-}
-
-void Checker::require_object(TypeId id, Span span, std::string use, bool allow_abstract) {
-    if (id == error_type || !id)
-        return;
+bool Checker::require_object(TypeId id, Span span, std::string_view use, bool allow_abstract) {
     auto &t = types[id];
     if (!t.object()) {
-        d.report(D::err_object_type, span, {t.name, use});
-        return;
+        d.report(D::err_object_type, span, {t.name, std::string(use)});
+        return false;
     }
     if (t.foreign) {
-        require_c_layout(t, boundary, span, use);
-        return;
-    }
-    if (!t.complete || t.declaration) {
-        // Even a complete object may be an abstract base, but can still be
-        // constructed as the base subobject of its derived type.
-        auto verify = [this, id, span, use, allow_abstract]() {
-            auto &type = types[id];
-            if (!layout(id, span, true)) {
-                if (!type.foreign && !d.failed())
-                    d.report(D::err_incomplete_type, span, {use, type.name});
-                return;
-            }
-            if (type.abstract && !allow_abstract)
-                d.report(D::err_abstract_value, span, {type.name});
-        };
-        if (!t.complete)
-            pending.emplace_back(verify);
+        if (!c.complete(t.foreign, boundary))
+            d.report(D::err_c_incomplete, span, {t.name});
+        else if (!t.size)
+            d.report(D::err_c_type, span, {t.name, std::string(use)})
+                .explain("the target gives this C record a size of zero");
         else
-            verify();
+            return true;
+        return false;
     }
+    if (!t.complete) {
+        auto &msg = d.report(D::err_incomplete_type, span, {std::string(use), t.name});
+        if (t.declaration)
+            msg.note(D::note_declaration, symbols[t.declaration].span, {t.name});
+        return false;
+    }
+    if (t.abstract && !allow_abstract) {
+        d.report(D::err_abstract_value, span, {t.name});
+        return false;
+    }
+    return true;
 }
 
 void Checker::check_default(TypeId id, Span site, bool base) {
-    if (!id || id == error_type)
-        return;
     auto &t = types[id];
     if (t.kind == Kind::Array) {
         check_default(t.element, site);
@@ -135,73 +117,31 @@ void Checker::check_default(TypeId id, Span site, bool base) {
     if (t.kind == Kind::Enum && !t.enumerators.contains(0))
         d.report(D::err_missing_init, site, {t.name, "default initialization without a named zero"})
             .note(D::note_declaration, symbols[t.declaration].span, {t.name});
-    if (t.kind != Kind::Record || t.foreign || t.is_union)
-        return;
-    auto verify = [this, id, site, base] {
-        if (!p.default_init(id))
-            d.report(D::err_missing_init, site,
-                     {types[id].name, base ? "the base part" : "default initialization"});
-    };
-    if (t.sealed)
-        verify();
-    else
-        pending.push_back(verify);
+    if (t.kind == Kind::Record && !t.foreign && !t.is_union && !p.default_init(id))
+        d.report(D::err_missing_init, site,
+                 {t.name, base ? "the base part" : "default initialization"});
 }
 
-bool Checker::layout(TypeId id, Span use, bool require) {
-    if (!id || id == error_type)
-        return false;
-    Type &t = types[id];
+TypeId Checker::array_type(TypeId element, uint64_t count, Span site) {
+    if (!require_object(element, site, "array element"))
+        return error_type;
+    auto id = types.array(element, count);
+    auto &t = types[id];
     if (t.complete)
-        return true;
-    // Each C layout use was checked in its original C context. A later
-    // attempt to finish a containing type cannot provide a new definition.
-    if (t.foreign)
-        return false;
-    if (t.kind == Kind::Record && !t.sealed) {
-        if (require)
-            d.report(D::err_incomplete_type, use, {"object layout", t.name})
-                .note(D::note_declaration, symbols[t.declaration].span, {t.name});
-        return false;
+        return id;
+    auto &e = types[element];
+    if (!e.size || count > object_limit / e.size) {
+        d.report(D::err_layout_size, site, {t.name, std::to_string(object_limit)});
+        return error_type;
     }
-    if (layouts[id] == 1) {
-        if (require)
-            d.report(D::err_recursive_layout, use, {t.name, t.name});
-        return false;
-    }
-    Depth limit(*this);
-    if (nesting > 256) {
-        d.report(D::err_nesting_limit, use, {"layout", "256"});
-        return false;
-    }
-    layouts[id] = 1;
-    if (t.kind == Kind::Array) {
-        auto &e = types[t.element];
-        if (layout(t.element, use, require) && e.object()) {
-            if (e.size == 0 || t.count > object_limit / e.size) {
-                d.report(D::err_layout_size, use, {t.name, std::to_string(object_limit)});
-            } else {
-                t.size = e.size * t.count;
-                t.align = e.align;
-                t.explicit_align = e.explicit_align;
-                t.advanced = e.advanced;
-                t.relocatable = e.relocatable;
-                t.copyable = e.copyable;
-                t.complete = true;
-            }
-        }
-    } else if (t.kind == Kind::Record) {
-        bool ok = !t.base || layout(t.base, use, require);
-        for (auto sym : t.fields) {
-            auto &field = symbols[sym];
-            if (!layout(field.type, field.span, require) || !types[field.type].object())
-                ok = false;
-        }
-        if (ok)
-            layout_record(id);
-    }
-    layouts[id] = 0;
-    return t.complete;
+    t.size = e.size * count;
+    t.align = e.align;
+    t.explicit_align = e.explicit_align;
+    t.advanced = e.advanced;
+    t.relocatable = e.relocatable;
+    t.copyable = e.copyable;
+    t.complete = true;
+    return id;
 }
 
 void Checker::layout_record(TypeId id) {
@@ -251,19 +191,6 @@ void Checker::layout_record(TypeId id) {
         field.under_aligned = field.alignment < ft.align;
         if (field.under_aligned && ft.advanced)
             d.report(D::err_packed_field, field.span, {"store an Advanced value in", field.name});
-        if (field.attrs.bits) {
-            auto n = *field.attrs.bits;
-            bool valid =
-                (ft.kind == Kind::Integer && field.type != char_type) || ft.kind == Kind::Bool;
-            unsigned max = ft.kind == Kind::Bool ? 1 : ft.size * 8;
-            if (!valid || n > max || (!n && field.name != "_")) {
-                d.report(D::err_bit_field, field.span, {field.name, "invalid field type or width"});
-                return;
-            }
-        } else if (field.name == "_") {
-            d.report(D::err_reserved_name, field.span, {"_", "a named field"});
-            return;
-        }
         if ((!t.is_union && extent > object_limit - ft.size) || !representation(field.type)) {
             d.report(D::err_layout_size, decl.span, {t.name, std::to_string(object_limit)});
             return;
@@ -273,17 +200,26 @@ void Checker::layout_record(TypeId id) {
             {ft.representation, field.attrs.align, field.attrs.bits, field.name == "_"});
     }
     t.copyable = !t.advanced || bool(t.copy);
+    if (d.stopped())
+        return;
     if (fields.empty())
         fields.push_back({c.scalar(foreign::Kind::Unsigned, 1)});
-    if (d.failed() &&
-        !std::all_of(fields.begin(), fields.end(), [](auto &member) { return bool(member.type); }))
-        return;
     t.representation = c.record(fields, a.pack, a.align, t.is_union);
     auto &layout = c.type(t.representation);
-    if (a.align && a.align < layout.align)
+    if (a.align && a.align < layout.align) {
         d.report(D::err_alignment, decl.span, {std::to_string(a.align), t.name, req.target.triple});
+        return;
+    }
     t.size = layout.size;
     t.align = layout.align;
+    if (!t.size && !t.fields.empty() &&
+        std::all_of(t.fields.begin(), t.fields.end(),
+                    [&](auto field) { return symbols[field].attrs.bits == 0; })) {
+        d.report(D::err_bit_field, symbols[t.fields.front()].span,
+                 {"_", "zero-width padding alone gives '" + t.name + "' no storage"})
+            .explain("remove the padding to declare an empty structure");
+        return;
+    }
     if (!t.size || t.size > object_limit) {
         d.report(D::err_layout_size, decl.span, {t.name, std::to_string(object_limit)});
         return;
@@ -315,40 +251,26 @@ bool Checker::runs_init(TypeId type, ExprId value) const {
     }
 }
 
-// Methods in a record can refer to its earlier fields before Clang knows
-// the final offsets. Recompute access alignment after completion. Syntax
-// nodes are stored in postorder, so each projection sees its base first.
-void Checker::check_projections() {
-    for (uint32_t i = 0; i < p.exprs.size(); ++i) {
-        ExprId id{i};
-        auto &h = p.expr(id);
-        if (!h.checked || h.type == error_type)
-            continue;
-        auto &e = tree.exprs[id];
-        if (h.op == Op::Field || h.op == Op::Index || (h.member_call && h.op == Op::Function)) {
-            h.unaligned = !h.arrow && p.expr(e.args.front()).unaligned;
-            if (h.op == Op::Field)
-                h.unaligned |= symbols[h.symbol].under_aligned;
-        }
-        // A packed union is Basic even when one alternative owns a
-        // resource. Replacing that alternative would pass an under-aligned
-        // receiver to its destructor and possibly to a result factory.
-        if (h.op == Op::Assign || h.op == Op::Take || h.op == Op::LogicalCopy ||
-            h.op == Op::Slice) {
-            auto source = e.args.front();
-            auto &part = p.expr(source);
-            if (part.unaligned && types[part.type].advanced)
-                d.report(D::err_packed_field, where(source),
-                         {h.op == Op::Assign ? "replace" : "run a lifecycle operation on",
-                          text(source)});
-        }
-        bool address = h.op == Op::Address;
-        if (address || (h.op == Op::Function && h.member_call && !h.arrow)) {
-            auto operand = e.args.front();
-            if (p.expr(operand).unaligned)
-                d.report(D::err_packed_field, e.span,
-                         {address ? "take the address of" : "call a method on", text(operand)});
-        }
+void Checker::check_projection(ExprId id) {
+    auto &h = p.expr(id);
+    auto &e = tree.exprs[id];
+    // A packed union is Basic even when one alternative owns a
+    // resource. Replacing that alternative would pass an under-aligned
+    // receiver to its destructor and possibly to a result factory.
+    if (h.op == Op::Assign || h.op == Op::Take || h.op == Op::LogicalCopy || h.op == Op::Slice) {
+        auto source = e.args.front();
+        auto &part = p.expr(source);
+        if (part.unaligned && types[part.type].advanced)
+            d.report(
+                D::err_packed_field, where(source),
+                {h.op == Op::Assign ? "replace" : "run a lifecycle operation on", text(source)});
+    }
+    bool address = h.op == Op::Address;
+    if (address || (h.op == Op::Function && h.member_call && !h.arrow)) {
+        auto operand = e.args.front();
+        if (p.expr(operand).unaligned)
+            d.report(D::err_packed_field, e.span,
+                     {address ? "take the address of" : "call a method on", text(operand)});
     }
 }
 } // namespace huc::front

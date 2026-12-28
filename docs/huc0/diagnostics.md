@@ -13,10 +13,11 @@ are separate alternatives unless shown as a single program.
 | A required error | [Errors by subject](#errors-by-subject) |
 | A second location or an explanation | [Related locations](#related-locations) |
 
-An **error** rejects the program. A **warning** identifies a possible
-mistake and can be disabled. It never changes evaluation order, object
-lifetime or cleanup. A **note** explains one report and follows its
-primary message. Silence gives no lifetime guarantee.
+An **error** rejects the program, and the compiler stops at the first
+one. A **warning** identifies a possible mistake and can be disabled. It
+never changes evaluation order, object lifetime or cleanup. A **note**
+explains one report and follows its primary message. Silence gives no
+lifetime guarantee.
 
 ## Reading a report
 
@@ -681,15 +682,6 @@ reaching a module whose processing has finished reports nothing.
 
 **Notes** [note-import](#note-import)
 
-### err-dependency-failed
-
-> cannot load '{module}' because a dependency failed
-
-A module needed by this import already failed. Retain the original cause and
-import chain. Do not retry a partial copy.
-
-**Notes** [note-import](#note-import)
-
 ### err-module-hidden
 
 > module '{module}' is not visible here
@@ -722,9 +714,9 @@ declaration. The language supplies no function by that name
 
 > '{name}' is already defined in this scope
 
-A second declaration conflicts with an existing one, including a second
-definition after a valid forward. Distinct overloads where allowed are
-separate entities.
+A second declaration conflicts with an existing one. An ordinary method
+or static function permits only one forward across the type and all its
+`impl` blocks. A matching module-scope function forward may repeat.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1044,9 +1036,10 @@ A binding or field requires a complete runtime object type. For example,
 
 > '{operation}' requires the complete type '{type}'
 
-A required layout, construction, transfer, or pointer arithmetic operation is
-still unresolved at the applicable completion boundary. `size_of<Node*>()` can
-work with a forward alone, but `size_of<Node>()` needs the definition.
+A field, variable, call or operation needs a complete type at its use.
+After `struct Node;`, `size_of<Node*>()` works. Move `size_of<Node>()`,
+`p->value` and `p + 1` below the definition. An inline method body sees
+the complete structure. A field default still sees the unfinished type.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1192,11 +1185,11 @@ The access operator is wrong for the receiver. Use `p->field` for a pointer,
 
 > '{type}' has no visible member named '{member}'
 
-There is no matching field or method when lookup takes place. In an
-inline method, `self.count` requires an earlier declaration of `count`.
-For a pending [`offset_of`](huc0-specification.md#674-target-layout-queries)
-path, check the field names when the HUC structure or union completes. A base
-part does not introduce a member named `base`.
+There is no matching field or method when lookup takes place. An inline
+method sees all members in its structure. To use a method defined in a
+later `impl`, add a forward in the structure or in an earlier `impl`. For an
+[`offset_of`](huc0-specification.md#674-target-layout-queries) path,
+point to the first missing name. A base part has no member name.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1334,7 +1327,7 @@ one field at a time. Use these diagnostics for syntax and type errors.
 | Missing leading dot, value expression, index, call or `->` in a field path | [err-expected](#err-expected) at the first unexpected token |
 | Undeclared type name in `offset_of` | [err-unknown-name](#err-unknown-name) at the use. A later type declaration cannot supply the name |
 | Unknown field in a complete record | [err-unknown-member](#err-unknown-member) on the first missing name in the original path, using the type reached so far |
-| Incomplete record at the completion boundary | [err-incomplete-type](#err-incomplete-type) or [err-c-incomplete](#err-c-incomplete) |
+| Incomplete record at the query | [err-incomplete-type](#err-incomplete-type) or [err-c-incomplete](#err-c-incomplete) |
 
 For `offset_of<Packet>(header.length)` suggest `.header.length`.
 An under-aligned field alone is valid here. No address is taken.
@@ -1512,6 +1505,9 @@ an alias was intended. An offset such as `Kind::name + 0` requests a
 distinct value. For `name = 1, end = 0, word` the implicit value of
 `word` is already taken. Point to `word` and suggest assigning an
 unused value.
+
+An alias leaves numbering unchanged. In `enum E:u8 { a, b=E::a, c, d=1 }`,
+`c` has value 1, so `d` conflicts with it.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1695,15 +1691,18 @@ An `impl` must name an eligible HUC structure or closed enum directly, in the
 owning file and namespace. Do not extend a foreign type, a native union
 or a type alias this way.
 
+When the name resolves, point to its declaration.
+
 **Notes** [note-declaration](#note-declaration)
 
 ### err-impl-member
 
 > '{member}' cannot be introduced by this 'impl'
 
-Reject a field, body-less declaration, or a new lifecycle or virtual member.
-Declare a special method in the structure before supplying its body. An `impl`
-for a closed enum takes ordinary methods and static functions only.
+Declare lifecycle and virtual methods in the structure before supplying
+their bodies in an `impl`. Only ordinary methods and static functions
+can have forwards in an `impl`. These are also the only members allowed
+in an `impl` for a closed enum.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1806,8 +1805,9 @@ declaration. Make duplication explicit through `copy value`.
 
 > '{type}' forbids copying and cannot declare 'copy'
 
-An explicit or inherited `[nocopy]` restriction rules out both written and
-fieldwise copy methods.
+`[nocopy]` on the structure rules out both a written and a fieldwise copy.
+On a base it rules out only a fieldwise copy in the derived structure, with
+[err-fieldwise-copy](#err-fieldwise-copy).
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1918,6 +1918,9 @@ provides that copy for a supplied argument.
 Use the permitted integer or boolean type and width. `bits(0)` requires
 unnamed padding. A named boolean takes exactly one bit. A bit-field cannot
 also request alignment.
+
+If zero-width padding alone leaves a structure with no storage, point
+to the padding. Remove the padding to declare an empty structure.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -2077,9 +2080,10 @@ structure an eligible base.
 
 > '{type}' is abstract and cannot supply a whole value here
 
-An abstract object is used as a field, element, local, argument or result. A
-pointer, construction of a base part, and the special result of its own
-fieldwise copy remain available.
+An abstract object is used in storage, a function definition with a
+body or a call. Use a pointer when passing an object of a derived
+type. A function type or declaration can name an abstract type by value.
+Construction and fieldwise copying of a base part remain available.
 
 **Notes** [note-declaration](#note-declaration)
 

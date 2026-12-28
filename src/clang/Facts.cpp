@@ -242,6 +242,7 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
     const Fact *found = nullptr;
     UnitState *u = &origin;
     Span later;
+    bool conflict = false;
     auto search = [&](UnitState &unit, uint32_t boundary) {
         auto it = unit.facts.find(name);
         if (it == unit.facts.end())
@@ -253,8 +254,7 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
                 continue;
             }
             if (found && llvm::isa<TagDecl>(found->decl) != llvm::isa<TagDecl>(fact.decl)) {
-                if (diagnose)
-                    s.diagnostics.report(D::err_c_tag, use, {std::string(name)});
+                conflict = true;
                 return;
             }
             found = &fact;
@@ -264,6 +264,11 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
     for (auto dep : s.imports(origin))
         search(s.unit(dep), UINT32_MAX);
     search(origin, pos.block);
+    if (conflict) {
+        if (diagnose)
+            s.diagnostics.report(D::err_c_tag, use, {std::string(name)});
+        return {};
+    }
     if (!found) {
         if (diagnose) {
             auto &msg = s.diagnostics.report(D::err_c_name, use, {std::string(name)});

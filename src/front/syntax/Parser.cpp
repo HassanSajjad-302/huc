@@ -7,7 +7,6 @@ namespace {
 using K = TokenKind;
 using namespace std::literals;
 
-struct Recover {};
 class Parser {
     Tree &tree;
     File &file;
@@ -41,9 +40,15 @@ class Parser {
     }
     static Name name(Token t) { return {std::string(t.text), t.span}; }
 
-    [[noreturn]] void fail(D id, std::vector<std::string> values = {}) {
-        diags.report(id, peek().span, std::move(values));
-        throw Recover{};
+    // An error ends the input. From here on the parser sees only the end of
+    // the file, so every rule returns without reading another token.
+    Diagnostic &fail(D id, Span where, std::vector<std::string> values = {}) {
+        auto &error = diags.report(id, where, std::move(values));
+        cursor = file.tokens.size() - 1;
+        return error;
+    }
+    Diagnostic &fail(D id, std::vector<std::string> values = {}) {
+        return fail(id, peek().span, std::move(values));
     }
     void phase() {
         if (at("this"))
@@ -55,7 +60,7 @@ class Parser {
              at("struct1") || at("fn0") || at("struct0")))
             fail(D::err_runtime_syntax, {std::string(peek().text)});
     }
-    [[noreturn]] void expected(std::string_view what) {
+    void expected(std::string_view what) {
         phase();
         if (at("old"))
             fail(D::err_old_position);
@@ -75,6 +80,7 @@ class Parser {
         if (k == K::Keyword || k == K::Builtin)
             fail(D::err_reserved_name, {std::string(peek().text), "an identifier"});
         expected("an identifier");
+        return {};
     }
     Path path(std::string_view separator = "::", bool member = false) {
         Path result{{identifier(member)}};
@@ -86,42 +92,11 @@ class Parser {
         auto result = path(".");
         for (auto &part : result.parts) {
             if (part.text == "_")
-                diags.report(D::err_reserved_name, part.span, {part.text, "a module component"});
+                fail(D::err_reserved_name, part.span, {part.text, "a module component"});
         }
         if (result.parts.front().text == "c")
-            diags.report(D::err_reserved_name, result.parts.front().span, {"c", "a namespace"});
+            fail(D::err_reserved_name, result.parts.front().span, {"c", "a namespace"});
         return result;
-    }
-    void synchronize(size_t start, bool file_scope) {
-        if (cursor == start && !end())
-            advance();
-        unsigned level = 0;
-        while (!end()) {
-            if (!level) {
-                if (eat(";"))
-                    return;
-                if (at("}")) {
-                    if (file_scope)
-                        advance();
-                    return;
-                }
-                if (at("fn") || at("let") || at("module") || at("struct") || at("extern") ||
-                    at("impl") || at("type") || at("pub") || at("return") || at("if") ||
-                    at("for") || at("while") || (at("label") && peek(2).text == ":") ||
-                    at("switch") || at("goto") || at("enum") || at("union"))
-                    return;
-            }
-            if (at("{"))
-                ++level;
-            else if (at("}") && level > 0) {
-                --level;
-                if (!level) {
-                    advance();
-                    return;
-                }
-            }
-            advance();
-        }
     }
 
     struct Guard {
@@ -223,8 +198,10 @@ class Parser {
                 last_pointer = base;
         }
         if (mut) {
-            if (!last_pointer)
+            if (!last_pointer) {
                 fail(D::err_expected, {"'*' for a writable pointee", std::string(peek().text)});
+                return base;
+            }
             tree.types[last_pointer].writable = true;
         }
         tree.types[base].span = range(start);
@@ -243,10 +220,8 @@ class Parser {
         if (at("old")) {
             auto mark = peek().span;
             e.args.push_back(old());
-            if (eat(",") && !at(")")) {
-                diags.report(D::err_old_position, mark);
-                throw Recover{};
-            }
+            if (eat(",") && !at(")"))
+                fail(D::err_old_position, mark);
             require(")");
         } else
             list(")", [&] { e.args.push_back(expression()); });
@@ -283,12 +258,11 @@ class Parser {
             if (e.op.text == "offset_of") {
                 require("(");
                 if (!at(".")) {
-                    auto &error = diags.report(
-                        D::err_expected, peek().span,
-                        {"a field path starting with '.'", "'" + std::string(peek().text) + "'"});
-                    if (peek().kind == K::Name)
-                        error.explain("write '." + std::string(peek().text) + "' here");
-                    throw Recover{};
+                    const auto found = peek();
+                    auto &error = fail(D::err_expected, {"a field path starting with '.'",
+                                                         "'" + std::string(found.text) + "'"});
+                    if (found.kind == K::Name)
+                        error.explain("write '." + std::string(found.text) + "' here");
                 }
                 while (eat("."))
                     e.path.parts.push_back(identifier(true));
@@ -306,9 +280,8 @@ class Parser {
                 for (;;) {
                     auto bytes = unescape(t.text);
                     if (!bytes || (t.kind == K::Character && bytes->size() != 1))
-                        diags.report(
-                            D::err_literal_spelling, t.span,
-                            {t.kind == K::String ? "string" : "character", std::string(t.text)});
+                        fail(D::err_literal_spelling, t.span,
+                             {t.kind == K::String ? "string" : "character", std::string(t.text)});
                     else
                         e.op.text += *bytes;
                     if (t.kind != K::String || peek().kind != K::String)
@@ -394,8 +367,10 @@ class Parser {
             int prec = precedence(op.text);
             if (prec < min)
                 break;
-            if (i == max_depth)
+            if (i == max_depth) {
                 fail(D::err_nesting_limit, {"expression", std::to_string(max_depth)});
+                break;
+            }
             cursor += n;
             Expr e{prec == 1 ? Expr::Assign : prec == 2 ? Expr::Conditional : Expr::Binary};
             e.op = std::move(op);
@@ -438,16 +413,8 @@ class Parser {
         if (!eat("{"))
             fail(D::err_block_required, {std::string(parent)});
         Stmt b{Stmt::Block};
-        while (!end() && !at("}")) {
-            auto before = cursor;
-            try {
-                b.statements.push_back(statement());
-            } catch (Recover) {
-                synchronize(before, false);
-                b.statements.push_back(
-                    tree.statements.add(Stmt{Stmt::Error, range(file.tokens[before].span)}));
-            }
-        }
+        while (!end() && !at("}"))
+            b.statements.push_back(statement());
         require("}");
         b.span = range(first);
         return tree.statements.add(std::move(b));
@@ -521,13 +488,10 @@ class Parser {
         if (eat("label")) {
             label = identifier();
             if (label.text == "_")
-                diags.report(D::err_reserved_name, label.span, {"_", "a label"});
+                fail(D::err_reserved_name, label.span, {"_", "a label"});
             require(":");
-            if (at("label")) {
-                diags.report(D::err_multiple_labels, peek().span)
-                    .note(D::note_declaration, label.span, {label.text});
-                throw Recover{};
-            }
+            if (at("label"))
+                fail(D::err_multiple_labels).note(D::note_declaration, label.span, {label.text});
         }
         auto result = ordinary_statement();
         tree.statements[result].label = std::move(label);
@@ -556,26 +520,12 @@ class Parser {
             s.expr = expression();
             require(")");
             require("{");
-            try {
-                do {
-                    s.arms.push_back(arm(false));
-                } while (at("case"));
-                if (at("else"))
-                    s.arms.push_back(arm(true));
-                require("}");
-            } catch (Recover) {
-                // An invalid clause belongs to the switch. Do not parse
-                // later case bodies as ordinary statements in its parent.
-                unsigned level = 1;
-                while (!end() && level) {
-                    auto token = advance();
-                    if (token.text == "{")
-                        ++level;
-                    else if (token.text == "}")
-                        --level;
-                }
-                s.kind = Stmt::Error;
-            }
+            do {
+                s.arms.push_back(arm(false));
+            } while (at("case"));
+            if (at("else"))
+                s.arms.push_back(arm(true));
+            require("}");
         } else if (eat("goto")) {
             s.kind = Stmt::Goto;
             s.root = identifier();
@@ -766,7 +716,7 @@ class Parser {
                     require(";");
                     member.span = range(first.span);
                     d.members.push_back(tree.decls.add(std::move(member)));
-                } while (!at("}"));
+                } while (!end() && !at("}"));
                 require("}");
                 eat(";");
             }
@@ -785,17 +735,12 @@ class Parser {
                     d.path = path();
                 require("{");
                 while (!at("}") && !end()) {
-                    auto before = cursor;
-                    try {
-                        if (at("fn"))
-                            d.members.push_back(function(true, false));
-                        else if (structure && at("let"))
-                            d.members.push_back(binding(Decl::Field));
-                        else
-                            expected("a structure member");
-                    } catch (Recover) {
-                        synchronize(before, false);
-                    }
+                    if (at("fn"))
+                        d.members.push_back(function(true, false));
+                    else if (structure && at("let"))
+                        d.members.push_back(binding(Decl::Field));
+                    else
+                        expected("a structure member");
                 }
                 require("}");
                 if (structure)
@@ -812,28 +757,23 @@ class Parser {
         : tree(t), file(f), sources(s), diags(d), language(l), cancel(c) {}
     void parse_file() {
         if (!at("module"))
-            diags.report(D::err_module_header, peek().span, {sources[file.id].logical_name});
+            fail(D::err_module_header, {sources[file.id].logical_name});
         bool importing = true;
         while (!end()) {
             poll(cancel);
-            size_t before = cursor;
-            try {
-                auto id = item();
-                auto &decl = tree.decls[id];
-                if (file.items.empty() && decl.kind == Decl::Module) {
-                    file.module = decl.path.str(".");
-                    sources.set_module(file.id, file.module);
-                } else if (decl.kind == Decl::Import) {
-                    if (!importing)
-                        diags.report(D::err_late_import, decl.span, {decl.path.str(".")});
-                } else
-                    importing = false;
-                file.items.push_back(id);
-            } catch (Recover) {
-                synchronize(before, true);
-                file.items.push_back(
-                    tree.decls.add(Decl{Decl::Error, range(file.tokens[before].span)}));
-            }
+            auto id = item();
+            if (diags.stopped())
+                return; // The file is not checked.
+            auto &decl = tree.decls[id];
+            if (file.items.empty() && decl.kind == Decl::Module) {
+                file.module = decl.path.str(".");
+                sources.set_module(file.id, file.module);
+            } else if (decl.kind == Decl::Import) {
+                if (!importing)
+                    fail(D::err_late_import, decl.span, {decl.path.str(".")});
+            } else
+                importing = false;
+            file.items.push_back(id);
         }
     }
 };
@@ -841,7 +781,8 @@ class Parser {
 File parse(Tree &t, FileId id, Sources &s, Diagnostics &d, Language l, std::stop_token c) {
     File file{id};
     lex(file, s, d, c);
-    Parser(t, file, s, d, l, c).parse_file();
+    if (!d.stopped())
+        Parser(t, file, s, d, l, c).parse_file();
     return file;
 }
 } // namespace huc::syntax
