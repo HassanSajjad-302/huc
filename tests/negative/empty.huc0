@@ -1,11 +1,9 @@
-module warnings.empty;
+module negative.empty;
 struct A {
     fn [fieldwise] init(&mut self);
     fn drop(&mut self) -> void {}
 }
-fn bad(mut x: A) -> void {
-    drop_at(&x);
-}                                      //~ warn-empty-cleanup
+fn bad(mut x: A) -> void { drop_at(&x); } //~ err-empty-slot
 fn repaired(mut x: A) -> void {
     let slot: mut A* = &x;
     drop_at(slot);
@@ -15,7 +13,9 @@ fn different(mut a: A, mut b: A) -> void {
     drop_at(&a);
     drop_at(&b);
     init_at(&a, A());
-}                                      //~ warn-empty-cleanup
+    return;                            //~ err-empty-slot
+    b.[active] = false;
+}
 fn cancelled(mut x: A, condition: bool) -> void {
     if (condition) {
         drop_at(&x);
@@ -26,10 +26,13 @@ fn reenabled(mut x: A) -> void {
     drop_at(&x);
     x.[active] = false;
     x.[active] = true;
-}                                      //~ warn-empty-cleanup
+    return;                            //~ err-empty-slot
+    x.[active] = false;
+}
 fn replace(mut x: A) -> void {
     drop_at(&x);
-    x = A();                           //~ warn-empty-cleanup
+    x = A();                           //~ err-empty-slot
+    x.[active] = false;
 }
 struct Pair {
     let mut a: A;
@@ -37,5 +40,5 @@ struct Pair {
     fn init(&mut self) {}
 }
 fn empty_field(mut p: Pair) -> void {
-    let a: A = p.a;
-}                                      //~ warn-empty-cleanup
+    let a: A = p.a; // Automatic cleanup skips this direct field.
+}

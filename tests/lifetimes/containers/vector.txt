@@ -1,0 +1,89 @@
+// A growing vector: insert, erase, swap out, replace.
+struct Vec {
+    let mut data: mut ITEM*;
+    let mut count: usize;
+    let mut room: usize;
+    fn init(&mut self) : data = null, count = 0, room = 0 {}
+    fn grow(&mut self) -> void {
+        let more: usize = self.room == 0 ? 4 : 2 * self.room;
+        let fresh: mut ITEM* = ptr_as<mut ITEM*>(c::malloc(more * size_of<ITEM>()));
+        for (let mut n: usize = 0; n < self.count; n += 1) {
+            init_at(fresh + n, self.data[n]);
+        }
+        c::free(ptr_as<mut u8*>(self.data));
+        self.data = fresh;
+        self.room = more;
+    }
+    fn push(&mut self, mut x: ITEM) -> void {
+        if (self.count == self.room) {
+            self.grow();
+        }
+        init_at(self.data + self.count, x);
+        self.count += 1;
+    }
+    fn pop(&mut self) -> ITEM {
+        self.count -= 1;
+        return self.data[self.count];
+    }
+    fn insert(&mut self, at: usize, mut x: ITEM) -> void {
+        if (self.count == self.room) {
+            self.grow();
+        }
+        for (let mut n: usize = self.count; n > at; n -= 1) {
+            init_at(&self.data[n], self.data[n - 1]);
+        }
+        init_at(&self.data[at], x);
+        self.count += 1;
+    }
+    fn erase(&mut self, at: usize) -> void {
+        drop_at(&self.data[at]);
+        for (let mut n: usize = at; n + 1 < self.count; n += 1) {
+            init_at(&self.data[n], self.data[n + 1]);
+        }
+        self.count -= 1;
+    }
+    fn swap_remove(&mut self, at: usize) -> ITEM {
+        let last: usize = self.count - 1;
+        let mut x: ITEM = self.data[at];
+        if (at != last) {
+            init_at(&self.data[at], self.data[last]);
+        }
+        self.count = last;
+        return x;
+    }
+    fn replace(&mut self, at: usize, mut x: ITEM) -> ITEM {
+        let mut before: ITEM = self.data[at];
+        init_at(&self.data[at], x);
+        return before;
+    }
+    fn first(&self) -> i32 {
+        return self.data[0].read();
+    }
+    fn clear(&mut self) -> void {
+        while (self.count > 0) {
+            self.count -= 1;
+            drop_at(self.data + self.count);
+        }
+    }
+    fn drop(&mut self) -> void {
+        self.clear();
+        c::free(ptr_as<mut u8*>(self.data));
+    }
+}
+fn main() -> i32 {
+    {
+        let mut v: Vec = Vec();
+        for (let mut n: i32 = 0; n < 9; n += 1) {
+            v.push(ITEM(n));
+        }
+        v.insert(2, ITEM(50));
+        v.erase(0);
+        let mut a: ITEM = v.swap_remove(1);
+        let mut b: ITEM = v.pop();
+        let mut d: ITEM = v.replace(0, ITEM(7));
+        if (v.first() != 7 || a.read() != 50) {
+            return 2;
+        }
+    }
+    return live;
+}

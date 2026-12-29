@@ -35,6 +35,7 @@ add_executable(huc_tests
     unit/Types.cpp
     unit/Numeric.cpp
     unit/Verify.cpp
+    unit/Lifetimes.cpp
     unit/Analysis.cpp
     unit/Debug.cpp
     unit/Golden.cpp
@@ -46,7 +47,7 @@ target_include_directories(huc_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${CMAK
 # Clang and GCC diagnose a discarded Fixture under different warning groups.
 target_compile_options(huc_tests PRIVATE -Werror=unused-value -Werror=unused-result)
 target_link_libraries(huc_tests PRIVATE
-    huc_client_tests huc_driver huc_backend huc_llvm_options Threads::Threads ${HUC_LLVM_LIBS})
+    huc_client_tests huc_driver huc_backend Threads::Threads ${HUC_LLVM_LIBS})
 target_compile_definitions(huc_tests PRIVATE
     HUC_TEST_ROOT="${PROJECT_SOURCE_DIR}"
     HUC_GCC="${HUC_GCC}"
@@ -88,3 +89,5 @@ if(HUC_FUZZ)
     target_compile_options(huc_fuzz PRIVATE -fsanitize=fuzzer)
     target_link_options(huc_fuzz PRIVATE -fsanitize=fuzzer)
 endif()
+
+add_subdirectory(lifetimes)

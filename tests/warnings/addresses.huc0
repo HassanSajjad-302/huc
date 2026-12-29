@@ -13,13 +13,122 @@ fn replace(mut item: Owner) -> void {
     item = renew(&(old item));
     item = (old renew(&item));
 }
+struct Box {
+    let mut item: Owner;
+    fn init(&mut self) : item = Owner(1) {}
+}
+fn refill(box: mut Box*) -> void {
+    box->item = renew(&box->item);        //~ warn-result-alias
+    box->item = false ? renew(&box->item) : Owner(1);
+}
+struct Loan {
+    let item: Owner*;
+    fn [fieldwise] init(&mut self, item: Owner*);
+}
+fn ready() -> bool { return true; }
+fn repay(loan: Loan) -> Owner { return Owner(loan.item->n); }
+fn settle(box: mut Box*) -> void {
+    box->item = repay(Loan(&box->item));  //~ warn-result-alias
+    box->item = (old repay(Loan(&box->item)));
+}
+fn find(address: usize) -> Owner { return Owner(1); }
+fn search(box: mut Box*) -> void {
+    box->item = find(ptr_as<usize>(&box->item)); //~ warn-result-alias
+}
 fn escape(x: i32) -> i32* {
     let saved: i32* = &x;                 //~ warn-return-local-address
     return saved;
 }
 fn forward(p: i32*) -> i32* { return p; }
+fn skipped(x: i32) -> i32* { return false ? &x : null; }
+struct View {
+    let data: i32*;
+    let count: usize;
+    fn [fieldwise] init(&mut self, data: i32*, count: usize);
+}
+fn view(x: i32) -> View { return View(&x, 1); }     //~ warn-return-local-address
+fn early(x: i32) -> View { return (old View(&x, 1)); } //~ warn-return-local-address
+fn fixed(x: i32) -> View {
+    let v: View = View(&x, 1);                      //~ warn-return-local-address
+    return v;
+}
+fn pair(x: i32) -> i32*[2] { return [null, &x]; }   //~ warn-return-local-address
+// An integer as wide as a pointer keeps the address. A distance is none.
+fn wide(x: i32) -> i32* {
+    let bits: u64 = as<u64>(ptr_as<usize>(&x));     //~ warn-return-local-address
+    return ptr_as<i32*>(as<usize>(as<i64>(bits)));
+}
+fn stored(x: i32) -> u64 { return as<u64>(ptr_as<usize>(&x)); } //~ warn-return-local-address
+fn narrow(x: i32) -> usize { return as<usize>(as<u32>(ptr_as<usize>(&x))); }
+fn distance(p: u8*) -> u8* {
+    let bytes: u8[4] = [0, 0, 0, 0];
+    let end: u8* = &bytes[4];
+    return p + (end - &bytes[0]);
+}
+fn length() -> usize {
+    let bytes: u8[4] = [0, 0, 0, 0];
+    let end: u8* = &bytes[4];
+    return as<usize>(end - &bytes[0]);
+}
+// Other bits and an offset keep the address. The low bits alone do not.
+fn signed(x: i32) -> usize { return +ptr_as<usize>(&x); }      //~ warn-return-local-address
+fn tagged(x: i32) -> usize { return 1usize | ptr_as<usize>(&x); } //~ warn-return-local-address
+fn aligned(n: usize) -> u8* {
+    let bytes: u8[4] = [0, 0, 0, 0];
+    let at: usize = n - 1usize + ptr_as<usize>(&bytes[0]);     //~ warn-return-local-address
+    return ptr_as<u8*>(at & ~(n - 1usize));
+}
+fn same(x: i32, y: i32) -> i32* {
+    let n: usize = ptr_as<usize>(&x);                          //~ warn-return-local-address
+    let m: usize = ptr_as<usize>(&y);                          //~ warn-return-local-address
+    let copy_of_m: usize = m;
+    return ready() ? ptr_as<i32*>(n | n) : ptr_as<i32*>(m & copy_of_m);
+}
+fn mixed(x: i32, p: i32*) -> usize { return ptr_as<usize>(&x) & ptr_as<usize>(p); }
+fn zero_offset(x: i32) -> i32* {
+    let n: usize = ptr_as<usize>(&x);                          //~ warn-return-local-address
+    return ptr_as<i32*>(n + ptr_as<usize>(as<i32*>(null)));
+}
+fn low(x: i32) -> u64 { return as<u64>(ptr_as<usize>(&x)) & 7u64; }
+fn page(x: i32) -> usize { return ptr_as<usize>(&x) >> 12usize; }
+struct Arena {
+    let [noinit] mut bytes: u8[64];
+    let mut start: usize;
+    let mut padding: usize;
+    fn init(&mut self, n: usize) : start = 0, padding = 0 {
+        let at: usize = ptr_as<usize>(&self.bytes[0]);         //~ warn-self-address
+        let first: usize = (at + n - 1usize) & ~(n - 1usize);
+        self.padding = first - at;
+        self.start = first;
+    }
+}
+fn borrow(p: i32*) -> View { return View(p, 1); }
 struct [norelocate] Stable {
     let mut ptr: Stable*;
     fn init(&mut self) { self.ptr = &self; }
     fn view(&self) -> Stable* { return &self; }
+}
+// Every store counts once: a part of a value, a base part and a default that
+// three inits share. A dead arm and the locals of an init do not count.
+struct Hub;
+struct [base] Link {
+    let mut hub: Hub*;
+    fn [fieldwise] init(&mut self, hub: Hub*);
+    fn init(&mut self) {}
+}
+struct Hub : Link {
+    let mut both: Hub*[2] = [null, &self];    //~ warn-self-address
+    let mut link: Link = Link(&self);         //~ warn-self-address
+    let mut none: Hub* = false ? &self : null;
+    let [noinit] mut late: Link;
+    let table: i32[2] = [1, 2];
+    let last: i32 = self.table[2];            //~ warn-array-bounds
+    fn init(&mut self) : Link(&self) {        //~ warn-self-address
+        init_at(&self.late, Link(&self));     //~ warn-self-address
+        volatile_store(&self.both[1], &self); //~ warn-self-address
+        let mut mine: Link;
+        mine.hub = &self;
+    }
+    fn init(&mut self, n: i32) {}
+    fn init(&mut self, n: i64) {}
 }

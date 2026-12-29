@@ -1,7 +1,14 @@
+#include "huc/common/Numbers.h"
 #include "huc/huc0/Compiler.h"
 #include "support/Test.h"
 
 using namespace huc;
+
+// This target gets the pinned LLVM headers only through the public HUC API.
+TEST(public_client_numbers) {
+    auto wide = Integer("1").shift("<<", 64);
+    CHECK(wide.str() == "18446744073709551616");
+}
 
 TEST(public_client) {
     test::Directory temp;

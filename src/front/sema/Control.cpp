@@ -105,11 +105,9 @@ void Checker::switch_statement(StmtId id) {
                     expression(e);
                     return decl.value;
                 }
-                if (t.kind == Kind::Integer && decl.foreign) {
-                    if (auto n = exact(e)) {
-                        expression(e, type);
-                        return n->low_bits() & t.mask();
-                    }
+                if (t.kind == Kind::Integer && literal_only(e)) {
+                    expression(e, type);
+                    return exact(e)->low_bits() & t.mask();
                 }
             }
         } else if (item.literal == syntax::TokenKind::Keyword) {

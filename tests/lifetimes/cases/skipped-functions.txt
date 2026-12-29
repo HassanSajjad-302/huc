@@ -1,0 +1,99 @@
+Functions in which only one thing says that there may be something to find
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+    fn read(&self) -> i32 { return self.n; }
+}
+struct Pair {
+    let mut a: i32;
+    let mut b: i32;
+    fn [fieldwise] init(&mut self, a: i32, b: i32);
+}
+struct Both {
+    let mut a: Item;
+    let mut b: Item;
+    fn [fieldwise] init(&mut self, a: Item, b: Item);
+}
+union Any { let mut item: Item; let mut n: i32; }
+fn eat(x: Item) -> void {}
+BODY
+
+--- reject only_a_new_build
+fn f(mut p: Pair) -> void {
+    init_at(&p, Pair(p.b, p.a)); // error cause
+}
+--- accept only_a_new_build_of_the_same_kind
+fn f(mut p: Pair, q: Pair) -> void {
+    init_at(&p, Pair(q.b, q.a));
+}
+--- reject only_a_cleanup_flag
+fn f() -> void {
+    let mut x: Item = Item(1);
+    eat(x); // cause
+    x.[active] = true;
+} // error
+--- accept only_a_cleanup_flag_that_is_off
+fn f() -> void {
+    let mut x: Item = Item(1);
+    eat(x);
+    x.[active] = false;
+}
+--- reject only_a_method
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    eat(x); // cause
+    return p->read(); // error
+}
+--- accept only_a_method_before_the_move
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    let n: i32 = p->read();
+    eat(x);
+    return n;
+}
+--- reject only_a_field
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    eat(x); // cause
+    return p->n; // error
+}
+--- accept only_a_field_before_the_move
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    let n: i32 = p->n;
+    eat(x);
+    return n;
+}
+--- accept only_a_moved_part
+fn f(mut two: Both) -> void {
+    eat(two.a);
+}
+--- accept a_method_by_name
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let n: i32 = x.read();
+    eat(x);
+    x = Item(2);
+    return n + x.read();
+}
+--- reject a_method_after_a_drop
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    drop x; // cause
+    return p->read(); // error
+}
+--- accept a_method_after_a_new_value
+fn f() -> i32 {
+    let mut x: Item = Item(1);
+    let p: Item* = &x;
+    eat(x);
+    x = Item(2);
+    return p->read();
+}

@@ -1,4 +1,4 @@
-module optional.cleanup;
+module negative.cleanup;
 
 struct File {
     let mut handle: i32;
@@ -8,10 +8,19 @@ struct File {
 }
 struct Owner {
     let mut file: File;
+    fn drop(&mut self) -> void { drop_at(&self.file); } //~ err-empty-slot
+}
+// The call may restore the file, because other code can know the owner.
+fn restore() -> void;
+struct Uncertain {
+    let mut file: File;
     fn drop(&mut self) -> void {
-        drop_at(&self.file);              //~ warn-field-drop
+        drop_at(&self.file);
+        restore();
     }
 }
+let mut saved: mut File*;
+fn restore() -> void { init_at(saved, File()); }
 struct Repaired {
     let mut file: File;
     fn drop(&mut self) -> void {
@@ -21,14 +30,16 @@ struct Repaired {
 }
 
 fn overlap(p: mut File*, i: usize, j: usize) -> void {
-    p[i] = copy p[j];                     //~ warn-overlap
+    p[i] = copy p[j];
     if (i != j) { p[i] = copy p[j]; }
     p[0] = copy p[1];
     p[i] = (old copy p[j]);
 }
 
 fn extract(mut files: File[2], index: usize) -> void {
-    let f: File = files[index];           //~ warn-partial-cleanup
+    let f: File = files[index];
+    return;                               //~ err-empty-slot
+    init_at(&files[index], File());
 }
 fn take_one(mut files: File[2], index: usize) -> void {
     let f: File = take files[index];
@@ -42,7 +53,7 @@ struct Observer {
 fn returns() -> File {
     let [result] f: File = File();
     let guard: Observer = Observer(&f);
-    return f;                             //~ warn-result-cleanup
+    return f;
 }
 fn done() -> File {
     let [result] f: File = File();

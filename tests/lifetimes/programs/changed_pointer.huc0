@@ -1,0 +1,27 @@
+module changed_pointer;
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void;
+}
+let [noinit] mut replacement: mut Item*;
+let [noinit] mut stored: mut Item*;
+impl Item {
+    fn drop(&mut self) -> void { stored = replacement; }
+}
+fn f(p: mut Item*, first: bool, second: bool) -> i32 {
+    stored = p;
+    if (first) { return 0; }
+    drop_at(stored);
+    if (second) { return 0; }
+    return stored->n;
+}
+fn main() -> i32 {
+    let mut one: Item = Item(4);
+    let mut two: Item = Item(7);
+    replacement = &two;
+    let n: i32 = f(&one, false, false);
+    one.[active] = false;
+    if (n != 7) { return 1; }
+    return 0;
+}

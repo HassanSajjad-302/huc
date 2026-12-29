@@ -6,7 +6,14 @@ extern "C" {
 
 fn stop() -> never { c::abort(); }
 fn choose(c: bool) -> i32 { return c ? 42 : stop(); }
+// The destination is loaded, but no result is stored.
+fn update(c: bool, n: mut i32*) -> i32 {
+    if (c) { *n += 1; } else { *n += stop(); }
+    return *n;
+}
 fn main() -> i32 {
     if (choose(true) != 42) { return 1; }
+    let mut n: i32 = 41;
+    if (update(true, &n) != 42) { return 2; }
     return 0;
 }

@@ -1,0 +1,35 @@
+module optional.comparisons;
+
+extern "C" { enum { LIMIT = 300 }; }
+
+struct Level {
+    let value: u8;
+    let valid: bool = self.value <= 256;    //~ warn-constant-comparison
+    fn [fieldwise] init(&mut self, value: u8);
+}
+
+fn never_ends() -> void {
+    for (let mut i: u8 = 0; i < 256; i += 1) {} //~ warn-constant-comparison
+}
+
+// The number lies outside the type of the other operand.
+fn outside(byte: u8, wide: u64, small: i8) -> bool {
+    let above: bool = 256 > byte;           //~ warn-constant-comparison
+    let constant: bool = byte == c::LIMIT;  //~ warn-constant-comparison
+    let sum: bool = byte + 1 >= 256;        //~ warn-constant-comparison
+    let negative: bool = wide != -1;        //~ warn-constant-comparison
+    let limit: bool = wide < (1 << 64);     //~ warn-constant-comparison
+    let saved: bool = (old 300) > byte;     //~ warn-constant-comparison
+    let unsigned: bool = small == 0xff;     //~ warn-constant-comparison
+    return above && constant && sum && negative && limit && saved && unsigned;
+}
+
+// The number fits, has a type, or both sides are known.
+fn inside(byte: u8, wide: u64, small: i8) -> bool {
+    let fits: bool = byte < 255 && byte >= 0 && wide != ~0 && small == ~0;
+    let typed: bool = byte < 300i32 && wide > 0xffu8;
+    let known: bool = 5 < (1 << 40) && 5u8 < 300 && size_of<i32>() < (1 << 64);
+    let folded: bool = 5u8 + 1 < 300 && 300 > as<u8>(5) && (true ? 1u8 : 0) < 300;
+    if (size_of<usize>() == 4) { return byte < 300; }
+    return fits && typed && known && folded;
+}

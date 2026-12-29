@@ -227,8 +227,9 @@ fn later_size() -> usize {
 ```
 
 Both C records and [HUC structures](huc0-specification.md#462-incomplete-and-complete-types)
-must be complete at a layout query. An inline HUC method may measure its
-own structure because its body is checked just after the closing brace.
+must be complete at a layout query. An inline HUC method and a field
+default may measure their own structure, because both are checked just
+after the closing brace.
 
 More details:
 
@@ -553,7 +554,8 @@ path, such as `action.__sigaction_handler.sa_handler`, or a helper
 Clang evaluates enumeration constants. In HUC expressions, a foreign constant
 acts like an unsuffixed numeric literal (HUC0 specification section 5.2.1): it
 takes its type from context and must fit. Without context it has its C type,
-mapped to HUC.
+mapped to HUC. Together with integer literals it forms one exact number, as in
+`c::LIMIT * 2 - 1`.
 
 ```huc
 extern "C" { enum { LIMIT = 4 }; }
@@ -600,6 +602,8 @@ distinct type. Its cases require enumerators of that type.
 - C integer types map to HUC's exact-width types for the target. For example,
   `int` becomes `i32`; `long` becomes `i64` on LP64 targets and `i32` on
   Windows; `size_t` becomes `usize`; and `char` becomes `c8`.
+- `usize` is an alias (HUC0 specification section 4.8). With 64-bit pointers a
+  `size_t*` parameter takes a `mut usize*` and a `mut u64*`, which are one type.
 - `c8` has the size and signedness of the target's C `char`, which is signed
   on x86-64 Linux and unsigned on arm64 Linux.
 - A pointer to `const T` becomes `T*`. A pointer to non-`const T` becomes
@@ -617,6 +621,21 @@ distinct type. Its cases require enumerators of that type.
   HUC `f32[4][3]`: both have three rows of four, indexed `[row][column]`.
   Translate the nested type, not the printed suffix order. Clang still owns the
   enclosing foreign record's layout.
+- C can leave out the length of an array, as in `extern char image_end[];` or
+  in a last field `char data[];`. Its elements have ordinary addresses, so
+  `&c::image_end[16]` is a constant address. The start of the array is still
+  a bound. From `&c::image_end[2]`, an offset of −2 reaches the first byte
+  and −3 goes too far. For a flexible member the bound is the start of
+  that member, even when other fields precede it.
+- A flexible member ends where its containing object ends. Extra storage
+  can follow a structure that ends in such a member. The structure can also
+  be the last field of another C or HUC structure, or a member of a union.
+  A HUC variable and each element of an array have exactly the size of
+  their type. A field after a base closes the base's flexible member,
+  even if the derived structure has a flexible member of its own.
+  Neither a following field nor a following element supplies extra
+  space. For a structure in a byte buffer, count the complete
+  elements that fit between the member and the buffer end.
 - Arrays do not decay in HUC. Pass `&a[0]` to a C element-pointer parameter,
   or `&a` to a matching pointer-to-array parameter. A C array parameter is
   imported after C's adjustment to pointer type. C functions cannot pass or
@@ -719,12 +738,14 @@ while (volatile_load(p) == 0) { }
 The cost is that the programmer must remember to use them, because plain `*p`
 stays legal.
 
-**Properties that cannot go through a pointer.** Under-aligned fields of packed
-records (HUC0 specification section 4.9.5) and bit-fields (section 4.4) can only
-be read and written by name. `&` is a compile-time error. A C pointer to
-under-aligned data has no HUC type, so using one is a compile-time error at
-first; use a helper (section 5.3). `_Atomic` types are also unsupported at
-first.
+**Properties that cannot go through a pointer.** Read and write a C
+variable with the alignment Clang gives its visible declaration. If that
+is less than its type requires, use it by name, as for a packed field
+(HUC0 specification section 4.9.5). Taking its address gives
+[err-packed-field](diagnostics.md#err-packed-field). The rule also covers elements
+of an under-aligned array. A bit-field has no address (section 4.4).
+A C pointer to under-aligned data has no HUC type. Use a helper
+(section 5.3). `_Atomic` types are also unsupported at first.
 
 **Addresses in global initializers.** Use the
 [constant address rules](huc0-specification.md#223-constant-initializers)
@@ -745,6 +766,45 @@ extern "C" { _Thread_local int count; }
 
 let saved: mut i32* = &c::count;    // requires startup and main
 ```
+
+**Weak symbols.** C can declare a function or an object weak, with
+`__attribute__((weak))` or `#pragma weak`. The program then links even if
+no file defines the symbol, and the address is null. HUC keeps the
+declaration weak. Calling an absent function or reading an absent object
+is undefined behavior, so test the address first.
+
+```huc
+extern "C" {
+    __attribute__((weak)) int on_event(int code);
+    extern int trace_level __attribute__((weak));
+}
+
+fn notify(code: i32) -> i32 {
+    return c::on_event != null ? c::on_event(code) : 0;
+}
+fn level() -> i32 {
+    return &c::trace_level != null ? c::trace_level : 0;
+}
+```
+
+- Only the linker knows whether the symbol exists. The address can be
+  constant data in a global, but testing it for null
+  [requires startup](huc0-specification.md#223-constant-initializers).
+- A weak definition in a C block always has an address. Another object file
+  can replace it.
+- Linkage applies to the whole C unit. A later `#pragma weak` in that
+  unit covers earlier references too. Across units, one strong
+  declaration of the same link name makes a used symbol required.
+- Test the symbol's own address. Adding an offset to a missing symbol
+  can give a nonzero number.
+- A target that cannot represent a missing symbol with a null address
+  rejects the use. On x86-64 Linux this includes a weak thread-local
+  object without a definition. A weak thread-local definition works.
+
+The C `weakref` attribute gives another symbol a private name. HUC
+diagnoses direct use of that alias with
+[err-unsupported](diagnostics.md#err-unsupported). Use it inside a C
+helper or declare the target itself weak.
 
 ### 4.3 Type identity
 
@@ -1013,7 +1073,7 @@ type and the result type must be a type that the C-to-HUC mapping of section
 | `bool` | `_Bool` |
 | `c8` | `char` |
 | `i8` to `i64`, `u8` to `u64` | The exact-width C integer type |
-| `isize`, `usize` | The signed pointer-sized integer type, and `size_t` |
+| `isize`, `usize` | The signed pointer-sized integer type, and `size_t`. Each is an alias of a type in the row above |
 | `f32`, `f64` | `float` and `double` |
 | A raw pointer to a type that C can name: one of the above, a C type, an array of them, or another such pointer | The matching C data pointer |
 | `u8*` and `mut u8*` | Also `const void*` and `void*` |
@@ -1317,8 +1377,9 @@ joins the modules in four steps:
    `static inline` function does not put its body in the IR, so a function that
    only HUC code calls would otherwise be missing. HUC never guesses a symbol
    from its C name, because C can give a function a different link name, as an
-   `__asm__` label does. A `static` function or global comes from the C unit of
-   the module that owns it (section 3.3).
+   `__asm__` label does. A weak reference stays weak unless another C unit
+   requires the symbol (section 4.2). A `static` function or global comes from
+   the C unit of the module that owns it (section 3.3).
 2. **Protect internal symbols.** Give each internal symbol that HUC code uses a
    unique name, and make it public. An internal symbol is private to its
    module. Without this step, HUC's call stays undefined after linking while
@@ -1506,7 +1567,7 @@ the platform's compiler.
 | C callback into HUC | `qsort` with a `callconv(c)` comparison function; a direct HUC call and a callback reach the same body; one address across repeated bindings; C stores the pointer and calls it later with a live context pointer; narrow signed and unsigned integers, `bool`, `c8`, pointer-sized integers, floating values, null pointers, and `void` results; an `inline` function whose address is taken keeps a callable body; unoptimized IR holds no adapter pair; calling a C function pointer from HUC |
 | Callback termination | A callback calling a returning `panic` function returns its value to C. With the same declaration in scope, indirect dispatch to an abstract method during construction or destruction causes a fatal runtime error. Check the diagnostic and process termination in a child process. |
 | Helpers | `errno` read and written through an address-returning helper; `FD_SET` through a `void` helper with a pointer parameter |
-| Constants | An enumeration constant in a `usize` context; literal-only array counts; a value that does not fit is an error; a macro published as an enumeration constant, including `SIZE_MAX` |
+| Constants | An enumeration constant in a `usize` context and in one number with literals; literal-only array counts; a value that does not fit is an error; a macro published as an enumeration constant, including `SIZE_MAX` |
 | Enum boundaries | Use fitting C enumeration constants as integer cases. Reject two that convert to the same case value. Pass a native enum's representation to C. Reject the native type itself, an alias and a typed pointer to it in a `callconv(c)` signature. Reject a native enum value as a variadic argument. |
 | Foreign places | `volatile` globals and fields stay volatile by name, including through a plain pointer; packed fields use unaligned accesses; `volatile_load` and `volatile_store` survive `-O2` |
 | Native unions | Reject native union values, aliases and typed pointers in `callconv(c)` signatures. Retain imported C union support |

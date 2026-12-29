@@ -56,7 +56,6 @@ struct Type {
     uint64_t count = 0;
     std::vector<TypeId> params;
     std::vector<Field> fields;
-    bool pointer_sized = false;
     bool read_only = false;
     bool is_volatile = false;
     bool variadic = false;
@@ -83,6 +82,10 @@ struct Decl {
     uint64_t constant = 0;
     Span span;
     bool thread_local_storage = false;
+    bool weak = false;      // All C units allow the symbol to be absent.
+    bool alias = false;     // A C alias can share an address with a different link name.
+    std::string link_name;  // Empty for a name private to its C unit.
+    unsigned alignment = 1; // A variable's alignment can differ from its type's.
 };
 struct External {
     Span declaration;

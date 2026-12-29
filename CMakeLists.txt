@@ -44,7 +44,9 @@ huc_library(huc_common
     src/common/Source.cpp
     src/common/Numbers.cpp
     src/common/Diagnostics.cpp)
-target_link_libraries(huc_common PUBLIC huc_messages PRIVATE huc_llvm_options LLVMSupport)
+# Public numeric values use APInt. Clients need the same headers and
+# support library as the compiler, including LLVM's generated headers.
+target_link_libraries(huc_common PUBLIC huc_messages huc_llvm_options LLVMSupport)
 add_subdirectory(src/clang)
 add_subdirectory(src/front)
 add_subdirectory(src/analysis)

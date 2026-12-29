@@ -1,0 +1,20 @@
+An eight-byte inner element can sit inside an outer element of twenty bytes.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct Small { let mut a: Item; let mut b: Item; }
+struct Wide { let mut tag: i32; let mut rows: Small[2]; }
+fn f(w: mut Wide*, i: usize, k: usize) -> i32 {
+    BODY
+}
+
+--- reject only-the-sibling-is-built
+drop_at(&w[0].rows[1].a); // cause
+init_at(&w[i].rows[k].b, Item(1));
+return w[0].rows[1].a.n; // error
+--- accept repair-through-two-indices
+drop_at(&w[0].rows[1].a);
+init_at(&w[i].rows[k].a, Item(1));
+return w[0].rows[1].a.n;

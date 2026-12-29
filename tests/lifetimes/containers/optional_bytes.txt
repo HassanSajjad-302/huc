@@ -1,0 +1,47 @@
+// An optional value in raw bytes.
+struct Opt {
+    let [align(8)] mut room: u8[8];
+    let mut full: bool;
+    fn init(&mut self) : full = false {}
+    fn slot(&mut self) -> mut ITEM* {
+        return ptr_as<mut ITEM*>(&self.room[0]);
+    }
+    fn set(&mut self, mut x: ITEM) -> void {
+        let p: mut ITEM* = ptr_as<mut ITEM*>(&self.room[0]);
+        if (self.full) {
+            drop_at(p);
+        }
+        init_at(p, x);
+        self.full = true;
+    }
+    fn get(&mut self) -> ITEM {
+        self.full = false;
+        return *self.slot();
+    }
+    fn renew(&mut self) -> i32 {
+        let p: mut ITEM* = ptr_as<mut ITEM*>(&self.room[0]);
+        drop_at(p);
+        init_at(p, ITEM(9));
+        return p->read();
+    }
+    fn drop(&mut self) -> void {
+        if (self.full) {
+            drop_at(self.slot());
+        }
+    }
+}
+fn main() -> i32 {
+    {
+        let mut o: Opt = Opt();
+        o.set(ITEM(1));
+        o.set(ITEM(2));
+        if (o.renew() != 9) {
+            return 3;
+        }
+        let mut b: ITEM = o.get();
+        if (b.read() != 9) {
+            return 2;
+        }
+    }
+    return live;
+}

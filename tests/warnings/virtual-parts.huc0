@@ -26,12 +26,12 @@ struct [base] Plain {
 fn plain(p: mut Plain*) -> void {
     drop_at(p);
 }
+// A custom destructor requires the part to be restored before it runs.
 struct Repaired {
     let mut part: Item;
-    fn drop(&mut self) -> void {
-        init_at(&self.part, Item());
-    }
+    fn drop(&mut self) -> void {}
 }
 fn extract(mut owner: Repaired) -> void {
     let extracted: Item = owner.part;
+    owner.part = Item();
 }

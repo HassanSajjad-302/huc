@@ -2,6 +2,7 @@
 #include <algorithm>
 
 namespace huc::front {
+using syntax::Decl;
 using syntax::Expr;
 
 SymbolId Checker::resolve_init(TypeId type, ExprId id) {
@@ -18,9 +19,17 @@ SymbolId Checker::resolve_init(TypeId type, ExprId id) {
     };
     std::vector<Rejected> rejected;
     auto &inits = record.constructors;
+    auto parameter = [&](SymbolId init, size_t j) {
+        return types[symbols[init].type].signature.parameters[j];
+    };
     if (inits.size() == 1 &&
         types[symbols[inits.front()].type].signature.parameters.size() == e.args.size())
         return inits.front();
+    // An error that no parameter can change comes before every candidate.
+    for (size_t j = 1; j < e.args.size(); ++j)
+        hint(e.args[j]);
+    if (d.stopped())
+        return {};
     for (auto init : inits) {
         auto &sig = types[symbols[init].type].signature;
         if (sig.parameters.size() != e.args.size()) {
@@ -43,8 +52,15 @@ SymbolId Checker::resolve_init(TypeId type, ExprId id) {
         if (inits.empty())
             d.report(D::err_missing_init, e.span, {record.name, "construction"});
         else {
+            std::vector<std::string> misfits;
+            for (auto [init, argument] : rejected)
+                misfits.push_back(argument ? misfit(e.args[argument], parameter(init, argument))
+                                           : "");
+            if (d.stopped())
+                return {};
             auto &msg = d.report(D::err_no_match, e.span, {"initializer", text(id)});
-            for (auto [init, argument] : rejected) {
+            for (size_t n = 0; n < rejected.size(); ++n) {
+                auto [init, argument] = rejected[n];
                 auto &function = symbols[init];
                 auto &type = types[function.type];
                 auto &params = type.signature.parameters;
@@ -57,7 +73,8 @@ SymbolId Checker::resolve_init(TypeId type, ExprId id) {
                 } else {
                     auto &required = types[params[argument]];
                     reason = "cannot take '" + text(e.args[argument]) + "' as argument " +
-                             std::to_string(argument) + " of type '" + required.name + "'";
+                             std::to_string(argument) + " of type '" + required.name + "'" +
+                             misfits[n];
                     if (argument < function.params.size())
                         pos = symbols[function.params[argument]].span;
                 }
@@ -180,7 +197,39 @@ TypeId Checker::call(ExprId id, TypeId) {
         if (f.returns_twice)
             d.report(D::err_c_returns_twice, e.span, {f.name});
     }
+    if (types[t].slot()) {
+        auto receiver = types[types[t].signature.parameters.front()].element;
+        if (!require_object(receiver, e.span, "virtual call", true))
+            return error_type;
+        if (!types[receiver].dynamic) {
+            d.report(D::err_virtual_slot, where(head),
+                     {text(head), "'" + types[receiver].name + "' is not virtual"})
+                .note(D::note_declaration, symbols[types[receiver].declaration].span,
+                      {types[receiver].name});
+            return error_type;
+        }
+    }
     check_arguments(id, t, h.member_call ? 1 : 0);
+    if (d.stopped())
+        return error_type;
+    // During an init, a drop and a field default, the object is exactly the
+    // structure of `self`. No override can supply a method that it lacks.
+    // Its address and a checked cast of that still mean the same object.
+    auto running = function ? p.definition(function).kind : Decl::Constructor;
+    if (h.dispatch && h.symbol && (running == Decl::Constructor || running == Decl::Drop)) {
+        auto object = h.member_call ? callee.args.front() : e.args[1];
+        while (p.expr(object).op == Op::Address || p.expr(object).op == Op::Deref ||
+               (p.expr(object).op == Op::Cast && tree.exprs[object].op.text == "as"))
+            object = tree.exprs[object].args.front();
+        auto &place = p.expr(object);
+        if (place.op == Op::Variable && symbols[place.symbol].borrowed()) {
+            auto &method = symbols[p.member(owner, symbols[h.symbol].name)];
+            if (method.attrs.abstract)
+                d.report(D::err_abstract_call, callee.path.parts.back().span,
+                         {method.name, types[owner].name})
+                    .note(D::note_declaration, method.span, {method.name});
+        }
+    }
     auto result = types[t].signature.result;
     if (result != never_type && result != void_type &&
         !require_object(result, e.span, "call result"))

@@ -130,23 +130,25 @@ configured target toolchain and the relevant C libraries.
 - Advanced assignment destroys the old value if still live, and then builds
   its right side in place. `(old e)` marks a part that must run first, as
   in `text = Text(old text.size());`. A local in its own right side is
-  otherwise a compile-time error. Through a pointer, a right side that
-  reads the old value is unchecked undefined behavior.
+  otherwise a compile-time error. The compiler also rejects a read
+  through a pointer when it can prove the old lifetime ended.
 - `old` cannot occur inside the right operand of `&&` or `||` or a value
   arm of `?:`. The whole test can run early, as in
   `(old p != null && p->ready())`.
 - For an addressable array of `N` elements, `&a[N]` forms the end
   pointer. Reading or writing `a[N]` is undefined.
-- The [default warnings](diagnostics.md#default-warnings) leave cleanup
-  unchanged. [warn-old-move](diagnostics.md#warn-old-move) explains
-  why moving a field out in `old` can leave an empty slot to destroy.
+- A [direct move](huc0-specification.md#partial-moves) from a nested
+  field cancels its cleanup. `self.buffer = grow(old self.buffer);`
+  builds without a second drop. An indexed element or pointee still
+  needs a live value when cleanup runs.
 - `[noinit]` skips the initialization of a local, a field, or a global. A
   local then has no value yet: the first assignment builds it in place, and
   a use before that is a compile-time error. A fixed local is assigned once.
 - A marked `[result]` local of a non-relocatable type is built in the caller's
   place. For every relocatable type, including Basic, its address is not
   promised and returning it ends the local before the other cleanups.
-- `x.[active] = false;` cancels the cleanup of a mutable local, and
+- `x.[active] = false;` cancels cleanup of a mutable Advanced local
+  or direct field, and
   `x.[active] = true;` tells the compiler that a value is there. Neither
   builds or destroys anything.
 

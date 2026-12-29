@@ -5,6 +5,8 @@ extern "C" {
     enum : size_t { all_bits = SIZE_MAX };
     enum { one = 1 };
     static volatile unsigned int word;
+    struct Message { int size; char data[]; };
+    extern char area[];
     struct Regs {
         unsigned int index;
         union {
@@ -20,6 +22,11 @@ extern "C" {
     }
 }
 type Regs = c::struct_Regs;
+let tail: c8* = &c::area[2];
+extern "C" {
+    char area[4] = {4, 5, 6, 7};
+}
+fn payload(m: c::struct_Message*, i: i32) -> c8 { return m->data[i] + m->data[3]; }
 fn main() -> i32 {
     let mut reg: Regs;
     reg.index = 11;
@@ -36,5 +43,8 @@ fn main() -> i32 {
     let narrow: u8 = c::one + 255 - 5;
     if (narrow != 251 || c::one + 255u8 != 0) { return 4; }
     if (mask != 18446744073709551615 || c::check(&reg) != 1) { return 3; }
+    let [align(4)] mut bytes: u8[8] = [4, 0, 0, 0, 1, 2, 3, 4];
+    if (*tail != 6 || tail[1] != 7) { return 5; }
+    if (payload(ptr_as<c::struct_Message*>(&bytes[0]), 1) != 6) { return 6; }
     return 0;
 }

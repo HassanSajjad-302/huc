@@ -1,0 +1,348 @@
+Many ways to reach the same slot.
+
+extern "C" {
+#include <stdio.h>
+}
+let mut live: i32 = 0;
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn copy(&self) -> Item { return Item(self.n); } fn drop(&mut self) -> void { live += self.n * 0; } fn put(&mut self, x: i32) -> void {} }
+struct Two { let mut a: Item; let mut b: Item; fn [fieldwise] init(&mut self, a: Item, b: Item); fn read(&self) -> i32 { return self.a.n; } }
+struct Wrap { let mut inner: Item; fn [fieldwise] init(&mut self, inner: Item); }
+struct Hold { let mut ptr: mut Item*; let slot: usize; let mut i: usize; fn init(&mut self, ptr: mut Item*, slot: usize) : ptr = ptr, slot = slot, i = slot {} }
+struct Empty { fn [fieldwise] init(&mut self); fn drop(&mut self) -> void {} fn see(&self) -> void {} }
+union Slot { let mut item: Item; let mut code: i32; }
+struct [base] Base { let mut first: Item; fn [fieldwise] init(&mut self, first: Item); }
+struct Child : Base { let mut rest: Item; fn init(&mut self) : Base(Item(1)), rest = Item(2) {} }
+fn grow(x: Item) -> Item { return Item(x.n + 1); }
+fn bump(i: mut usize*) -> usize { *i += 1; return *i; }
+fn change(p: mut Item*) -> void { init_at(p, Item(5)); }
+fn pick(p: mut Item*) -> mut Item* { return p; }
+let mut handler: fn(mut Item*) -> void = change;
+fn f(b: bool, k: usize, mut i: usize, mut j: usize, q: mut Item*, t: mut Two*) -> i32 {
+    let mut x: Item = Item(1);
+    let mut y: Item = Item(2);
+    let mut xs: Item[3] = [Item(1), Item(2), Item(3)];
+    let mut two: Two = Two(Item(1), Item(2));
+    let mut sum: i32 = 0;
+    let v: mut Item* = &xs[0];
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept pointer_to_pointer
+let p: mut Item* = &x;
+let pp: (mut Item*)* = &p;
+drop_at(&x);
+init_at(*pp, Item(2));
+sum = x.n;
+--- accept slot_reassigned
+let mut h: Hold = Hold(&x, 0);
+drop_at(v + h.slot);
+h = Hold(&x, 1);
+drop_at(v + h.slot);
+xs.[active] = false;
+--- accept index_in_struct
+let mut h: Hold = Hold(&x, 0);
+drop_at(v + h.i);
+h.i += 1;
+drop_at(v + h.i);
+xs.[active] = false;
+--- accept index_by_pointer
+let pi: mut usize* = &i;
+drop_at(v + i);
+*pi = 2;
+drop_at(v + i);
+xs.[active] = false;
+--- accept index_volatile
+drop_at(v + i);
+volatile_store(&i, 2);
+drop_at(v + i);
+xs.[active] = false;
+--- accept struct_by_pointer
+let mut h: Hold = Hold(&x, 0);
+let ph: mut Hold* = &h;
+drop_at(v + h.i);
+ph->i += 1;
+drop_at(v + h.i);
+xs.[active] = false;
+--- accept held_pointer
+let h: Hold = Hold(&x, 0);
+drop_at(&x);
+init_at(h.ptr, Item(3));
+sum = x.n;
+--- accept chosen_pointer
+let p: mut Item* = b ? &x : &y;
+drop_at(&x);
+init_at(p, Item(3));
+sum = x.n;
+--- accept swapped
+let mut a: mut Item* = &x;
+let mut c: mut Item* = &y;
+drop_at(a);
+let s: mut Item* = a;
+a = c;
+c = s;
+init_at(c, Item(3));
+sum = x.n;
+--- accept pointer_array
+let mut ps: (mut Item*)[2] = [&x, &y];
+drop_at(&x);
+init_at(ps[k], Item(3));
+sum = x.n;
+--- accept difference
+let e: mut Item* = &xs[2];
+let d: isize = e - v;
+drop_at(&xs[2]);
+init_at(v + d, Item(3));
+sum = xs[2].n;
+--- accept whole_array
+let all: mut Item[3]* = &xs;
+drop_at(&xs[1]);
+init_at(&(*all)[1], Item(3));
+sum = xs[1].n;
+--- accept union_again
+let [noinit] mut u: Slot;
+u.[active] = true;
+init_at(&u.item, Item(1));
+let a: mut Item* = &u.item;
+drop_at(a);
+u.code = 1;
+init_at(a, Item(2));
+sum = u.item.n;
+drop_at(a);
+--- accept wrapped
+drop_at(&x);
+init_at(ptr_as<mut Wrap*>(&x), Wrap(Item(1)));
+sum = x.n;
+--- accept wrapped_part
+drop_at(&two.a);
+init_at(ptr_as<mut Two*>(&two.a), Two(Item(1), Item(2)));
+sum = two.read();
+--- accept from_first
+drop_at(&two.b);
+init_at(&ptr_as<mut Two*>(&two.a)->b, Item(3));
+sum = two.b.n;
+--- accept by_function_pointer
+drop_at(&x);
+handler(&x);
+sum = x.n;
+--- accept returned_pointer
+let p: mut Item* = pick(&x);
+drop_at(&x);
+init_at(p, Item(3));
+sum = x.n;
+--- accept grown
+init_at(q, grow(old *q));
+sum = q->n;
+--- accept taken
+let mut n: Hold = Hold(&x, 0);
+let s: Item = q[0];
+init_at(q, Item(1));
+sum = q->n;
+--- accept base_pointer
+let mut c: Child = Child();
+let pb: mut Base* = &c;
+drop_at(&c.first);
+init_at(&pb->first, Item(3));
+sum = c.first.n;
+--- accept base_cast
+let mut c: Child = Child();
+let pf: mut Item* = &as<mut Base*>(&c)->first;
+drop_at(pf);
+init_at(&c.first, Item(3));
+sum = pf->n;
+--- accept loop_updates
+for (i = 0; i < 3; i += 1) {
+    if (b) {
+        continue;
+    }
+    drop_at(v + i);
+    init_at(v + i, Item(1));
+}
+--- accept loop_pointer
+let mut p: mut Item* = v;
+for (j = 0; j < 3; j += 1, p += 1) {
+    drop_at(p);
+}
+xs.[active] = false;
+--- accept loop_backwards
+i = 3;
+while (i > 0) {
+    i -= 1;
+    drop_at(v + i);
+}
+xs.[active] = false;
+--- accept index_copied
+drop_at(v + i);
+i = j;
+drop_at(v + i);
+xs.[active] = false;
+--- accept index_swapped
+drop_at(v + i);
+let s: usize = i;
+i = j;
+j = s;
+drop_at(v + i);
+init_at(v + j, Item(1));
+init_at(v + i, Item(1));
+--- accept argument_changes
+let s: Item = q[i];
+q[i + 1].put(as<i32>(bump(&i)));
+--- accept jump_two_entries
+if (b) {
+    goto second;
+}
+label first: drop_at(v + i);
+i += 1;
+label second: if (i < 3) {
+    goto first;
+}
+xs.[active] = false;
+--- accept jump_back
+label again: drop_at(q);
+init_at(q, Item(1));
+if (b) {
+    goto again;
+}
+sum = q->n;
+--- accept switch_arms
+drop_at(&x);
+switch (k) {
+    case 0 {
+        init_at(&x, Item(1));
+    }
+    case 1 {
+        change(&x);
+    }  else {
+        init_at(&x, Item(3));
+    }
+}
+sum = x.n;
+--- accept one_arm
+if (b) {
+    drop_at(&x);
+}
+sum = 1;
+if (b) {
+    init_at(&x, Item(1));
+}
+--- accept nested_part
+drop_at(t);
+init_at(t, Two(Item(1), Item(t->a.n)));
+sum = t->read();
+--- accept assigned
+drop_at(&t->a);
+init_at(&t->a, Item(2));
+t->b = Item(t->a.n);
+sum = t->read();
+--- accept as_bytes
+let raw: mut u8* = ptr_as<mut u8*>(&two);
+drop_at(&two.b);
+init_at(ptr_as<mut Item*>(raw + offset_of<Two>(.b)), Item(3));
+sum = two.b.n;
+--- accept integer
+let place: usize = ptr_as<usize>(&x);
+drop_at(&x);
+init_at(ptr_as<mut Item*>(place), Item(3));
+sum = x.n;
+--- accept empty_elements
+let mut es: Empty[2] = [Empty(), Empty()];
+drop_at(&es[k]);
+init_at(&es[0], Empty());
+init_at(&es[1], Empty());
+es[k].see();
+--- accept array_of_arrays
+let mut g: Item[2][2] = [[Item(1), Item(2)], [Item(3), Item(4)]];
+drop_at(&g[i][k]);
+i += 1;
+drop_at(&g[i][k]);
+g.[active] = false;
+--- accept compound
+let mut p: mut Item* = v;
+drop_at(p);
+p += k;
+init_at(p, Item(1));
+init_at(v, Item(1));
+sum = v->n;
+--- accept other_name
+let a: mut Item* = v + k;
+drop_at(&xs[1]);
+init_at(a, Item(1));
+sum = xs[1].n;
+--- accept old_pointer
+drop_at(&x);
+init_at((old &x), Item(4));
+sum = x.n;
+--- accept two_steps
+let a: mut Item* = v + 1;
+let c: mut Item* = a + 1;
+drop_at(&xs[2]);
+init_at(c, Item(1));
+sum = xs[2].n;
+--- accept back_step
+let a: mut Item* = &xs[2];
+let c: mut Item* = a - 1;
+drop_at(&xs[1]);
+init_at(c, Item(1));
+sum = xs[1].n;
+--- accept array_pointer_cast
+let a: mut Item* = ptr_as<mut Item*>(&xs);
+drop_at(&xs[1]);
+init_at(a + 1, Item(1));
+sum = xs[1].n;
+--- reject pointer_to_pointer_bad
+let p: mut Item* = &x;
+drop_at(p); // cause
+sum = x.n;  // error
+--- reject other_field
+drop_at(&two.a); // cause
+init_at(&two.b, Item(1));
+sum = two.a.n;  // error
+--- reject other_element
+drop_at(&xs[1]); // cause
+init_at(v + 2, Item(1));
+sum = xs[1].n;  // error
+--- reject same_index
+drop_at(v + i); // cause
+sum = xs[i].n;  // error
+--- reject saved_index
+let s: usize = i;
+drop_at(v + i); // cause
+i += 1;
+sum = xs[s].n;  // error
+--- reject base_pointer_bad
+let mut c: Child = Child();
+let pb: mut Base* = &c;
+drop_at(&c.first); // cause
+sum = pb->first.n;  // error
+--- reject array_pointer_cast_bad
+let a: mut Item* = ptr_as<mut Item*>(&xs[1]);
+drop_at(&xs[1]); // cause
+sum = a->n;  // error
+--- reject whole_array_bad
+let all: mut Item[3]* = &xs;
+drop_at(&xs[1]); // cause
+sum = (*all)[1].n;  // error
+--- reject jump_back_bad
+label again: drop_at(q); // cause
+if (b) {
+    goto again;
+}
+sum = q->n;  // error
+--- reject switch_arms_bad
+drop_at(&x); // cause
+switch (k) {
+    case 0 {
+        sum = 1;
+    }  else {
+        sum = 2;
+    }
+}
+sum = x.n;  // error
+--- reject taken_bad
+let s: Item = *q; // cause
+sum = q->n;  // error
+--- reject cast_same_size
+drop_at(&two.b); // cause
+init_at(ptr_as<mut Wrap*>(&two.a), Wrap(Item(1)));
+sum = two.b.n;  // error

@@ -3,44 +3,44 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/Error.h"
+#include <algorithm>
 #include <stdexcept>
 
 namespace huc {
-namespace {
-llvm::APInt parse(std::string_view text, unsigned base) {
-    unsigned bits = llvm::APInt::getBitsNeeded(text, base) + 2;
-    return llvm::APInt(bits, text, base);
+Integer::Integer(const llvm::APInt &value) : value_(value.trunc(value.getSignificantBits())) {
 }
-std::string decimal(const llvm::APInt &value) {
-    llvm::SmallString<32> text;
-    value.toStringSigned(text);
-    return text.str().str();
-}
-} // namespace
-Integer::Integer(std::string_view value, int radix) : digits_(decimal(parse(value, radix))) {
+Integer::Integer(std::string_view text, int radix)
+    : Integer(llvm::APInt(llvm::APInt::getBitsNeeded(text, radix) + 1, text, radix)) {
 }
 Integer Integer::from_bits(uint64_t value, unsigned width, bool sign) {
     llvm::APInt n(width, value, false, true);
-    return Integer(decimal(sign ? n : n.zext(width + 1)));
+    return Integer(sign ? n : n.zext(width + 1));
 }
-uint64_t Integer::low_bits() const {
-    return parse(digits_, 10).sextOrTrunc(64).getZExtValue();
+std::string Integer::str() const {
+    llvm::SmallString<32> text;
+    value_.toStringSigned(text);
+    return text.str().str();
 }
 bool Integer::fits(unsigned bits, bool sign) const {
-    auto n = parse(digits_, 10);
-    return sign ? n.isSignedIntN(bits) : !n.isNegative() && n.isIntN(bits);
+    return sign ? value_.isSignedIntN(bits) : !value_.isNegative() && value_.isIntN(bits);
 }
 Integer Integer::negate() const {
-    if (is_zero())
-        return *this;
-    return Integer(digits_[0] == '-' ? digits_.substr(1) : "-" + digits_);
+    return Integer(-value_.sext(value_.getBitWidth() + 1));
+}
+Integer Integer::shift(std::string_view op, unsigned count) const {
+    if (count > max_shift)
+        throw std::domain_error("invalid exact shift count");
+    auto width = value_.getBitWidth();
+    if (op == "<<")
+        return Integer(value_.sext(width + count).shl(count));
+    if (op == ">>")
+        return Integer(value_.ashr(std::min(count, width - 1)));
+    throw std::domain_error("invalid exact shift operator");
 }
 Integer Integer::apply(std::string_view op, const Integer &other) const {
-    auto a = parse(digits_, 10), b = parse(other.digits_, 10);
-    unsigned width = op == "*" ? a.getBitWidth() + b.getBitWidth()
-                               : std::max(a.getBitWidth(), b.getBitWidth()) + 1;
-    a = a.sext(width);
-    b = b.sext(width);
+    auto x = value_.getBitWidth(), y = other.value_.getBitWidth();
+    unsigned width = op == "*" ? x + y : std::max(x, y) + 1;
+    auto a = value_.sext(width), b = other.value_.sext(width);
     if (op == "+")
         a += b;
     else if (op == "-")
@@ -51,9 +51,26 @@ Integer Integer::apply(std::string_view op, const Integer &other) const {
         a = a.sdiv(b);
     else if (op == "%" && !b.isZero())
         a = a.srem(b);
+    else if (op == "&")
+        a &= b;
+    else if (op == "|")
+        a |= b;
+    else if (op == "^")
+        a ^= b;
     else
         throw std::domain_error("invalid exact integer operation");
-    return Integer(decimal(a));
+    return Integer(a);
+}
+int Integer::compare(const Integer &other) const {
+    return llvm::APSInt::compareValues(llvm::APSInt(value_, false),
+                                       llvm::APSInt(other.value_, false));
+}
+bool holds(std::string_view op, int order) {
+    if (op == "==" || op == "!=")
+        return (order == 0) == (op == "==");
+    if (order == 0)
+        return op == "<=" || op == ">=";
+    return op.starts_with(order < 0 ? '<' : '>');
 }
 std::optional<uint64_t> float_literal(std::string_view text, bool single) {
     llvm::APFloat value(single ? llvm::APFloat::IEEEsingle() : llvm::APFloat::IEEEdouble());
@@ -157,20 +174,8 @@ Calculation TargetNumber::binary(std::string_view op, TargetNumber right) const 
     auto a = integer(*this), b = integer(right);
     // A comparison needs no common source type. The mathematical values
     // can span both signed and unsigned 64-bit domains.
-    if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
-        auto order = llvm::APSInt::compareValues(a, b);
-        if (op == "==")
-            return {order == 0};
-        if (op == "!=")
-            return {order != 0};
-        if (op == "<")
-            return {order < 0};
-        if (op == "<=")
-            return {order <= 0};
-        if (op == ">")
-            return {order > 0};
-        return {order >= 0};
-    }
+    if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=")
+        return {holds(op, llvm::APSInt::compareValues(a, b))};
     if (op == "<<" || op == ">>") {
         if (b.isNegative() || b.getZExtValue() >= format.width)
             return {0, "invalid shift count"};

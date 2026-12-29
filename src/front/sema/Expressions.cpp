@@ -26,7 +26,7 @@ void Checker::check_old(ExprId id, Guarded context, ExprId enclosing, unsigned d
         auto guard = context;
         if (i && e.kind == Expr::Conditional)
             guard = {e.op.span, "?:", i == 1 ? "true arm" : "false arm"};
-        if (i && e.kind == Expr::Binary && (e.op.text == "&&" || e.op.text == "||"))
+        if (i && e.short_circuit_binary())
             guard = {e.op.span, e.op.text, "right operand"};
         check_old(e.args[i], guard, enclosing, depth + 1);
     }
@@ -53,9 +53,17 @@ void Checker::convert(ExprId id, TypeId destination) {
         return;
     }
     auto &e = tree.exprs[id];
+    // A sign or an old marker does not change the kind of a literal.
+    auto literal = [&] {
+        auto *part = &e;
+        while (part->kind == Expr::Old ||
+               (part->kind == Expr::Unary && (part->op.text == "+" || part->op.text == "-")))
+            part = &tree.exprs[part->args.front()];
+        return part->kind == Expr::Literal || literal_only(id);
+    };
     if (source == void_type)
         d.report(D::err_void_value, e.span, {text(id)});
-    else if (e.kind == Expr::Literal && s.numeric() && t.numeric() && s.kind != t.kind)
+    else if (s.numeric() && t.numeric() && s.kind != t.kind && literal())
         type_error(D::err_literal_kind, id, destination,
                    {s.kind == Kind::Integer ? "integer" : "floating", t.name});
     else if (s.pointer() && t.pointer())
@@ -132,6 +140,32 @@ void Checker::transfer(ExprId id, TypeId dest, bool base) {
     convert(id, dest);
     consume(id, base);
 }
+SymbolId Program::direct_root(ExprId id) const {
+    while (expr(id).op == Op::Field && !expr(id).arrow) {
+        id = tree.exprs[id].args.front();
+        if (types[expr(id).type].is_union)
+            return {};
+    }
+    auto &h = expr(id);
+    return h.op == Op::Variable && symbols[h.symbol].tracked() ? h.symbol : SymbolId{};
+}
+
+// A borrowed receiver owns no cleanup here, but its writable fields
+// can be moved and restored within this method.
+SymbolId Checker::lifetime_target(ExprId target, D error) {
+    expression(target);
+    if (d.stopped())
+        return {};
+    auto root = p.direct_root(target);
+    auto &place = p.expr(target);
+    if (root && place.writable && (place.op == Op::Field || !symbols[root].borrowed()))
+        return root;
+    auto &msg = d.report(error, where(target));
+    if (auto sym = p.expr(target).symbol)
+        msg.note(D::note_declaration, symbols[sym].span, {symbols[sym].name});
+    return {};
+}
+
 void Checker::writable(ExprId id, std::string_view action) {
     auto &h = p.expr(id);
     if (!h.place)
@@ -212,6 +246,7 @@ TypeId Checker::symbol(ExprId id, TypeId expected, bool callee) {
         h.place = true;
         h.writable = s.mut;
         h.volatile_ = s.volatile_;
+        h.unaligned = s.under_aligned;
         h.exact = !s.borrowed() || !t.inheritable;
         if (s.tracked() && !s.borrowed())
             h.root = sym;
@@ -298,11 +333,7 @@ TypeId Checker::member(ExprId id, bool callee) {
                          {!can_write ? text(base) : types[actual].name});
         }
         h.dispatch = field.slot >= 0 && !exact;
-        bool in_lifecycle = function && symbols[function].owner == actual &&
-                            tree.exprs[base].op.text == "self" &&
-                            (p.definition(function).kind == syntax::Decl::Constructor ||
-                             p.definition(function).kind == syntax::Decl::Drop);
-        if (field.attrs.abstract && (!h.dispatch || in_lifecycle))
+        if (field.attrs.abstract && !h.dispatch)
             d.report(D::err_abstract_call, last.span, {field.name, types[lookup_type].name});
     } else {
         if (e.path.parts.size() > 1)
@@ -373,6 +404,8 @@ TypeId Checker::array_literal(ExprId id, TypeId expected) {
         };
         for (auto child : e.args)
             merge(tree.exprs[child].kind == Expr::Array ? expression(child) : hint(child));
+        if (!element)
+            element = default_type(e.args, UseDefault::Bind);
         if (!element) {
             for (auto child : e.args) {
                 auto &node = tree.exprs[child];
@@ -408,8 +441,6 @@ TypeId Checker::expression(ExprId id, TypeId expected, bool callee) {
     auto &h = p.expr(id);
     if (h.checked)
         return h.type;
-    if (old_checked.empty())
-        old_checked.resize(p.exprs.size());
     if (!old_checked[id.index])
         check_old(id, {}, {});
     if (d.stopped())
@@ -420,23 +451,11 @@ TypeId Checker::expression(ExprId id, TypeId expected, bool callee) {
         d.report(D::err_nesting_limit, e.span, {"expression", "384"});
         return error_type;
     }
-    if (auto number = exact(id)) {
-        auto t = expected;
-        if (types[t].kind != Kind::Integer) {
-            if (h.symbol)
-                t = symbols[h.symbol].type;
-            else
-                t = number->fits(32, true)   ? i32_type
-                    : number->fits(64, true) ? builtin(Builtin::I64)
-                                             : builtin(Builtin::U64);
-        }
-        if (!number->fits(types[t].size * 8, types[t].is_signed)) {
-            type_error(D::err_literal_range, id, expected, {number->str(), types[t].name});
-            return error_type;
-        }
-        mark_exact(id, t);
-        return t;
-    }
+    // An old marker used on its own still supplies a place, as in &(old 1).
+    if (e.kind != Expr::Old && literal_only(id))
+        return number(id, expected);
+    if (d.stopped())
+        return error_type;
     switch (e.kind) {
     case Expr::Symbol:
         h.type = symbol(id, expected, callee);

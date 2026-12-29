@@ -15,6 +15,15 @@ Span closing_brace(Span block) {
 Instruction &Builder::emit(Code code, Span site, PlaceId dest, PlaceId a, PlaceId b) {
     if (!open())
         current = block(); // e.g. an operand after a call returning never
+    // Split only parts whose automatic cleanup can change independently.
+    if (code == Code::Relocate || code == Code::DropIfActive || code == Code::Drop ||
+        code == Code::SetActive || code == Code::Deactivate) {
+        auto id = code == Code::Relocate ? a : dest;
+        while (id && body.places[id].parent && !tracked(id)) {
+            body.places[id].tracked = true;
+            id = body.places[id].parent;
+        }
+    }
     return body.blocks[current].instructions.emplace_back(Instruction{code, site, dest, a, b});
 }
 void Builder::end(Terminator term) {
@@ -24,8 +33,8 @@ void Builder::end(Terminator term) {
 void Builder::jump(BlockId target, Span span, unsigned unroll) {
     end({End::Jump, span, {}, target, {}, 0, unroll});
 }
-void Builder::branch(PlaceId cond, BlockId yes, BlockId no, Span span, int hint) {
-    end({End::Branch, span, cond, yes, no, hint});
+void Builder::branch(PlaceId cond, BlockId yes, BlockId no, Span span, ExprId selector, int hint) {
+    end({End::Branch, span, cond, yes, no, hint, 0, selector});
 }
 PlaceId Builder::add(TypeId t, Storage kind, Span span, SymbolId sym, bool tracked) {
     auto id = body.places.add({t, kind, span, sym, types[t].align, tracked});
@@ -36,6 +45,9 @@ PlaceId Builder::add(TypeId t, Storage kind, Span span, SymbolId sym, bool track
 PlaceId Builder::local(SymbolId sym, Storage storage) {
     auto &s = p.symbols[sym];
     auto id = add(s.type, storage, s.span, sym, !s.borrowed());
+    // A borrowed receiver has a state too. Its caller owns the cleanup.
+    if (s.borrowed() && types[s.type].advanced)
+        body.places[id].tracked = true;
     body.places[id].align = std::max(s.alignment, types[s.type].align);
     body.places[id].fixed_once = s.attrs.noinit && !s.mut;
     body.bindings.emplace(sym, id);
@@ -47,11 +59,11 @@ PlaceId Builder::temporary(TypeId t, Span span, bool owned) {
     return add(t, Storage::Temporary, span, {}, owned && types[t].advanced);
 }
 void Builder::activate(PlaceId id, Span site) {
-    if (tracked(id))
+    if (direct(id))
         emit(Code::Activate, site, id);
 }
 void Builder::end_lifetime(PlaceId id, Span site) {
-    if (tracked(id))
+    if (direct(id))
         emit(Code::Deactivate, site, id);
 }
 void Builder::clean(PlaceId id, Span site) {
@@ -68,24 +80,17 @@ void Builder::exit_scopes(size_t keep, Span site, PlaceId exclude) {
                 clean(*it, site);
     }
 }
-void Builder::precompute(ExprId id) {
-    auto &e = tree.exprs[id];
-    if (e.kind == syntax::Expr::Old) {
-        auto slot = temporary(p.expr(id).type, e.span, true);
-        build(e.args[0], slot);
-        activate(slot, e.span);
-        if (tracked(slot))
-            temporaries.push_back(slot);
-        saved[id] = slot;
-        return;
-    }
-    for (auto arg : e.args)
-        precompute(arg);
-}
 void Builder::begin_expression(ExprId id) {
     if (!temporaries.empty() || !saved.empty())
         throw CompilerError("MIR", "nested full expression", span(id));
-    precompute(id);
+    p.each_old(id, [&](ExprId marker, ExprId operand) {
+        auto slot = temporary(p.expr(marker).type, span(marker), true);
+        build(operand, slot);
+        activate(slot, span(marker));
+        if (tracked(slot))
+            temporaries.push_back(slot);
+        saved[marker] = slot;
+    });
 }
 void Builder::finish_expression(Span where) {
     for (auto i = temporaries.rbegin(); i != temporaries.rend(); ++i)
@@ -103,6 +108,8 @@ PlaceId Builder::condition(ExprId id) {
 void Builder::statement(StmtId id) {
     auto &s = tree.statements[id];
     auto &h = p.stmt(id);
+    const auto extent = body.statements.size();
+    body.statements.push_back({id, current, {}, {}});
     switch (s.kind) {
     case Stmt::Block: {
         scopes.emplace_back();
@@ -178,14 +185,18 @@ void Builder::statement(StmtId id) {
         handle_return(id);
         break;
     case Stmt::Drop: {
-        auto root = body.bindings.at(h.symbol);
-        emit(Code::Use, s.root.span, root).text = "drop";
-        emit(Code::Drop, s.span, root);
+        auto target = place(s.expr, true);
+        if (types[type(target)].advanced) {
+            emit(Code::Use, span(s.expr), target).text = "drop";
+            emit(Code::Drop, s.span, target);
+        }
         break;
     }
     case Stmt::Error:
         throw CompilerError("MIR", "invalid syntax reached lowering", s.span);
     }
+    if (open())
+        body.statements[extent].end = current;
 }
 
 void Builder::handle_if(StmtId id) {
@@ -196,7 +207,7 @@ void Builder::handle_if(StmtId id) {
     int hint = h.attrs.likely || h.else_attrs.unlikely   ? 1
                : h.attrs.unlikely || h.else_attrs.likely ? -1
                                                          : 0;
-    branch(cond, yes, no, span(s.expr), hint);
+    branch(cond, yes, no, span(s.expr), s.expr, hint);
     current = yes;
     statement(s.body);
     jump(merge, closing_brace(tree.statements[s.body].span));
@@ -214,6 +225,7 @@ void Builder::handle_switch(StmtId id) {
     auto selector = condition(s.expr);
     auto join = block();
     Terminator dispatch{End::Switch, s.span.through(span(s.expr)), selector};
+    dispatch.selector = s.expr;
     for (auto &arm : arms) {
         int hint = arm.attrs.likely ? 1 : arm.attrs.unlikely ? -1 : 0;
         if (arm.values.empty()) {
@@ -237,6 +249,7 @@ void Builder::handle_loop(StmtId id) {
     auto &s = tree.statements[id];
     auto &attrs = p.stmt(id).attrs;
     auto header = block(), body_block = block(), update = block(), exit = block();
+    body.statements.back().update = update;
     scopes.emplace_back();
     if (s.init)
         statement(s.init);
@@ -245,7 +258,10 @@ void Builder::handle_loop(StmtId id) {
     current = header;
     if (s.expr) {
         auto v = condition(s.expr);
-        branch(v, body_block, exit, span(s.expr), attrs.likely ? 1 : attrs.unlikely ? -1 : 0);
+        branch(v, body_block, exit, span(s.expr), s.expr,
+               attrs.likely     ? 1
+               : attrs.unlikely ? -1
+                                : 0);
     } else
         jump(body_block, head);
     loops.push_back({exit, update, scopes.size(), id});
@@ -271,7 +287,7 @@ void Builder::handle_return(StmtId id) {
     PlaceId exclude;
     if (marked) {
         exclude = body.bindings.at(marked);
-        emit(Code::Use, s.span, exclude).text = "return";
+        emit(Code::Observe, s.span, exclude).text = "return";
         end_lifetime(exclude, s.span);
     } else if (s.expr) {
         begin_expression(s.expr);
@@ -326,6 +342,15 @@ Body Builder::function(SymbolId id) {
                 end({End::Fallthrough, decl.span});
         }
     }
+    if (f.borrowed() && tracked(body.params.front()))
+        for (uint32_t i = 0; i < body.blocks.size(); ++i) {
+            auto &bb = body.blocks[BlockId{i}];
+            if (bb.end.kind == End::Return) {
+                auto &use = bb.instructions.emplace_back(
+                    Instruction{Code::Observe, bb.end.span, body.params.front()});
+                use.text = decl.kind == syntax::Decl::Drop ? "destroy" : "return with";
+            }
+        }
     return std::move(body);
 }
 
@@ -369,6 +394,8 @@ Unit lower(Program &p, const Sources &sources, Diagnostics &diags, std::stop_tok
         verify(body, p);
         elaborate(body, p);
         verify(body, p);
+        if (!check_lifetimes(body, p, sources, diags, cancel))
+            return false;
         result.bodies.push_back(std::move(body));
         return true;
     };

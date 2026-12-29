@@ -39,18 +39,17 @@ fn renew<T: auto>(holder: mut Holder<T>*, flag: bool) -> void {
   That is [err-nonrelocatable](../huc0/diagnostics.md#err-nonrelocatable).
 
 ```text
-warning [warn-old-move]
-  moving 'holder->item' may leave it empty at assignment cleanup
-note [note-cleanup] 'holder->item' is scheduled for cleanup here
+error [err-empty-slot]
+  cannot destroy 'holder->item' because a required value is missing
+note [note-moved] 'holder->item' was moved here
 note [note-specialization] while preparing 'renew<Buffer>'
 ```
 
-That warning can appear even if the runtime flag will be false.
-During compiler execution, only a true flag takes this path and gives
-[err-eval-empty-drop](#err-eval-empty-drop). Disabling the warning
-does not disable that check. The
+[err-empty-slot](../huc0/diagnostics.md#err-empty-slot) applies when the
+operation is reachable in the prepared body. The
 [example](huc1-specification.md#58-runtime-checks-and-compiler-execution)
-shows a repair with `if1`.
+repairs the pointer case. Direct fields of `self` use ordinary assignment
+for both categories.
 
 ## Shared diagnostics
 
@@ -77,15 +76,15 @@ Apply the
 [shared bit and offset checks](../huc0/diagnostics.md#bit-reinterpretation-and-field-offsets)
 after substitution. For `bit_as` report both types and target sizes.
 Preserve the source and insertion origin of each `offset_of`
-component. If lookup waits for a HUC layout, report a missing
-field at the first invalid name in the original path.
+component. Report a missing field at the first invalid name in the
+original path.
 
 Apply the [union checks](../huc0/diagnostics.md#native-unions)
 and [constant initializer checks](../huc0/diagnostics.md#constant-initializers)
 after substitution. Show the request or insertion that supplied
-the failing operation or operand. For a selected global, apply
-the same errors and
-[warn-startup-undefined](../huc0/diagnostics.md#warn-startup-undefined)
+the failing operation or operand. For a selected global or function,
+apply the same errors and
+[warn-undefined-operation](../huc0/diagnostics.md#warn-undefined-operation)
 as in standalone HUC0. For ordinary code executed by the compiler
 use the [evaluator errors](#operations-in-the-evaluator) only on
 the path taken.
@@ -99,14 +98,9 @@ site. Keep separate specializations and insertion sites distinct.
 
 | Diagnostic | What to check |
 |---|---|
-| [warn-read-after-drop](../huc0/diagnostics.md#warn-read-after-drop) | Does the right side need the old field? |
-| [warn-init-at-read](../huc0/diagnostics.md#warn-init-at-read) | Does the initializer still read the ended value? |
-| [warn-take-after-drop](../huc0/diagnostics.md#warn-take-after-drop) | Can destination cleanup invalidate the source? |
 | [warn-self-address](../huc0/diagnostics.md#warn-self-address) | Can the object move after publishing its address? |
 | [warn-result-alias](../huc0/diagnostics.md#warn-result-alias) | Does the call receive another path to its reserved result? |
-| [warn-old-move](../huc0/diagnostics.md#warn-old-move) | Did a marked operand empty the field that assignment will destroy? |
 | [warn-global-order](../huc0/diagnostics.md#warn-global-order) | Can a direct call use a later global too early? |
-| [warn-empty-cleanup](../huc0/diagnostics.md#warn-empty-cleanup) | Did an earlier destruction or extraction leave cleanup due? |
 | [warn-byte-slot](../huc0/diagnostics.md#warn-byte-slot) | Does this specialization's size and alignment fit? |
 | [warn-return-local-address](../huc0/diagnostics.md#warn-return-local-address) | Does the returned pointer point into this call's storage? |
 
@@ -292,8 +286,9 @@ state. The item cannot be public.
 
 > '{name}' does not survive into this deferred body
 
-A method captures an enclosing type or impl block's `let1`, or a module
-phase-loop counter. Pass it explicitly or make it a supported module binding.
+A method or a field default captures an enclosing type or impl block's
+`let1`, or a module phase-loop counter. Pass it explicitly or make it a
+supported module binding.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
@@ -777,13 +772,11 @@ needs more type information.
 
 ### err-auto-field
 
-> inferring field '{field}' requires the unfinished layout of '{type}'
+> field '{field}' needs a written type without 'auto'
 
-A field's type must be available while the containing structure is
-incomplete. Even if the type can be inferred as `usize`, a field default
-cannot measure its own structure. Use an `init` entry for that query.
-
-**Notes** [note-dependency](#note-dependency)
+The layout needs the type of every field before the field defaults are
+checked. Write `Text[3]` in place of `Text[auto]`. A local, a `let1` and a
+global can use `auto`.
 
 ### err-array-length
 
@@ -1163,7 +1156,8 @@ in an `if1` condition or an `@` argument. Use `source_line()` or
 > {operation} overflows '{type}' during compiler execution
 
 Signed arithmetic exceeds the target type's range, for example adding
-one to the maximum `i32`. Also report this at an executed
+one to the maximum `i32`. This includes `/` and `%` when the quotient does
+not fit, as in `-128i8 % -1i8`. Also report this at an executed
 [floating-to-integer conversion](../huc0/huc0-specification.md#55-casts)
 if the operand is nonfinite or its truncated value is out of range.
 For example, `as<u8>(255.99)` yields 255 and `as<u8>(256.0)` fails.
@@ -1177,7 +1171,7 @@ the low bits.
 > zero divisor in integer '{operator}' during compiler execution
 
 Integer division or remainder encounters a computed zero divisor. For a
-literal-only failure see
+divisor made only of literals see
 [err-literal-division](../huc0/diagnostics.md#err-literal-division).
 
 **Notes** [note-evaluation](#note-evaluation)
@@ -1349,15 +1343,14 @@ In the [union owner](../huc0/huc0-specification.md#412-native-unions),
 the union empty. Diagnose the executed `drop_at` in `Value.drop` and
 point back to the store, even with warnings disabled.
 
-For `self.buffer = grow(old self.buffer);` the error occurs before
-`grow` runs. When an earlier call rebuilds the field before cleanup,
-destroy that value normally. For a repair see
-[warn-old-move](../huc0/diagnostics.md#warn-old-move).
+The static check can lose track of an alias. If the evaluator executes
+a second destruction through that alias, report both locations.
+Direct moves from `self.buffer` cancel the field's cleanup.
 
 ```text
 error [err-eval-empty-drop]
-  cannot destroy 'self.buffer' because its slot is empty
-note [note-moved] 'self.buffer' was moved here
+  cannot destroy '*slot' because its slot is empty
+note [note-moved] '*slot' was moved here
 note [note-evaluation] while evaluating 'renew()'
 ```
 
@@ -1461,10 +1454,13 @@ zero-length allocation.
 
 ### err-eval-live-slot
 
-> cannot deallocate storage while element {index} is live
+> cannot deallocate storage while element {index} contains a live Advanced
+> value
 
-A compiler allocation still contains a live value. A copied Basic element
-remains live too. End each such slot before `meta::deallocate`.
+A compiler allocation still holds an Advanced value, possibly inside
+a union or byte buffer. Transfer or destroy it before release.
+Clearing its cleanup flag leaves it live. Basic lifetimes end when
+the block is released.
 
 **Notes** [note-allocation](#note-allocation),
 [note-evaluation](#note-evaluation)

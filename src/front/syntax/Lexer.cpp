@@ -239,6 +239,13 @@ int precedence(std::string_view s) {
 #undef HUC_OPERATOR
     return 0;
 }
+bool Expr::comparison() const {
+    auto level = precedence(op.text);
+    return kind == Binary && (level == 8 || level == 9);
+}
+bool Expr::arithmetic() const {
+    return kind == Binary && precedence(op.text) > 4 && !comparison();
+}
 
 Number parse_number(std::string_view raw) {
     Number n;

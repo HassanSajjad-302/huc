@@ -18,6 +18,15 @@ struct Width {
     fn init(&mut self, n: u8) : value = 8 {}
     fn init(&mut self, n: u16) : value = 16 {}
 }
+struct [base] Window { fn [fieldwise] init(&mut self); }
+struct [base] Dial : Window { fn [fieldwise] init(&mut self); }
+struct Deep : Dial { fn [fieldwise] init(&mut self); }
+struct Near {
+    let value: i32;
+    fn init(&mut self, dial: Dial*) : value = 1 {}
+    fn init(&mut self, window: mut Window*) : value = 2 {}
+    fn init(&mut self, window: Window*) : value = 3 {}
+}
 fn main() -> i32 {
     if (V(1).value != 2 || V(1u8).value != 1) { return 1; }
     if (V(200 + 100).value != 2) { return 2; }
@@ -28,5 +37,10 @@ fn main() -> i32 {
     if (V([1u8, 300]).value != 6) { return 9; }
     if (Width(1 << 8).value != 16) { return 7; }
     if (Byte(old 255 + 1 - 4).number != 252) { return 8; }
+    // The nearer base wins, also without `mut`. For one base, `mut` stays.
+    let mut deep: Deep = Deep();
+    if (Near(&deep).value != 1) { return 10; }
+    if (Near(as<mut Window*>(&deep)).value != 2) { return 11; }
+    if (Near(as<Window*>(&deep)).value != 3) { return 12; }
     return 0;
 }

@@ -12,6 +12,7 @@
 
 namespace huc::foreign {
 std::string configuration_key(clang::CompilerInstance &ci);
+std::string link_name(const clang::NamedDecl *);
 struct Fact {
     const clang::NamedDecl *decl;
     clang::QualType type;
@@ -66,11 +67,20 @@ struct Session::Impl {
     std::vector<const clang::NamedDecl *> raw_decls;
     std::vector<Span> asm_locations;
     std::map<std::string, CppType, std::less<>> record_definitions;
+    // External linkage is shared by all C units, even across private imports.
+    struct Linkage {
+        enum Kind { Object, ThreadLocal, Function } kind;
+        Span first, conflict;
+        bool optional = true;
+        bool alias = false;
+    };
+    std::map<std::string, Linkage, std::less<>> linkage;
 
     Impl(Sources &, Diagnostics &, Options);
     UnitState &unit(UnitId id) const { return *units.at(id.index); }
     TypeId convert(UnitState &u, clang::QualType type);
     bool build(UnitState &u);
+    void record_linkage(UnitState &);
     void file(const std::string &path, llvm::StringRef text);
     std::vector<UnitId> imports(const UnitState &unit) const;
 };

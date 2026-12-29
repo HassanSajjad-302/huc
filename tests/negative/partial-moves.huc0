@@ -1,0 +1,61 @@
+module negative.partial_moves;
+struct Item {
+    let n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+fn consume(x: Item) -> void {}
+struct Inner {
+    let mut left: Item;
+    let mut right: Item;
+    fn drop(&mut self) -> void {}
+    fn build(&self) -> Item { return Item(2); }
+    fn put(&mut self, x: Item) -> void {}
+    fn good(&mut self) -> void { self.left = (old self.build()); }
+    fn bad(&mut self) -> void { self.left = self.build(); } //~ err-partial-object
+    fn leak(&mut self) -> Item { return self.left; } //~ err-partial-object
+}
+struct Box {
+    let mut inner: Inner;
+    let mut last: Item;
+}
+fn all(inner: Inner) -> void {}
+fn both(inner: Inner*, left: Item) -> void {}
+fn reverse(left: Item, inner: Inner*) -> void {}
+fn side(right: Item*, left: Item) -> void {}
+fn inspect(x: Item*) -> i32 { return x->n; }
+fn value(n: i32, item: Item) -> void {}
+fn paths(mut box: Box) -> void {
+    box.inner.put(box.inner.left);                     //~ err-receiver-moved
+    both(&box.inner, box.inner.left);                 //~ err-argument-address
+    reverse(box.inner.left, (old &box.inner));        //~ err-argument-address
+    side(&box.inner.right, box.inner.left);
+    box.inner.left = Item(1);
+    value(inspect(&box.inner.left), box.inner.left);
+    box.inner.left = Item(2);
+}
+fn maybe(mut box: Box, whole: bool, part: bool) -> void {
+    if (whole) { all(box.inner); }
+    else if (part) { consume(box.inner.left); }
+    return;                                          //~ err-partial-object
+    box.[active] = false;
+}
+fn not_present(mut box: Box, b: bool) -> void {
+    if (b) { all(box.inner); }
+    drop box.inner.left;                             //~ err-inactive-root
+    box.inner.left.[active] = true;                   //~ err-inactive-root
+    box.inner.left = Item(3);                        //~ err-inactive-root
+}
+fn pointer(p: mut Box*, mut xs: Item[2]) -> void {
+    drop p->inner.left;                              //~ err-drop-target
+    drop xs[0];                                     //~ err-drop-target
+    xs[0].[active] = false;                          //~ err-active-target
+    p->inner.left.[active] = false;                   //~ err-active-target
+}
+struct [base] Base {
+    let mut item: Item;
+    fn drop(&mut self) -> void {}
+}
+struct Derived : Base { let mut another: Item; }
+fn base(mut x: Derived) -> void { consume(x.item); }  //~ err-partial-object
+fn other(mut x: Derived) -> void { consume(x.another); }

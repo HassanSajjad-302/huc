@@ -1,4 +1,5 @@
 #include "huc/front/Mir.h"
+#include <algorithm>
 #include <bit>
 #include <deque>
 #include <set>
@@ -20,6 +21,18 @@ void verify_cleanup(const Body &body, const Program &p) {
     std::vector<bool> reached(body.blocks.size());
     std::deque<BlockId> queue{{0}};
     seen[0].assign(body.places.size(), Outside);
+    // Reconstruct part lifetimes from final instructions, including the
+    // untouched siblings that have no state slot in the cleanup pass.
+    auto set = [&](auto &&self, auto &state, PlaceId place, unsigned char status) -> void {
+        state[place.index] = status;
+        if (auto parts = body.parts.find(place); parts != body.parts.end())
+            for (auto [_, child] : parts->second)
+                self(self, state, child, status == Active ? Active : 0);
+    };
+    // The storage of a borrowed receiver belongs to the caller.
+    for (auto id : body.params)
+        if (body.places[id].storage == Storage::Receiver)
+            set(set, seen[0], id, Empty);
     reached[0] = true;
     while (!queue.empty()) {
         auto id = queue.front();
@@ -40,37 +53,78 @@ void verify_cleanup(const Body &body, const Program &p) {
                 ins.code != Code::Deactivate)
                 available(ins.dest);
             auto key = ins.code == Code::Relocate ? ins.left : ins.dest;
-            if (!key || !body.places[key].tracked)
+            if (!key)
                 continue;
             auto &slot = body.places[key];
-            auto &v = state[key.index];
+            if (!slot.tracked && !slot.parent)
+                continue;
+            auto v = state[key.index];
+            auto whole = [&](auto &&self, PlaceId parent) -> void {
+                if (auto it = body.parts.find(parent); it != body.parts.end())
+                    for (auto [_, child] : it->second) {
+                        require(state[child.index] == Active, ins.span, "use of a partial value");
+                        self(self, child);
+                    }
+            };
             switch (ins.code) {
             case Code::Use:
+            case Code::Observe:
+            case Code::Select:
                 require(v == Active, ins.span, "use without a live root");
+                if (ins.code != Code::Select)
+                    whole(whole, key);
                 break;
             case Code::Activate:
-                v = Active;
+                set(set, state, key, Active);
                 break;
             case Code::Drop:
             case Code::Relocate:
-                require(v == Active, ins.span, "destruction or relocation without a live root");
-                v = Empty;
+            case Code::GuardedDrop: {
+                if (ins.code == Code::GuardedDrop)
+                    require(!ins.guards.empty(), ins.span, "missing cleanup flag");
+                size_t guards = ins.guards.size();
+                for (auto path = key; path; path = body.places[path].parent) {
+                    if (guards && ins.guards[guards - 1] == path) {
+                        require(body.places[path].flag, ins.span, "missing cleanup flag");
+                        --guards;
+                    } else if (state[path.index])
+                        require(state[path.index] == Active, ins.span,
+                                "destruction or relocation without a live root");
+                }
+                require(!guards, ins.span, "unrelated cleanup flag");
+                if (v & Active)
+                    whole(whole, key);
+                set(set, state, key, Empty);
                 break;
-            case Code::GuardedDrop:
-                require(slot.flag, ins.span, "missing cleanup flag");
-                v = Empty;
+            }
+            case Code::EndParts: {
+                auto &t = p.types[slot.type];
+                require(!t.drop, ins.span, "partial cleanup skipped user drop");
+                auto parts = body.parts.find(key);
+                auto ended = [&](SymbolId field) {
+                    require(parts != body.parts.end() && parts->second.contains(field) &&
+                                !(state[parts->second.at(field).index] & Active),
+                            ins.span, "missing field cleanup");
+                };
+                for (auto field : t.fields)
+                    if (p.types[p.symbols[field].type].advanced)
+                        ended(field);
+                if (t.base && p.types[t.base].advanced)
+                    ended({});
+                set(set, state, key, Empty);
                 break;
+            }
             case Code::Live:
                 require(v == Outside, ins.span, "storage already live");
-                v = Empty;
+                set(set, state, key, Empty);
                 break;
             case Code::Dead:
                 require(!(v & Active) || !p.types[slot.type].advanced, ins.span,
                         "cleanup omitted at a lifetime boundary");
-                v = Outside;
+                set(set, state, key, Outside);
                 break;
             case Code::Deactivate:
-                v = Empty;
+                set(set, state, key, Empty);
                 break;
             default:
                 break;
@@ -79,8 +133,15 @@ void verify_cleanup(const Body &body, const Program &p) {
         if (bb.end.kind == End::Return) {
             for (uint32_t j = 0; j < state.size(); ++j) {
                 auto &slot = body.places[PlaceId{j}];
-                if (slot.tracked && p.types[slot.type].advanced)
-                    require(!(state[j] & Active), bb.end.span, "missing cleanup at return");
+                if (slot.tracked && p.types[slot.type].advanced) {
+                    auto root = PlaceId{j};
+                    while (body.places[root].parent)
+                        root = body.places[root].parent;
+                    if (body.places[root].storage == Storage::Receiver)
+                        require(state[j] == Active, bb.end.span, "partial receiver at return");
+                    else
+                        require(!(state[j] & Active), bb.end.span, "missing cleanup at return");
+                }
             }
         }
         bb.end.each_successor([&](BlockId to) {
@@ -148,6 +209,9 @@ void verify_op(const Instruction &op, const Body &body, const Program &p) {
     auto dest = type(op.dest);
     auto &t = p.types[dest];
     switch (op.code) {
+    case Code::CommitCopy:
+        require(t.aggregate(), op.span, "snapshot of a non-aggregate");
+        [[fallthrough]];
     case Code::Copy:
     case Code::Relocate:
         require(type(op.left) == dest, op.span, "transfer type mismatch");
@@ -218,10 +282,13 @@ void verify_op(const Instruction &op, const Body &body, const Program &p) {
     case Code::Live:
     case Code::Dead:
     case Code::Use:
+    case Code::Select:
+    case Code::EndParts:
     case Code::SetActive:
     case Code::DropIfActive:
     case Code::GuardedDrop:
-        require(body.places[op.dest].tracked, op.span, "expected a tracked root");
+        require(body.places[op.dest].tracked || body.places[op.dest].parent, op.span,
+                "expected a tracked root or direct field");
         break;
     default:
         break;
@@ -229,11 +296,12 @@ void verify_op(const Instruction &op, const Body &body, const Program &p) {
 }
 
 constexpr const char *names[] = {
-    "live",       "use",        "conflict",  "begin_store",    "check_owner",   "activate",
-    "deactivate", "set_active", "dead",      "drop_if_active", "drop",          "guarded_drop",
-    "relocate",   "copy",       "const",     "string",         "function",      "zero",
-    "unary",      "binary",     "convert",   "address",        "deref",         "field",
-    "index",      "call",       "set_table", "read_table",     "restore_table", "bit_as"};
+    "live",       "use",        "conflict",   "begin_store",    "check_owner",   "activate",
+    "deactivate", "set_active", "dead",       "drop_if_active", "drop",          "guarded_drop",
+    "relocate",   "copy",       "const",      "string",         "function",      "zero",
+    "unary",      "binary",     "convert",    "address",        "deref",         "field",
+    "index",      "call",       "set_table",  "read_table",     "restore_table", "bit_as",
+    "select",     "end_parts",  "begin_init", "observe",        "commit_copy"};
 constexpr const char *ends[] = {"open",        "goto",        "branch", "return",
                                 "unreachable", "fallthrough", "switch"};
 } // namespace
@@ -247,9 +315,31 @@ void verify(const Body &body, const Program &p) {
             require(body.stage == Stage::Final && slot.tracked && p.types[slot.type].advanced,
                     slot.origin, "invalid active flag");
     }
+    for (auto &[owner, parts] : body.parts) {
+        require(owner.index < body.places.size(), body.span, "invalid field owner");
+        auto type = body.places[owner].type;
+        for (auto [field, child] : parts) {
+            require(child.index < body.places.size() && owner.index < child.index, body.span,
+                    "invalid field path");
+            auto &place = body.places[child];
+            require(place.parent == owner && place.symbol == field &&
+                        place.storage == Storage::Projection,
+                    place.origin, "wrong field owner");
+            if (field)
+                require(field.index < p.symbols.size() && p.symbols[field].owner == type &&
+                            p.symbols[field].type == place.type,
+                        place.origin, "wrong field type");
+            else
+                require(place.type == p.types[type].base, place.origin, "wrong base type");
+        }
+    }
     for (auto &block : body.blocks) {
         auto &end = block.end;
         require(end.kind != End::Open, end.span, "unterminated block");
+        if (end.selector)
+            require((end.kind == End::Branch || end.kind == End::Switch) &&
+                        end.selector.index < p.exprs.size() && p.expr(end.selector).checked,
+                    end.span, "invalid source selector");
         if (end.kind == End::Jump || end.kind == End::Branch)
             require(end.yes.index < body.blocks.size(), end.span, "invalid successor");
         if (end.kind == End::Branch)
@@ -287,11 +377,22 @@ void verify(const Body &body, const Program &p) {
             for (auto place : {op.dest, op.left, op.right})
                 if (place)
                     require(place.index < body.places.size(), op.span, "invalid place");
+            if (op.code != Code::GuardedDrop)
+                require(op.guards.empty(), op.span, "unexpected cleanup guards");
+            if (op.code == Code::CommitCopy) {
+                auto i = &op - block.instructions.data();
+                require(i >= 2 && block.instructions[i - 2].code == Code::Observe &&
+                            block.instructions[i - 2].dest == op.left &&
+                            block.instructions[i - 1].code == Code::BeginInit &&
+                            block.instructions[i - 1].dest == op.dest,
+                        op.span, "unpaired Basic copy");
+            }
             if (body.stage == Stage::Final)
                 require(op.code != Code::SetActive && op.code != Code::DropIfActive, op.span,
                         "unelaborated cleanup");
             else
-                require(op.code != Code::GuardedDrop, op.span, "premature cleanup guard");
+                require(op.code != Code::GuardedDrop && op.code != Code::EndParts, op.span,
+                        "premature cleanup elaboration");
             if (body.stage == Stage::Built || block.reachable)
                 verify_op(op, body, p);
         }
@@ -315,6 +416,8 @@ std::string Body::dump(const Program &p) const {
         out << "  %" << i++ << " : " << p.types[slot.type].name;
         if (slot.symbol)
             out << ' ' << p.symbols[slot.symbol].name;
+        if (slot.parent)
+            out << " of %" << slot.parent.index;
         if (slot.flag)
             out << " +active_flag";
         out << '\n';
@@ -339,6 +442,11 @@ std::string Body::dump(const Program &p) const {
                 out << ' ' << json_quote(op.text);
             for (auto arg : op.args)
                 format(arg);
+            if (!op.guards.empty()) {
+                out << " if";
+                for (auto guard : op.guards)
+                    format(guard);
+            }
             out << '\n';
         }
         out << "  " << ends[static_cast<int>(b.end.kind)];

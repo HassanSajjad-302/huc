@@ -7,6 +7,7 @@
 #include <thread>
 
 namespace test {
+int lifetime_batch();
 std::vector<Case> &cases() {
     static std::vector<Case> list;
     return list;
@@ -26,6 +27,8 @@ Directory::~Directory() {
 // One process exercises reentrancy of all libraries. No worker changes the
 // current directory, compiler options, or other process-wide state.
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--lifetime-batch")
+        return test::lifetime_batch();
     std::string filter, skip;
     unsigned jobs = std::clamp(std::thread::hardware_concurrency(), 1u, 8u), repeat = 1;
     for (int i = 1; i < argc; ++i) {

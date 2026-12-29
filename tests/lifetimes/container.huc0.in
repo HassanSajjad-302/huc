@@ -1,0 +1,19 @@
+module test;
+extern "C" {
+#include <stdlib.h>
+#include <string.h>
+}
+let mut live: i32 = 0;
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn copy(&self) -> Item { return Item(self.n); }
+    fn drop(&mut self) -> void { self.n = -1; }
+    fn read(&self) -> i32 { return self.n; }
+}
+struct Counted {
+    let mut n: i32;
+    fn init(&mut self, n: i32) : n = n { live += 1; }
+    fn drop(&mut self) -> void { live -= 1; }
+    fn read(&self) -> i32 { return self.n; }
+}

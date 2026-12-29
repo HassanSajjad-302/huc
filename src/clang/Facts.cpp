@@ -103,9 +103,8 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
     auto &ctx = u.ci->getASTContext();
     auto canonical = q.getCanonicalType().getUnqualifiedType();
     auto *t = canonical.getTypePtr();
-    // Keep spelling information through typedefs and callbacks. For
-    // example, size_t has its own HUC type even on systems where the C
-    // canonical type is unsigned long. The ABI still uses canonical types.
+    // Keep the written type through typedefs and callbacks. A typedef can
+    // lower the alignment of a pointee. The ABI still uses canonical types.
     auto *spelling = q.getLocalUnqualifiedType().getTypePtr();
     if (auto entry = u.types.find(spelling); entry != u.types.end())
         return entry->second;
@@ -200,18 +199,9 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
         ty.kind = Kind::Unsigned;
     else if (t->isRealFloatingType())
         ty.kind = Kind::Float;
-    if (ty.kind == Kind::Signed || ty.kind == Kind::Unsigned) {
-        auto *alias = spelling;
-        while (auto *td = llvm::dyn_cast<TypedefType>(alias)) {
-            auto name = td->getDecl()->getName();
-            if (name == "size_t" || name == "ptrdiff_t" || name == "ssize_t") {
-                ty.pointer_sized = true;
-                break;
-            }
-            alias = td->desugar().getTypePtr();
-        }
-    }
-    if (ty.kind != Kind::Invalid && !t->isIncompleteType() && !t->isVariablyModifiedType()) {
+    // An array without a length has an alignment, but no size.
+    const bool layout = t->isIncompleteArrayType() || !t->isIncompleteType();
+    if (ty.kind != Kind::Invalid && layout && !t->isVariablyModifiedType()) {
         ty.size = ctx.getTypeSizeInChars(canonical).getQuantity();
         ty.align = ctx.getTypeAlignInChars(canonical).getQuantity();
     }
@@ -288,6 +278,15 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
                 .note(D::note_declaration, loc, {std::string(name)});
         return {};
     }
+    // A static weakref names another symbol and supplies no private
+    // definition. Treating it as static storage can fold a null test away.
+    if (nd->getMostRecentDecl()->hasAttr<WeakRefAttr>()) {
+        if (diagnose)
+            s.diagnostics.report(D::err_unsupported, use, {"C weakref", "direct HUC access"})
+                .explain("use a C helper or declare the target itself weak")
+                .note(D::note_source, loc);
+        return {};
+    }
     auto q = found->type;
     Decl result{Entity::Type, std::string(name), s.convert(*u, q), u->id};
     result.span = identifier(s.sources, *u, nd);
@@ -295,8 +294,9 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
         result.span = loc;
     result.fixed = q.isConstQualified();
     result.is_volatile = q.isVolatileQualified();
+    result.alias = nd->getMostRecentDecl()->hasAttr<AliasAttr>();
     if (auto *fn = llvm::dyn_cast<FunctionDecl>(nd)) {
-        if (!fn->isExternallyVisible() && !fn->hasBody()) {
+        if (!fn->isExternallyVisible() && !fn->hasBody() && !result.alias) {
             if (diagnose)
                 s.diagnostics.report(D::err_c_static_definition, use, {std::string(name)})
                     .note(D::note_declaration, loc, {std::string(name)});
@@ -310,7 +310,22 @@ DeclId Session::lookup(Position pos, std::string_view name, Span use, bool diagn
         result.constant = v->getInitVal().extOrTrunc(64).getZExtValue();
     } else if (auto *var = llvm::dyn_cast<VarDecl>(nd)) {
         result.kind = Entity::Global;
+        result.alignment = u->ci->getASTContext().getDeclAlign(var).getQuantity();
         result.thread_local_storage = var->getTLSKind() != VarDecl::TLS_None;
+    }
+    if ((result.kind == Entity::Function || result.kind == Entity::Global) &&
+        nd->isExternallyVisible()) {
+        result.link_name = link_name(nd);
+        auto &binding = s.linkage.at(result.link_name);
+        if (binding.conflict) {
+            if (diagnose)
+                s.diagnostics.report(D::err_c_conflict, use, {result.link_name, origin.input.name})
+                    .note(D::note_declaration, binding.first, {result.link_name})
+                    .note(D::note_declaration, binding.conflict, {result.link_name});
+            return {};
+        }
+        result.weak = binding.optional;
+        result.alias |= binding.alias;
     }
     auto id = s.decls.add(std::move(result));
     s.raw_decls.push_back(nd);

@@ -1,0 +1,59 @@
+// Swaps and rotations through pointers.
+struct Two {
+    let mut a: ITEM;
+    let mut b: ITEM;
+    fn [fieldwise] init(&mut self, a: ITEM, b: ITEM);
+    fn turn(&mut self) -> void {
+        let mut t: ITEM = self.a;
+        self.a = self.b;
+        self.b = t;
+    }
+    fn turn_at(&mut self) -> void {
+        let p: mut ITEM* = &self.a;
+        let q: mut ITEM* = &self.b;
+        let mut t: ITEM = *p;
+        init_at(p, *q);
+        init_at(q, t);
+    }
+}
+fn swap(p: mut ITEM*, q: mut ITEM*) -> void {
+    let mut t: ITEM = *p;
+    init_at(p, *q);
+    init_at(q, t);
+}
+fn rotate(p: mut ITEM*, q: mut ITEM*, r: mut ITEM*) -> void {
+    let mut t: ITEM = *p;
+    init_at(p, *q);
+    init_at(q, *r);
+    init_at(r, t);
+}
+fn update(p: mut ITEM*) -> void {
+    let next: i32 = p->n + 1;
+    drop_at(p);
+    init_at(p, ITEM(next));
+}
+fn change(p: mut ITEM*, b: bool) -> i32 {
+    if (b) {
+        drop_at(p);
+    }  else {
+        let mut t: ITEM = *p;
+    }
+    init_at(p, ITEM(3));
+    return p->n;
+}
+fn main() -> i32 {
+    {
+        let mut t: Two = Two(ITEM(1), ITEM(2));
+        t.turn();
+        t.turn_at();
+        t.turn();
+        swap(&t.a, &t.b);
+        let mut c: ITEM = ITEM(7);
+        rotate(&t.a, &t.b, &c);
+        update(&c);
+        if (c.read() != 2 || change(&c, true) != 3 || change(&c, false) != 3) {
+            return 2;
+        }
+    }
+    return live;
+}

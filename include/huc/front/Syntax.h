@@ -82,6 +82,12 @@ struct Expr {
     TypeId target;
     TokenKind literal = TokenKind::Invalid;
     bool parenthesized = false;
+    bool short_circuit_binary() const {
+        return kind == Binary && (op.text == "&&" || op.text == "||");
+    }
+    bool shift() const { return kind == Binary && (op.text == "<<" || op.text == ">>"); }
+    bool comparison() const;
+    bool arithmetic() const; // Including the bit operators.
 };
 struct SwitchArm {
     Span span;
@@ -161,6 +167,8 @@ struct File {
     std::vector<Token> tokens;
     std::vector<Span> comments;
     std::vector<DeclId> items;
+    // Half-open range in the shared expression table, in operand-first order.
+    uint32_t expr_begin = 0, expr_end = 0;
 };
 struct Tree {
     Table<TypeId, Type> types;

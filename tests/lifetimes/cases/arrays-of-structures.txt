@@ -1,0 +1,195 @@
+Arrays of structures. A write to one field of `xs[i]` says nothing about another field of `xs[0]`.
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Pair {
+    let mut a: Item;
+    let mut b: Item;
+    let mut count: i32;
+    let mut to: mut Item*;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, count: i32, to: mut Item*);
+}
+struct Two {
+    let mut rows: Pair[2];
+    let mut last: Item;
+    fn [fieldwise] init(&mut self, rows: Pair[2], last: Item);
+}
+fn other() -> void {}
+fn f(p: mut Pair*, all: mut Pair[3]*, two: mut Two[2]*, mut i: usize, k: usize, item: mut Item*,
+     b: bool, held: mut (mut Pair[3]*)*) -> i32 {
+    BODY
+}
+fn main() -> i32 { return 0; }
+
+--- reject other_field
+drop_at(&(*all)[0].a); // cause
+init_at(&(*all)[i].b, Item(1));
+return (*all)[0].a.n; // error
+--- reject number
+drop_at(&(*all)[0].a); // cause
+(*all)[i].count = 1;
+return (*all)[0].a.n; // error
+--- reject number_through_a_pointer
+drop_at(&p[0].a); // cause
+p[i].count = 1;
+return p[0].a.n; // error
+--- reject number_behind_the_first
+drop_at(&p->a); // cause
+p[i + 1].count = 1;
+return p->a.n; // error
+--- reject number_before
+drop_at(&p->a); // cause
+p[i - 1].count = 1;
+return p->a.n; // error
+--- reject two_unknown_elements
+drop_at(&(*all)[k].a); // cause
+(*all)[i].count = 1;
+return (*all)[k].a.n; // error
+--- reject whole_element
+drop_at(&(*all)[k].a); // cause
+(*all)[i].count = 1;
+drop_at(&(*all)[k]); // error
+return 0;
+--- reject whole_array
+drop_at(&(*all)[0].a); // cause
+(*all)[i].count = 1;
+drop_at(all); // error
+return 0;
+--- reject numbers_in_a_loop
+drop_at(&(*all)[0].a); // cause
+i = 0;
+while (i < 3) {
+    (*all)[i].count = 1;
+    i += 1;
+}
+return (*all)[0].a.n; // error
+--- reject numbers_in_a_loop_then_the_whole_array
+drop_at(&(*all)[0].a); // cause
+i = 0;
+while (i < 3) {
+    (*all)[i].count = 1;
+    i += 1;
+}
+drop_at(all); // error
+return 0;
+--- reject numbers_in_a_loop_through_a_pointer
+drop_at(&p[0].a); // cause
+i = 0;
+while (i < 3) {
+    p[i].count = 1;
+    i += 1;
+}
+return p[0].a.n; // error
+--- reject inner_array_and_outer_field
+drop_at(&(*two)[0].rows[1].a); // cause
+init_at(&(*two)[i].last, Item(1));
+return (*two)[0].rows[1].a.n; // error
+--- reject inner_number
+drop_at(&(*two)[0].rows[1].a); // cause
+(*two)[i].rows[k].count = 1;
+return (*two)[0].rows[1].a.n; // error
+--- reject the_saved_pointer_stays
+item->n = 1;
+(*all)[0].to = item;
+(*all)[i].count = 1;
+drop_at((*all)[0].to); // cause
+return item->n; // error
+--- accept same_field
+drop_at(&(*all)[0].a);
+init_at(&(*all)[i].a, Item(1));
+return (*all)[0].a.n;
+--- accept same_field_through_a_pointer
+drop_at(&p[0].a);
+init_at(&p[i].a, Item(1));
+return p[0].a.n;
+--- accept the_element
+drop_at(&(*all)[0].a);
+init_at(&(*all)[i], Pair(Item(1), Item(2), 3, item));
+return (*all)[0].a.n;
+--- accept the_element_through_a_pointer
+drop_at(&p->a);
+init_at(&p[i - 1], Pair(Item(1), Item(2), 3, item));
+return p->a.n;
+--- accept from_one_field_to_the_next
+let q: mut Item* = &(*all)[i].b;
+drop_at(&(*all)[1].a);
+init_at(ptr_as<mut Item*>(ptr_as<mut u8*>(q) + 20), Item(1));
+return (*all)[1].a.n;
+--- accept steps_of_an_item
+let q: mut Item* = ptr_as<mut Item*>(p);
+drop_at(&p[1].a);
+init_at(&q[i], Item(1));
+return p[1].a.n;
+--- accept steps_of_a_byte
+let q: mut u8* = ptr_as<mut u8*>(p);
+drop_at(&p->b);
+init_at(ptr_as<mut Item*>(q + i), Item(1));
+return p->b.n;
+--- accept two_sizes_of_steps
+let q: mut Item* = ptr_as<mut Item*>(&p[k]);
+drop_at(&p[0].b);
+init_at(&q[i], Item(1));
+return p[0].b.n;
+--- accept inner_same_field
+drop_at(&(*two)[0].rows[1].a);
+init_at(&(*two)[i].rows[k].a, Item(1));
+return (*two)[0].rows[1].a.n;
+--- accept inner_array
+drop_at(&(*two)[0].rows[1].a);
+init_at(&(*two)[i].rows, [Pair(Item(1), Item(2), 3, item), Pair(Item(1), Item(2), 3, item)]);
+return (*two)[0].rows[1].a.n;
+--- accept another_pointer_in_each_round
+let mut q: mut Pair* = p;
+drop_at(&p->a);
+i = 0;
+while (i < 3) {
+    if (b) { init_at(&q[k].a, Item(1)); }
+    q = ptr_as<mut Pair*>(item);
+    i += 1;
+}
+return p->a.n;
+--- accept the_loop_builds_the_field_again
+drop_at(&(*all)[0].a);
+i = 0;
+while (i < 3) {
+    (*all)[i].count = 1;
+    init_at(&(*all)[i].a, Item(1));
+    i += 1;
+}
+return (*all)[0].a.n;
+--- accept steps_of_an_item_then_of_a_pair
+let q: mut Item* = ptr_as<mut Item*>(p);
+let r: mut Pair* = ptr_as<mut Pair*>(&q[k]);
+drop_at(&p[0].b);
+init_at(&r[i].a, Item(1));
+return p[0].b.n;
+--- accept another_pointer_to_the_field
+drop_at(&p[i].b);
+init_at(item, Item(1));
+return p[i].b.n;
+--- accept a_loop_that_ends_in_the_middle
+drop_at(&(*two)[0].last);
+i = 0;
+while (true) {
+    init_at(&(*two)[0].rows[i], Pair(Item(1), Item(2), 3, item));
+    if (i == 1) { break; }
+    init_at(&(*two)[0].last, Item(1));
+    drop_at(&(*two)[0].rows[i + 1]);
+    i += 1;
+}
+drop_at(&(*two)[0]);
+return 0;
+--- reject numbers_in_a_loop_after_a_call
+other();
+let mine: mut Pair[3]* = *held;
+drop_at(&(*mine)[0].a); // cause
+i = 0;
+while (i < 3) {
+    (*mine)[i].count = 1;
+    i += 1;
+}
+drop_at(mine); // error
+return 0;

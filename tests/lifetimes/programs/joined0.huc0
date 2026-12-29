@@ -1,0 +1,25 @@
+module joined0;
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct [nocopy] Row {
+    let mut a: Item;
+    let mut b: Item;
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, n: i32);
+}
+fn [noinline] ways(r: mut Row*, i: usize, typed: bool) -> i32 {
+    if (typed || i != 0x2aaa_aaaa_aaaa_aaabusize) { return 0; }
+    let at: usize = i + i + i;
+    let q: mut Item* = typed ? &r[i].a : ptr_as<mut Item*>(ptr_as<usize>(r) + at + at + at + at);
+    drop_at(&r->b);
+    init_at(q, Item(7));
+    return r->b.n;
+}
+fn main() -> i32 {
+    let mut r: Row = Row(Item(1), Item(2), 3);
+    if (ways(&r, 0x2aaa_aaaa_aaaa_aaabusize, false) != 7) { return 1; }
+    if (r.b.n != 7) { return 2; }
+    return 0;
+}

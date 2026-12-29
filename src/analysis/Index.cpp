@@ -29,16 +29,15 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
     }
     for (auto &[span, entry] : names)
         uses.at(entry.symbol.index).push_back(span);
-    auto add = [&](Span span, front::TypeId type) {
-        if (span && type && type != front::error_type)
-            types.add(span, type);
-    };
     for (uint32_t i = 0; i < program.exprs.size(); ++i) {
         auto &value = program.exprs[i];
         if (!value.checked)
             continue;
         auto &expr = program.tree.exprs[syntax::ExprId{i}];
-        add(expr.span, value.type);
+        // An exact integer beyond every runtime type has no type of its
+        // own. Keep that span so a query cannot inherit the enclosing bool.
+        if (value.type != front::error_type)
+            types.add(expr.span, value.type);
         // A method use can carry a derived receiver or a virtual slot.
         // Navigation still points to the original declaration.
         if (value.op == front::Op::Function && value.type != front::error_type &&
@@ -49,7 +48,8 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
         }
     }
     for (uint32_t i = 0; i < program.type_refs.size(); ++i)
-        add(program.tree.types[syntax::TypeId{i}].span, program.type_refs[i]);
+        if (auto type = program.type_refs[i]; type && type != front::error_type)
+            types.add(program.tree.types[syntax::TypeId{i}].span, type);
     types.finish(request.cancellation);
 }
 

@@ -26,12 +26,10 @@ enum class Builtin : unsigned {
     I16,
     I32,
     I64,
-    ISize,
     U8,
     U16,
     U32,
     U64,
-    USize,
     F32,
     F64
 };
@@ -41,8 +39,9 @@ constexpr TypeId builtin(Builtin b) {
 inline constexpr TypeId error_type = builtin(Builtin::Error), void_type = builtin(Builtin::Void),
                         never_type = builtin(Builtin::Never), null_type = builtin(Builtin::Null),
                         bool_type = builtin(Builtin::Bool), char_type = builtin(Builtin::Char),
-                        i32_type = builtin(Builtin::I32), u32_type = builtin(Builtin::U32),
-                        usize_type = builtin(Builtin::USize);
+                        i32_type = builtin(Builtin::I32), u32_type = builtin(Builtin::U32);
+// Two aliases that follow the pointer width. Every target so far has 64 bits.
+inline constexpr TypeId isize_type = builtin(Builtin::I64), usize_type = builtin(Builtin::U64);
 
 enum class Kind {
     Invalid,
@@ -78,6 +77,7 @@ struct Type {
     bool copyable = true;
     bool relocatable = true;
     bool complete = true; // False until a record, array or enum has its layout.
+    bool open = false;    // C left out the length of the array at its end.
     bool writable = false;
     TypeId element; // Pointee, array element or enum representation.
     uint64_t count = 0;
@@ -98,6 +98,7 @@ struct Type {
     std::map<std::string, SymbolId, std::less<>> members;
     std::vector<SymbolId> constructors;
     SymbolId copy, drop;
+    SymbolId self; // Names the object in field defaults, if there are any.
     std::vector<SymbolId> slots;
     int drop_slot = -1;
     bool numeric() const { return kind == Kind::Integer || kind == Kind::Float; }
@@ -127,7 +128,9 @@ class Types {
     TypeId integer(unsigned bytes, bool sign) const;
     TypeId common(TypeId a, TypeId b);
     int rank(TypeId source, TypeId destination) const;
-    bool derived(TypeId type, TypeId base) const;
+    // The steps from a structure up to its base, or -1.
+    int distance(TypeId type, TypeId base) const;
+    bool derived(TypeId type, TypeId base) const { return distance(type, base) >= 0; }
     const Type &operator[](TypeId id) const { return data_[id ? id : error_type]; }
     Type &operator[](TypeId id) { return data_[id ? id : error_type]; }
     size_t size() const { return data_.size(); }
@@ -180,7 +183,10 @@ struct Symbol {
     bool published = false, mut = false, volatile_ = false, under_aligned = false;
     bool constant = false;
     bool thread_local_storage = false;
+    bool weak = false; // A C symbol that can be absent. Its address is then null.
+    bool foreign_alias = false;
     foreign::DeclId foreign;
+    SymbolId link_symbol; // One representative for declarations of the same external symbol.
     uint64_t value = 0;
     uint64_t bit_offset = 0;
     unsigned alignment = 1;
@@ -239,7 +245,7 @@ struct HirExpr {
     bool checked = false;
     bool place = false, writable = false, exact = false, unaligned = false, bit_field = false;
     bool volatile_ = false, dispatch = false, member_call = false, arrow = false;
-    bool constant = false;
+    bool constant = false; // `bits` or `bytes` is the value. Operands still run.
     uint64_t bits = 0;
     std::string bytes;
     Transfer transfer = Transfer::Observe;
@@ -285,9 +291,9 @@ struct Program {
     std::map<std::string, SymbolId, std::less<>> registry;
     std::vector<SymbolId> globals, functions;
     std::map<SymbolId, InitialData> initializers;
-    // Preserve selected paths and checked subscripts for the warning pass.
-    std::map<ExprId, bool> constant_choices;
-    std::set<ExprId> checked_indices;
+    // Bytes available to an open member that ends inside its owner.
+    // This also preserves the limit of a flattened anonymous member.
+    std::map<SymbolId, uint64_t> fixed_member_sizes;
     // A later definition must not make layout available at an earlier use.
     // Inline expressions are checked in the completed structure's context.
     std::set<Span> incomplete_uses;
@@ -304,10 +310,37 @@ struct Program {
     HirStmt &stmt(StmtId id) { return statements.at(id.index); }
     const HirStmt &stmt(StmtId id) const { return statements.at(id.index); }
     SymbolId binding(DeclId id) const { return bindings.at(id.index); }
+    // A named place followed by direct field selections. A union,
+    // index or pointer access breaks the path even for a known address.
+    SymbolId direct_root(ExprId) const;
     SymbolId member(TypeId type, std::string_view name) const;
     SymbolId default_init(TypeId type) const;
     const syntax::Decl &definition(SymbolId id) const;
     std::string dump_hir() const;
+
+    // The parser sees importers first. Visit dependencies first so that a
+    // fact about a fixed initializer is available at its uses across files.
+    template <class F> void each_checked_expression(F visit) const {
+        for (auto module : graph.order) {
+            auto &file = graph.modules[module].syntax;
+            for (uint32_t i = file.expr_begin; i < file.expr_end; ++i)
+                if (exprs[i].checked)
+                    visit(ExprId{i});
+        }
+    }
+
+    // These operands run in source order before the rest of the full
+    // expression. The checker rejects nested or guarded old expressions
+    // and folds markers inside exact integers before they need storage.
+    template <class F> void each_old(ExprId id, const F &visit) const {
+        auto &e = tree.exprs[id];
+        if (e.kind == syntax::Expr::Old) {
+            if (expr(id).op == Op::Old)
+                visit(id, e.args.front());
+        } else
+            for (auto arg : e.args)
+                each_old(arg, visit);
+    }
 
     // Visit the values needed to form &place, in evaluation order. In
     // &a[i].field an inline array supplies only storage, but a pointer

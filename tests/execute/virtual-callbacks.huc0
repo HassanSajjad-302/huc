@@ -1,0 +1,60 @@
+module native.virtual_callbacks;
+
+// The slot type needs only the name of its receiver.
+struct Window;
+type Handler = fn [virtual] (Window*) -> i32;
+
+struct Binding {
+    let key: i32;
+    let handler: Handler;
+    fn [fieldwise] init(&mut self, key: i32, handler: Handler);
+}
+
+struct [virtual] Window {
+    let binding: Binding;
+    let own: Handler = Window::read;
+    fn init(&mut self) : binding = Binding(13, Window::read) {}
+    fn [virtual] read(&self) -> i32 { return 42; }
+}
+
+struct Dial : Window {
+    fn init(&mut self) : Window() {}
+    fn [override] read(&self) -> i32 { return 7; }
+}
+
+// Each structure holds a slot of the other one.
+struct Right;
+struct [virtual] Left {
+    let other: fn [virtual] (Right*) -> i32;
+    fn init(&mut self);
+    fn [virtual] read(&self) -> i32 { return 1; }
+}
+struct [virtual] Right {
+    let other: fn [virtual] (Left*) -> i32 = Left::read;
+    fn [fieldwise] init(&mut self);
+    fn [virtual] read(&self) -> i32 { return 2; }
+}
+impl Left {
+    fn init(&mut self) : other = Right::read {}
+}
+
+// A plain structure has no slots, so its slot type holds only null.
+struct Plain {}
+struct Unknown;
+type Empty = fn [virtual] (Plain*) -> i32;
+let empty: Empty = null;
+let mut unknown: fn [virtual] (Unknown*) -> i32;
+
+fn press(w: Window*) -> i32 { return w->binding.handler(w); }
+
+fn main() -> i32 {
+    let dial: Dial = Dial();
+    let window: Window = Window();
+    if (press(&dial) != 7 || press(&window) != 42) { return 1; }
+    if (dial.own(&dial) != 7 || dial.own != dial.binding.handler) { return 2; }
+    let left: Left = Left();
+    let right: Right = Right();
+    if (left.other(&right) != 2 || right.other(&left) != 1) { return 3; }
+    if (empty || unknown || size_of<Empty>() != 4) { return 4; }
+    return 0;
+}

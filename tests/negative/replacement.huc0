@@ -1,0 +1,53 @@
+module negative.replacement;
+struct T {
+    let value: i32;
+    fn [fieldwise] init(&mut self, value: i32);
+    fn drop(&mut self) -> void {}
+    fn size(&self) -> i32 { return self.value; }
+}
+fn grow(mut value: T) -> T { return value; }
+fn combine(mut value: T, n: i32) -> T { return value; }
+fn refill(p: mut T*) -> i32 { init_at(p, T(0)); return 1; }
+fn read_after(p: mut T*) -> void {
+    *p = T(p->size());                 //~ err-empty-slot
+    *p = T(old p->size());
+    *p = grow(old *p);                 //~ err-empty-slot
+    // The whole call can see a previously published address.
+    *p = (old grow(*p));
+    *p = combine((old *p), (old 1));   //~ err-empty-slot
+    *p = combine((old *p), (old refill(p)));
+}
+fn isolated(mut t: T) -> void {
+    let p: mut T* = &t;
+    *p = (old grow(*p));               //~ err-empty-slot
+}
+fn init_read(mut n: i32) -> void {
+    init_at(&n, n + 1);                // the scalar read finishes first
+    init_at(&n, (old n) + 1);
+}
+struct Link {
+    let next: mut Link*;
+    fn init(&mut self) : next = null {}
+    fn drop(&mut self) -> void {}
+}
+fn take_after(p: mut Link*) -> void {
+    *p = take *p->next;                //~ err-empty-slot
+    *p = (old take *p->next);
+}
+
+struct Pair {
+    let a: i32;
+    let b: i32;
+    fn [fieldwise] init(&mut self, a: i32, b: i32);
+}
+fn make(a: i32, b: i32) -> Pair { return Pair(a, b); }
+fn basics(mut p: Pair, mut xs: i32[2]) -> void {
+    init_at(&p, p);
+    init_at(&p, Pair(p.b, p.a));            //~ err-empty-slot
+    init_at(&p, make(p.b, p.a));            //~ err-empty-slot
+    init_at(&p, Pair(7, p.b));              //~ err-empty-slot
+    init_at(&p, Pair(7, p.a));
+    init_at(&p, Pair((old p.b), (old p.a)));
+    init_at(&xs, [xs[1], xs[0]]);           //~ err-empty-slot
+    init_at(&xs, xs);
+}

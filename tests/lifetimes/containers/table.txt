@@ -1,0 +1,56 @@
+// A small hash table with open addressing.
+struct Entry {
+    let mut key: i32;
+    let mut state: i32;
+    let [align(8)] mut room: u8[8];
+    fn init(&mut self) : key = 0, state = 0 {}
+    fn value(&mut self) -> mut ITEM* {
+        return ptr_as<mut ITEM*>(&self.room[0]);
+    }
+}
+struct Table {
+    let mut slots: Entry[8];
+    fn init(&mut self) : slots = [Entry(), Entry(), Entry(), Entry(), Entry(), Entry(), Entry(), Entry()] {}
+    fn put(&mut self, key: i32, mut x: ITEM) -> void {
+        let mut n: usize = as<usize>(key) % 8;
+        while (self.slots[n].state == 1) {
+            if (self.slots[n].key == key) {
+                drop_at(self.slots[n].value());
+                self.slots[n].state = 2;
+            }  else {
+                n = (n + 1) % 8;
+            }
+        }
+        let e: mut Entry* = &self.slots[n];
+        init_at(e->value(), x);
+        e->key = key;
+        e->state = 1;
+    }
+    fn remove(&mut self, key: i32) -> void {
+        for (let mut n: usize = 0; n < 8; n += 1) {
+            let e: mut Entry* = &self.slots[n];
+            if (e->state == 1 && e->key == key) {
+                drop_at(e->value());
+                e->state = 2;
+            }
+        }
+    }
+    fn drop(&mut self) -> void {
+        for (let mut n: usize = 0; n < 8; n += 1) {
+            if (self.slots[n].state == 1) {
+                drop_at(self.slots[n].value());
+            }
+        }
+    }
+}
+fn main() -> i32 {
+    {
+        let mut t: Table = Table();
+        t.put(1, ITEM(1));
+        t.put(9, ITEM(2));
+        t.put(1, ITEM(3));
+        t.remove(9);
+        t.put(17, ITEM(4));
+    }
+    return live;
+}

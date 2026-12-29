@@ -1,0 +1,91 @@
+A pointer or an index that lies in a small structure, such as an iterator.
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Hold {
+    let mut ptr: mut Item*;
+    let mut at: usize;
+    let last: usize;
+    fn [fieldwise] init(&mut self, ptr: mut Item*, at: usize, last: usize);
+}
+struct Two {
+    let mut left: Hold;
+    let mut right: Hold;
+    fn [fieldwise] init(&mut self, left: Hold, right: Hold);
+}
+struct Reversed {
+    let mut at: usize;
+    let mut ptr: mut Item*;
+    fn init(&mut self, ptr: mut Item*, at: usize) : at = at, ptr = ptr {}
+}
+fn change(h: mut Hold*) -> void {}
+fn f(p: mut Item*, q: mut Item*, mut i: usize, b: bool) -> i32 {
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- reject through_the_field
+let mut h: Hold = Hold(p, i, 1);
+drop_at(p); // cause
+sum = h.ptr->n;  // error
+--- reject both_fields
+let mut h: Hold = Hold(p, i, 1);
+drop_at(&p[i]); // cause
+sum = h.ptr[h.at].n;  // error
+--- reject copied
+let mut h: Hold = Hold(p, i, 1);
+let g: Hold = h;
+h.ptr = q;
+drop_at(p); // cause
+sum = g.ptr->n;  // error
+--- reject inside_another
+let mut two: Two = Two(Hold(p, 0, 1), Hold(q, 0, 1));
+drop_at(q); // cause
+sum = two.right.ptr->n;  // error
+--- reject assigned_again
+let mut h: Hold = Hold(p, i, 1);
+h = Hold(q, i, 1);
+drop_at(q); // cause
+sum = h.ptr->n;  // error
+--- accept other_pointer
+let mut h: Hold = Hold(p, i, 1);
+drop_at(p);
+init_at(h.ptr, Item(1));
+sum = p->n;
+--- accept changed_field
+let mut h: Hold = Hold(p, i, 1);
+h.ptr = q;
+drop_at(p);
+sum = h.ptr->n;
+init_at(p, Item(1));
+--- accept changed_by_a_call
+let mut h: Hold = Hold(p, i, 1);
+change(&h);
+drop_at(p);
+sum = h.ptr->n;
+--- accept left_and_right
+let mut two: Two = Two(Hold(p, 0, 1), Hold(q, 0, 1));
+drop_at(p);
+sum = two.right.ptr->n;
+--- accept swapped_in_a_loop
+let mut g: Hold = Hold(p, 0, 1);
+let mut h: Hold = Hold(q, 0, 1);
+while (b) {
+    let t: Hold = g;
+    g = h;
+    h = t;
+    drop_at(g.ptr);
+    init_at(g.ptr, Item(1));
+}
+drop_at(p);
+sum = h.ptr->n;
+--- accept other_order_of_fields
+let mut r: Reversed = Reversed(p, i);
+drop_at(p);
+init_at(&r.ptr[0], Item(1));
+sum = p->n;

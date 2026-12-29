@@ -1,0 +1,24 @@
+module round;
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct [nocopy] Row {
+    let mut a: Item;
+    let mut b: Item;
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, n: i32);
+}
+fn [noinline] later(r: mut Row*, start: usize) -> i32 {
+    let mut i: usize = start;
+    let mut again: bool = false;
+    drop_at(&r->b);
+    for (;;) {
+        let at: usize = i + i + i;
+        let q: mut Row* = ptr_as<mut Row*>(ptr_as<usize>(r) + at + at + at + at);
+        if (again) { return (q - i)->b.n; }
+        init_at(&q->a, Item(7));
+        i = 0;
+        again = true;
+    }
+}

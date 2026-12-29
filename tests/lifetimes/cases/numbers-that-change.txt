@@ -1,0 +1,145 @@
+Indices whose value is not what was stored last, or not what was read last.
+
+extern "C" {
+    extern volatile unsigned long level;
+    unsigned long steady;
+}
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Bits {
+    let [bits(2)] mut low: u32;
+    let [bits(30)] mut high: u32;
+    fn [fieldwise] init(&mut self, low: u32, high: u32);
+}
+struct Hold {
+    let mut at: usize;
+    fn [fieldwise] init(&mut self, at: usize);
+}
+struct Pair {
+    let mut a: Item;
+    let mut b: Item;
+    let mut next: mut Pair*;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, next: mut Pair*);
+}
+fn f(p: mut Item*, k: usize, w: u32, b: bool, x: i64, s: i32, mut q: mut Pair*, d: f64,
+     ks: usize*) -> i32 {
+    let mut bits: Bits = Bits(0u32, 0u32);
+    let mut h: Hold = Hold(k);
+    BODY
+}
+fn main() -> i32 { return 0; }
+
+--- accept a_volatile_index
+let t: Item = p[c::level];
+return p[c::level].n;
+--- reject an_ordinary_global_index
+let t: Item = p[c::steady]; // cause
+return p[c::steady].n; // error
+--- accept a_bit_field_keeps_two_bits
+bits.low = w;
+let t: Item = p[w];
+return p[bits.low].n;
+--- accept a_bit_field_changes_its_neighbor
+bits.high = w;
+let t: Item = p[bits.low];
+bits.low = 1u32;
+return p[bits.low].n;
+--- accept the_old_value_of_a_changed_index
+let first: Hold = h;
+h.at = 1;
+let t: Item = p[h.at];
+return p[first.at].n;
+--- accept the_old_value_in_a_later_block
+if (b) { h.at = 2; }
+let first: Hold = h;
+h.at = 1;
+let t: Item = p[h.at];
+return p[first.at].n;
+--- reject the_same_value_through_a_copy
+let first: Hold = h;
+let t: Item = p[h.at]; // cause
+return p[first.at].n; // error
+--- accept signed_and_unsigned_shift
+if (x >= 0) { return 0; }
+
+drop_at(&p[x >> 63]);
+let n: i32 = p[as<u64>(x) >> 63].n;
+init_at(&p[x >> 63], Item(0));
+return n;
+--- accept signed_and_unsigned_division
+drop_at(&p[x / 2]);
+return p[as<i64>(as<u64>(x) / 2)].n;
+--- accept signed_and_unsigned_remainder
+drop_at(&p[x % 3]);
+return p[as<i64>(as<u64>(x) % 3)].n;
+--- accept cut_to_i8_and_u8
+drop_at(&p[as<i8>(x)]);
+return p[as<u8>(x)].n;
+--- accept cut_to_i32_and_u32
+drop_at(&p[as<i32>(x)]);
+return p[as<u32>(x)].n;
+--- accept cut_to_i8_and_i16
+drop_at(&p[as<i8>(x)]);
+return p[as<i16>(x)].n;
+--- accept the_same_bits_with_another_sign
+drop_at(&p[s]);
+return p[as<u32>(s)].n;
+--- accept converted_and_reinterpreted
+drop_at(&p[as<i64>(d)]);
+return p[bit_as<i64>(d)].n;
+--- reject the_same_shift_twice
+drop_at(&p[x >> 63]); // cause
+return p[x >> 63].n; // error
+--- reject the_same_unsigned_shift_twice
+drop_at(&p[as<u64>(x) >> 63]); // cause
+return p[as<u64>(x) >> 63].n; // error
+--- reject cut_to_u8_twice
+drop_at(&p[as<u8>(x)]); // cause
+return p[as<u8>(x)].n; // error
+--- reject sixty_four_bits_with_another_sign
+drop_at(&p[x]); // cause
+return p[as<u64>(x)].n; // error
+--- accept a_pointer_that_moves_to_another_field
+let mut i: usize = 0;
+let all: mut Pair* = q;
+drop_at(&all->next->a);
+while (true) {
+    init_at(&q[k].a, Item(1));
+    if (i == 1) { break; }
+    init_at(&all->next->a, Item(1));
+    drop_at(&q[0].b);
+    q = ptr_as<mut Pair*>(&q[0].b);
+    i += 1;
+}
+return all->b.n;
+--- reject a_sum_of_many_numbers
+let mut i: usize = k;
+i += ks[0]; i += ks[1]; i += ks[2]; i += ks[3]; i += ks[4]; i += ks[5];
+i += ks[6]; i += ks[7]; i += ks[8]; i += ks[9]; i += ks[10]; i += ks[11];
+let t: Item = p[i]; // cause
+return p[i].n; // error
+--- accept two_sums_of_many_numbers
+let mut i: usize = k;
+i += ks[0]; i += ks[1]; i += ks[2]; i += ks[3]; i += ks[4]; i += ks[5];
+i += ks[6]; i += ks[7]; i += ks[8]; i += ks[9]; i += ks[10]; i += ks[11];
+let t: Item = p[i];
+i += ks[12];
+return p[i].n;
+--- accept a_shift_with_another_sign
+drop_at(p + (x >> 63));
+return (p + as<i64>(as<u64>(x) >> 63))->n;
+--- accept a_division_with_another_sign
+drop_at(p + x / 2);
+return (p + as<i64>(as<u64>(x) / 2))->n;
+--- accept a_remainder_with_another_sign
+drop_at(p + x % 3);
+return (p + as<i64>(as<u64>(x) % 3))->n;
+--- reject the_same_distance
+drop_at(&p[p - ptr_as<mut Item*>(q)]); // cause
+return p[p - ptr_as<mut Item*>(q)].n; // error
+--- accept a_distance_in_other_steps
+drop_at(&p[p - ptr_as<mut Item*>(q)]);
+return p[ptr_as<mut Pair*>(p) - q].n;

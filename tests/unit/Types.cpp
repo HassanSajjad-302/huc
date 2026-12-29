@@ -1,4 +1,6 @@
 #include "support/Fixture.h"
+#include <optional>
+#include <tuple>
 
 namespace {
 using namespace huc;
@@ -42,6 +44,8 @@ TEST(complete_type_at_use) {
                      "fn f(p:S*)->void {p+1;}",
                      "fn f(p:S*)->void {p-p;}",
                      "fn f()->void {S();}",
+                     "fn f(p:S*)->i32 {return S::get(p);}",
+                     "fn f()->i32 {return S::make();}",
                      "fn f(p:mut S*)->void {drop_at(p);}",
                      "fn f(p:mut S*)->void {init_at(p,S());}",
                      "fn f(p:mut S*)->void {*p=S();}",
@@ -71,15 +75,6 @@ struct Part {
     fn total() -> usize { return align_of<Part>() + offset_of<Part>(.flag); }
 })")
         .valid();
-    Fixture("struct S{let n:usize=size_of<S>();}").expect(D::err_incomplete_type);
-    Fixture("struct S{let n:usize=align_of<S>();}").expect(D::err_incomplete_type);
-    Fixture("struct S{let n:usize=offset_of<S>(.n);}").expect(D::err_incomplete_type);
-    Fixture("struct S{let n:usize=S::width(); fn width()->usize{return 0;}}")
-        .expect(D::err_unknown_member);
-    std::string derived = "struct [base] B{} struct D:B {fn get()->mut D* {return null;} ";
-    Fixture(derived + "let p:D* = D::get(); fn base()->B* {return D::get();}}").valid();
-    Fixture(derived + "let p:B* = D::get();}").expect(D::err_pointer_conversion);
-    Fixture(derived + "let p:B* = as<B*>(D::get());}").expect(D::err_cast);
     Fixture("struct S{fn init(&mut self): x=1 {} let x:i32;}").expect(D::err_init_entry);
     Fixture("struct S{fn [fieldwise] init(&mut self,x:i32);let x:i32;}")
         .expect(D::err_fieldwise_parameter);
@@ -89,6 +84,112 @@ struct Part {
         .expect(D::err_unknown_member);
     Fixture("struct A{fn early(&self)->i32{return later();}} fn later()->i32{return 1;}")
         .expect(D::err_unknown_name);
+}
+TEST(field_defaults) {
+    // Each value means the same as a default and as an entry.
+    const std::string defs = R"(
+struct D; fn other()->mut D*;
+struct [virtual] B {let n:i32=3; fn [virtual] read(&self)->i32{return self.n;}
+    fn [fieldwise] init(&mut self);}
+fn seven(b:B*)->i32{return 7;}
+struct P {let which:i32; fn init(&mut self,p:D*,n:i64):which=1{} fn init(&mut self,p:B*,n:i32):which=2{}
+    fn init(&mut self,p:D*):which=3{} fn init(&mut self,p:B*):which=4{}}
+struct D:B {let mut first:i32; )";
+    const std::string rest = R"( let mut last:i32; fn later(&self)->i32{return self.last;}
+    fn make()->i32{return 5;} fn get()->mut D*{return null;} fn [override] read(&self)->i32{return 9;} }
+let below:i32=1; fn other()->mut D*{return null;} )";
+    std::optional<D> none;
+    for (auto &[type, value, code] :
+         {std::tuple{"usize", "size_of<D>()", none},
+          {"usize", "align_of<D>()", none},
+          {"usize", "offset_of<D>(.last)", none},
+          {"i32", "self.first+self.n", none},
+          {"i32", "self.last", none},
+          {"i32", "self.later()+D::make()", none},
+          {"i32", "self.read()+D::read(&self)+B::read(&self)", none},
+          {"i32", "other()->last+other()->later()", none},
+          {"i32", "seven(&self)", none},
+          {"i32", "D().first", none},
+          {"i32", "P(&self).which", none},
+          {"mut D*", "&self", none},
+          {"B*", "&self", none},
+          {"B*", "D::get()", none},
+          {"B*", "as<B*>(D::get())", none},
+          {"fn(D*)->i32", "D::later", none},
+          {"fn(D*)->i32", "D::read", none},
+          {"fn [virtual] (D*)->i32", "D::read", none},
+          {"i32", "below", D::err_unknown_name},
+          {"i32", "last", D::err_unknown_name},
+          {"i32", "self.missing", D::err_unknown_member},
+          {"i32", "D::missing()", D::err_unknown_member},
+          {"bool", "self.first", D::err_type_mismatch},
+          {"i32", "P(other(),1i32).which", D::err_ambiguous_call},
+          {"i32", "P(as<D*>(other()),1i32).which", D::err_ambiguous_call}}) {
+        auto field = "let x:" + std::string(type);
+        for (auto text : {field + " = " + value + "; fn init(&mut self){}",
+                          field + "; fn init(&mut self):x=" + value + "{}"}) {
+            Fixture f(defs + text + rest);
+            if (code)
+                f.expect(*code);
+            else
+                f.valid();
+        }
+    }
+    // The override below replaces the inherited method.
+    Fixture order(defs + "let x:fn(D*)->i32=D::read; fn init(&mut self){}" + rest);
+    order.valid();
+    auto &d = order.program.types[order.program.symbols[order.symbol("D")].type];
+    for (auto &e : order.program.exprs)
+        if (e.op == front::Op::Function && order.program.types[e.type].name == "fn(D*) -> i32")
+            CHECK(e.symbol == d.members.at("read"));
+    Fixture("struct S{let x:i32=n; fn init(&mut self,n:i32){}}").expect(D::err_unknown_name);
+    Fixture("struct A; struct B{let n:usize=size_of<A>();} struct A{let b:B;}")
+        .expect(D::err_incomplete_type);
+}
+TEST(abstract_calls_on_self) {
+    const std::string a = "struct [virtual] A {fn [abstract] read(&self)->i32; ";
+    for (std::string call :
+         {"self.read()", "(&self)->read()", "A::read(&self)", "as<A*>(&self)->read()",
+          "A::read(as<A*>(&self))", "(*as<A*>(&self)).read()"}) {
+        for (auto bad :
+             {"let n:i32=" + call + ";}", "let n:i32; fn init(&mut self):n=" + call + "{}}",
+              "fn init(&mut self){" + call + ";}}", "fn drop(&mut self)->void{" + call + ";}}",
+              "fn init(&mut self);} impl A{fn init(&mut self){" + call + ";}}"})
+            Fixture(a + bad).expect(D::err_abstract_call);
+        // An ordinary method can run on a derived object.
+        Fixture(a + "fn get(&self)->i32{return " + call + ";}}").valid();
+        // The structure being built has the method.
+        Fixture(a + "fn [fieldwise] init(&mut self);} struct S:A{let n:i32=" + call +
+                "; fn init(&mut self){" + call + ";} fn [override] read(&self)->i32{return 1;}}")
+            .valid();
+    }
+    Fixture(a + "let n:i32; fn init(&mut self,a:A*):n=a->read(){}}").valid();
+}
+TEST(virtual_function_types) {
+    const std::string slot = "type Slot=fn [virtual] (S*)->i32;", name = "struct S;" + slot;
+    const std::string stored = "fn f(a:Slot,b:Slot)->bool{let c:Slot=null;return a==b||c!=a||!b;}";
+    const std::string call = "fn g(a:Slot,s:S*)->i32{return a(s);}";
+    const std::string get = "fn [virtual] get(&self)->i32{return 1;}";
+    const std::string plain = "struct S{fn get(&self)->i32{return 1;}}" + slot;
+    Fixture(name + stored).valid();
+    Fixture(name + stored + "struct [virtual] S{" + get + "}" + call + "let s:Slot=S::get;")
+        .valid();
+    Fixture(name + stored + "struct [virtual] B{" + get + "} struct S:B{}" + call).valid();
+    Fixture(name + call + "struct [virtual] S{" + get + "}").expect(D::err_incomplete_type);
+    Fixture(plain + stored + "let s:fn(S*)->i32=S::get;").valid();
+    Fixture(plain + call).expect(D::err_virtual_slot);
+    Fixture(plain + "let s:Slot=S::get;").expect(D::err_virtual_slot);
+    Fixture("struct B; struct [virtual] A{let own:fn [virtual] (A*)->i32=A::get;"
+            "let other:fn [virtual] (B*)->i32;fn init(&mut self);" +
+            get + "} struct [virtual] B{let other:fn [virtual] (A*)->i32=A::get;" + get +
+            "} impl A{fn init(&mut self):other=B::get{}}")
+        .valid();
+    for (std::string first :
+         {"", "i32*", "S", "(S*)*", "U*", "E*", "c::struct_R*", "(fn()->void)*"})
+        Fixture("struct S; union U; enum E:u8{a} extern \"C\" {struct R{int x;};}"
+                "type F=fn [virtual] (" +
+                first + ")->i32;")
+            .expect(D::err_function_type);
 }
 TEST(field_types) {
     const std::string defs =
@@ -104,8 +205,9 @@ TEST(field_types) {
     Fixture("struct S{let [bits(40)] x:i32;}").expect(D::err_bit_field);
 }
 TEST(base_types) {
-    for (auto text :
-         {"struct A:A::Missing {}", "struct A; type Alias=A; struct A:Alias::Missing {}"}) {
+    Fixture("struct A:A::Missing {}").expect(D::err_incomplete_type);
+    for (auto text : {"struct B{} struct A:B::Missing {}",
+                      "struct B{} type Alias=B; struct A:Alias::Missing {}"}) {
         Fixture f(text);
         f.expect(D::err_unknown_member);
         CHECK(f.sources.text(f.diags.all().front().span) == "Missing");
@@ -227,6 +329,13 @@ TEST(enum_cases_and_casts) {
     Fixture(e + "fn f()->E{return enum_as<E>(0);}").expect(D::err_type_mismatch);
     Fixture(e + "fn f()->E{return enum_as<E>(old 1u8,);}").valid();
     Fixture(e + "fn f()->E{return true ? E::a : enum_as<E>(2u8);}").expect(D::err_enum_member);
+    // An exact number and a C constant count as one literal.
+    std::string g =
+        "enum G:i32{a=5} extern \"C\"{enum{FIVE=5,NINE=9};} fn f()->G{return enum_as<G>(";
+    for (auto named : {"2 + 3", "old 5", "~-6", "c::FIVE"})
+        Fixture(g + named + ");}").valid();
+    for (auto unnamed : {"1 + 2", "old 1 + 2", "~5", "c::NINE"})
+        Fixture(g + unnamed + ");}").expect(D::err_enum_member);
     Fixture(e + "fn f()->E{return as<E>(1u8);}").expect(D::err_cast);
     Fixture(e + "fn f(v:E)->i32{return as<i32>(v);}").expect(D::err_cast);
     Fixture(e + "fn f(v:E)->u8{return v;}").expect(D::err_type_mismatch);
@@ -273,6 +382,58 @@ TEST(union_rules) {
     Fixture("union U{let mut x:i32;}struct [pack(1)] P{let tag:u8;let mut u:U;}"
             "fn f(p:P*)->i32*{return &p->u.x;}")
         .expect(D::err_packed_field);
+}
+TEST(packed_open_array) {
+    std::string defs = "extern \"C\" { struct __attribute__((packed)) Message { char tag;"
+                       "short data[]; }; extern struct Message note; }";
+    Fixture(defs + "fn f(n:i32)->i16{return c::note.data[n];}").valid();
+    Fixture(defs + "fn f()->i16*{return &c::note.data[1];}").expect(D::err_packed_field);
+}
+TEST(unaligned_c_variables) {
+    std::string defs = R"(
+extern "C" {
+    typedef short __attribute__((aligned(1))) Low;
+    extern Low low;
+    extern Low fixed[3], items[];
+    extern short other[] __attribute__((aligned(1)));
+    extern short regular[];
+}
+)";
+    for (auto name : {"low", "fixed[1]", "items[1]", "other[1]"})
+        Fixture(defs + "fn f()->i16*{return &c::" + name + ";}").expect(D::err_packed_field);
+    Fixture f(defs + R"(
+fn read(i: i32) -> i16 {
+    c::items[i] = c::low;
+    return c::fixed[1] + c::other[i];
+}
+fn address() -> i16* { return &c::regular[1]; }
+)");
+    f.valid();
+    unsigned places = 0;
+    for (auto &body : f.ir.bodies)
+        if (body.symbol == f.symbol("read"))
+            for (auto &place : body.places)
+                if (place.storage == mir::Storage::Global ||
+                    place.storage == mir::Storage::Projection) {
+                    CHECK(place.align == 1);
+                    ++places;
+                }
+    CHECK(places == 7);
+    // The first use must not fix the alignment for all later declarations.
+    Fixture(R"(
+extern "C" { extern int n; }
+fn read() -> i32 { return c::n; }
+extern "C" { extern int n __attribute__((aligned(1))); }
+fn address() -> i32* { return &c::n; }
+)")
+        .expect(D::err_packed_field);
+    Fixture(R"(
+extern "C" { extern int n __attribute__((aligned(1))); }
+fn read() -> i32 { return c::n; }
+extern "C" { extern int n __attribute__((aligned(4))); }
+fn address() -> i32* { return &c::n; }
+)")
+        .valid();
 }
 TEST(packed_union_owner) {
     std::string decls = R"(

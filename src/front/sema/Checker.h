@@ -1,6 +1,7 @@
 #pragma once
 #include "huc/common/Numbers.h"
 #include "huc/front/Check.h"
+#include <span>
 
 namespace huc::front {
 enum class On {
@@ -49,20 +50,27 @@ class Checker {
     std::vector<StmtId> loops;
     unsigned nesting = 0;
     std::vector<Scope> scopes;
-    std::map<std::tuple<foreign::UnitId, std::string, foreign::TypeId>, SymbolId> imported;
+    using ImportKey = std::tuple<foreign::UnitId, std::string, foreign::TypeId, unsigned>;
+    std::map<ImportKey, SymbolId> imported;
     std::map<std::string, TypeId> c_records;
     std::map<std::string, SymbolId> exports;
     std::vector<SymbolId> forwards;
-    std::map<ExprId, std::optional<Integer>> integers;
     struct NameBinding {
         SymbolId symbol;
         TypeId qualifier;
     };
     std::map<ExprId, NameBinding> resolved_names;
+    // The written type reached by each alias use, resolved in its defining scope.
+    std::vector<syntax::TypeId> alias_targets;
     std::vector<Span> requirements;
     ExprId active_statement;
     ExprId base_entry;
     ExprId pointer_cast;
+    struct Failure {
+        D code;
+        Span site;
+        std::vector<std::string> values;
+    };
     struct Guarded {
         Span span;
         std::string op, part;
@@ -92,7 +100,8 @@ class Checker {
     SymbolId declare(DeclId, SymbolKind, TypeId type = {}, TypeId container = {});
     void bind(DeclId, SymbolId);
     void record_type_use(Span, TypeId);
-    void duplicate(syntax::Name name, SymbolId prev);
+    Diagnostic &duplicate(syntax::Name name, SymbolId prev);
+    syntax::TypeId target_alias(syntax::TypeId, syntax::TypeId) const;
     void refer(Span, SymbolId);
     SymbolId lookup(const syntax::Path &, TypeId *qualifier = nullptr);
     NameBinding resolve_name(ExprId);
@@ -107,6 +116,7 @@ class Checker {
     void switch_statement(StmtId);
     void resolve_offset(ExprId, TypeId);
     void add_field(DeclId);
+    void check_field_defaults();
     void add_function(DeclId, bool in_impl = false);
     void check_override(SymbolId, SymbolId);
     void check_function(DeclId, size_t preceding_fields);
@@ -126,7 +136,22 @@ class Checker {
     bool c_signature(TypeId, bool behind_pointer = false) const;
     void check_global_initializers();
     void check_exports();
-    std::optional<Integer> exact(ExprId);
+    enum class Literal : char { Unasked, No, Exact, Contextual };
+    std::vector<Literal> literals;
+    bool literal_only(ExprId);
+    Literal find_literals(ExprId);
+    bool negative_literal(ExprId) const;
+    std::optional<Integer> exact(ExprId, TypeId context = {}, Failure *why = nullptr);
+    std::optional<Integer> checked_number(ExprId, TypeId context = {});
+    TypeId default_type(ExprId, const Integer &) const;
+    enum class UseDefault { Rank, Bind };
+    TypeId default_type(std::span<const ExprId> shared, UseDefault);
+    TypeId number(ExprId, TypeId expected);
+    std::optional<Integer> compared(ExprId, TypeId other);
+    void check_shift(ExprId count, TypeId left);
+    bool zero_divisor(ExprId division, TypeId context);
+    void check_divisor(ExprId division, TypeId context);
+    std::string misfit(ExprId, TypeId);
     TypeId hint(ExprId);
     TypeId literal(ExprId, TypeId expected);
     TypeId expression(ExprId, TypeId expected = {}, bool callee = false);
@@ -136,6 +161,7 @@ class Checker {
     void consume(ExprId, bool base = false);
     void check_move(ExprId, bool base = false);
     void check_read(ExprId);
+    SymbolId lifetime_target(ExprId, D);
     void writable(ExprId, std::string_view action);
     TypeId unary(ExprId, TypeId);
     TypeId binary(ExprId, TypeId);
@@ -157,7 +183,7 @@ class Checker {
     void validate_signature(TypeId, Span);
     void check_old(ExprId, Guarded, ExprId, unsigned = 0);
     std::vector<bool> old_checked;
-    void mark_exact(ExprId, TypeId);
+    void mark_exact(ExprId, TypeId, uint64_t bits);
     bool intrinsic_name(std::string_view) const;
 };
 } // namespace huc::front

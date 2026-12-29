@@ -220,13 +220,14 @@ fn main() -> i32 {
 
     let mut holder: Holder = Holder(Probe(10));
     events = 0;
-    init_at(&holder.item, identity(old holder.item));
+    holder.item = identity(old holder.item);
     if (events != 0 || holder.item.value != 10) {
         return 20;
     }
     // Refill constructs 20. Assignment drops it before combine runs.
     // The original moves into the parameter and is dropped at call exit.
-    holder.item = combine((old holder.item), (old refill(&holder.item)));
+    let slot: mut Probe* = &holder.item;
+    *slot = combine((old *slot), (old refill(slot)));
     if (events != 42342 || holder.item.value != 11) {
         return 21;
     }

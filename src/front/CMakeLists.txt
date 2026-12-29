@@ -22,12 +22,13 @@ huc_library(huc_front
     mir/Expressions.cpp
     mir/Calls.cpp
     mir/Flow.cpp
+    mir/Lifetimes.cpp
     mir/Inline.cpp
     mir/Verify.cpp
+    diagnostics/Reachability.cpp
     diagnostics/Paths.cpp
     diagnostics/Replacement.cpp
     diagnostics/Warnings.cpp
-    diagnostics/Cleanup.cpp
     diagnostics/Optional.cpp
     syntax/Dump.cpp)
-target_link_libraries(huc_front PUBLIC huc_common huc_clang)
+target_link_libraries(huc_front PUBLIC huc_common huc_clang PRIVATE LLVMSupport)

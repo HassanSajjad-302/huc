@@ -1,0 +1,118 @@
+module warnings.operations;
+enum Kind : u8 { end, name, number }
+let mut x: i32;
+let mut y: i32;
+let mut a: i32[3];
+let zero: i32 = 0;
+fn next_byte() -> u8 { return 0; }
+fn next_kind() -> Kind { return Kind::end; }
+fn next_ptr() -> mut i32* { return &x; }
+fn stop() -> never { for (;;) {} }
+
+let overflow: i32[2] = [2147483647i32 + 1i32, next_byte()]; //~ warn-undefined-operation
+let division: i32[2] = [1i32 / 0i32, next_byte()]; //~ warn-undefined-operation
+let shift: u32[2] = [1u32 << 32u32, next_byte()]; //~ warn-undefined-operation
+let order: bool[2] = [&x < &y, next_byte() == 0]; //~ warn-undefined-operation
+let kinds: Kind[2] = [enum_as<Kind>(1u8 + 2u8), next_kind()]; //~ warn-undefined-operation
+let pointers: mut i32*[2] = [&a[0] + 4, next_ptr()]; //~ warn-undefined-operation
+let both: i32[3] = [2147483647i32 + 1i32, next_byte(), 1i32 / 0i32]; //~ warn-undefined-operation warn-undefined-operation
+let first: i32[3] = [next_byte(), 2147483647i32 + 1i32, 1i32 / 0i32]; //~ warn-undefined-operation warn-undefined-operation
+let last: i32[3] = [2147483647i32 + 1i32, 1i32 / 0i32, next_byte()]; //~ warn-undefined-operation warn-undefined-operation
+let pair: u8[2] = [next_byte(), as<u8>(256.0)]; //~ warn-undefined-operation
+let guarded: u8 = next_byte() == 0 ? as<u8>(256.0) : 0; //~ warn-undefined-operation
+let divided: i32 = next_byte() / 0i32; //~ warn-undefined-operation
+let outside: mut i32*[2] = [next_ptr(), &a[4]]; //~ warn-array-bounds
+
+let inside: mut i32*[2] = [next_ptr(), &a[0] + 3];
+let valid_cast: u8[2] = [next_byte(), as<u8>(256)];
+let skipped_index: mut i32* = (1i32 < 2i32) ? next_ptr() : &a[4];
+let unknown: i32 = 1i32 / next_byte();
+let stopped: i32[2] = [stop(), 1i32 / 0i32];
+let decided: i32 = (next_byte() == 0 && false) ? (1i32 / 0i32) + 5i32 : 2;
+
+struct Field {
+    let mut n: i32 = 1i32 % 0i32; //~ warn-undefined-operation
+    let mut k: u8;
+    fn [fieldwise] init(&mut self, k: u8);
+    fn init(&mut self, n: i32) : n = n << 32u32, k = 1 {} //~ warn-undefined-operation
+}
+let field: Field = Field(next_byte()); // one report, at the default
+
+// The right operand alone can make a division, a remainder or a shift undefined.
+fn right(n: i32, k: u64, mut byte: u8, z: f64) -> f64 {
+    byte %= 255u8 + 1; //~ warn-undefined-operation
+    byte %= as<u8>(256); //~ warn-undefined-operation
+    byte /= 0u8; //~ warn-undefined-operation
+    byte <<= 8u32; //~ warn-undefined-operation
+    byte >>= -1i32; //~ warn-undefined-operation
+    let shifted: i32 = n << 32u32; //~ warn-undefined-operation
+    let wide: u64 = k >> 64i32; //~ warn-undefined-operation
+    let saved: i32 = n % (old 0i32); //~ warn-undefined-operation
+    a[n / 0i32] = (n + 1) / 0i32; //~ warn-undefined-operation warn-undefined-operation
+    byte <<= 7u32;
+    byte /= 1u8;
+    let least: i32 = n - (-2147483647i32 - 1i32);
+    let named: i32 = n / zero;
+    let local: i32 = 0;
+    let read: i32 = n / local;
+    let address: usize = as<usize>(n) / ptr_as<usize>(&x);
+    // A relocation on the left cannot change the divisor or shift count.
+    ptr_as<usize>(&x) / 0usize; //~ warn-undefined-operation
+    ptr_as<usize>(&x) % as<usize>(0); //~ warn-undefined-operation
+    ptr_as<usize>(&x) << 64u8; //~ warn-undefined-operation
+    ptr_as<usize>(&x) >> -1i32; //~ warn-undefined-operation
+    ptr_as<usize>(&x) >> 63u8;
+    as<i32*>(null) + n; //~ warn-undefined-operation
+    n + as<i32*>(null); //~ warn-undefined-operation
+    as<i32*>(null)[n]; //~ warn-undefined-operation
+    return z / 0.0 + 1.0 / 0.0;
+}
+struct Resource { fn drop(&mut self) -> void {} }
+fn storage() -> void {
+    init_at(ptr_as<mut i32*>(0usize), 1); //~ warn-undefined-operation
+    volatile_load(ptr_as<i32*>(1usize)); //~ warn-undefined-operation
+    volatile_store(&a[3], 1); //~ warn-undefined-operation
+    drop_at(ptr_as<mut Resource*>(0usize)); //~ warn-undefined-operation
+    drop_at(ptr_as<mut i32*>(0usize));
+    init_at(&a[2], 1);
+    volatile_load(&a[2]);
+    volatile_store(&a[2], 1);
+}
+// Other operations need both operands. Unsigned arithmetic wraps.
+fn whole(n: i32) -> u32 {
+    let sum: i32 = 2147483647i32 + 1i32; //~ warn-undefined-operation
+    let least: i32 = -(-2147483647i32 - 1i32); //~ warn-undefined-operation
+    let byte: u8 = as<u8>(256.0); //~ warn-undefined-operation
+    let kind: Kind = enum_as<Kind>(1u8 + 2u8); //~ warn-undefined-operation
+    let order: bool = &x < &y; //~ warn-undefined-operation
+    let end: i32* = &a[0] + 4; //~ warn-undefined-operation
+    let read: i32 = *(&a[0] + 3); //~ warn-undefined-operation
+    let null_read: i32 = *ptr_as<i32*>(0usize); //~ warn-undefined-operation
+    let index: i32 = (&a[0])[3]; //~ warn-array-bounds
+    let maybe: i32 = n + 2147483647i32;
+    return 4294967295u32 + 1u32;
+}
+fn reached(n: i32) -> i32 {
+    let mut done: bool = false;
+    if (n == 1 && n / 0i32 == 1) { return 1i32 / 0i32; } //~ warn-undefined-operation warn-undefined-operation
+    for (let mut i: i32 = 1i32 / 0i32; i < n / 0i32; i %= 0i32) {} //~ warn-undefined-operation warn-undefined-operation warn-undefined-operation
+    switch (n / 0i32) { case 0 { return n > 1 ? n / 0i32 : 0; } else {} } //~ warn-undefined-operation warn-undefined-operation
+    a[3] = stop();
+    return 1i32 / 0i32;
+}
+fn skipped(n: i32) -> i32 {
+    let mut done: bool = false;
+    if (done) { return 1i32 / 0i32; }
+    if (size_of<usize>() == 4) { return 1i32 / 0i32; }
+    if (n == 1 && false) { return 1i32 / 0i32; }
+    if (n == 2) { return (n == 1 && false) ? (1i32 / 0i32) + 5i32 : 2; }
+    if (n == 3) { *(&a[0] + 3) = stop(); }
+    if (n == 4) { return stop() + 1i32 / 0i32; }
+    if (n == 5) { return (1i32 / 0i32) + stop(); } //~ warn-undefined-operation
+    return true ? 1 : 1i32 / 0i32;
+}
+
+fn main() -> i32 {
+    let local: u8 = (as<u8>(256.0) == 0) ? next_byte() : 1; //~ warn-undefined-operation
+    return 0;
+}

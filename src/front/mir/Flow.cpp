@@ -4,14 +4,31 @@
 #include <set>
 
 namespace huc::mir {
+BlockId Terminator::selected(uint64_t value) const {
+    if (kind == End::Branch)
+        return value ? yes : no;
+    for (auto &arm : arms)
+        if (std::ranges::find(arm.values, value) != arm.values.end())
+            return arm.target;
+    return yes;
+}
+
 namespace {
 using States = std::vector<State>;
 
+// A child has no state on a path where its parent is absent. On all
+// other paths its two bits describe just that child's cleanup.
+void reset(const Body &body, States &state, PlaceId place, State value) {
+    if (!place || !body.places[place].tracked)
+        return;
+    state[place.index] = value;
+    if (auto it = body.parts.find(place); it != body.parts.end())
+        for (auto [_, child] : it->second)
+            reset(body, state, child, value == State::Active ? value : State::Absent);
+}
+
 void effect(const Body &body, const Instruction &op, States &state) {
-    auto set = [&](PlaceId place, State value) {
-        if (place && body.places[place].tracked)
-            state[place.index] = value;
-    };
+    auto set = [&](PlaceId place, State value) { reset(body, state, place, value); };
     switch (op.code) {
     case Code::Activate:
         set(op.dest, State::Active);
@@ -37,7 +54,13 @@ void effect(const Body &body, const Instruction &op, States &state) {
 void solve(Body &body) {
     auto first = BlockId{0};
     auto &entry = body.blocks[first];
-    entry.incoming.assign(body.places.size(), State::Inactive);
+    entry.incoming.assign(body.places.size(), State::Absent);
+    for (uint32_t i = 0; i < body.places.size(); ++i) {
+        PlaceId id{i};
+        auto &place = body.places[id];
+        if (!place.parent && place.tracked)
+            reset(body, entry.incoming, id, State::Inactive);
+    }
     entry.reachable = true;
     std::deque<BlockId> work{first};
     while (!work.empty()) {
@@ -54,8 +77,9 @@ void solve(Body &body) {
                 succ.reachable = true;
             } else {
                 for (size_t i = 0; i < state.size(); ++i) {
-                    if (state[i] != succ.incoming[i] && succ.incoming[i] != State::MaybeActive) {
-                        succ.incoming[i] = State::MaybeActive;
+                    auto merged = State(unsigned(state[i]) | unsigned(succ.incoming[i]));
+                    if (merged != succ.incoming[i]) {
+                        succ.incoming[i] = merged;
                         changed = true;
                     }
                 }
@@ -68,7 +92,7 @@ void solve(Body &body) {
 // Only search for an explanation after the fixed point is known. Walk
 // backwards from this use, stopping at a fresh initialization on each
 // path. A move in a later, unrelated arm must never be cited.
-const Instruction *cause(const Body &body, const Block &start, const Instruction &use,
+const Instruction *cause(const Body &body, const Block &start, const Instruction &use, PlaceId slot,
                          Span &branch) {
     struct Step {
         const Block *block;
@@ -80,7 +104,7 @@ const Instruction *cause(const Body &body, const Block &start, const Instruction
         if (b.reachable)
             b.end.each_successor(
                 [&](BlockId next) { predecessors[&body.blocks[next]].push_back(&b); });
-    if (start.incoming[use.dest.index] == State::MaybeActive) {
+    if (start.incoming[slot.index] == State::MaybeActive) {
         std::deque<const Block *> pending{&start};
         std::set<const Block *> checked;
         while (!pending.empty() && !branch) {
@@ -104,10 +128,22 @@ const Instruction *cause(const Body &body, const Block &start, const Instruction
         bool stop = false;
         while (end) {
             auto &op = block->instructions[--end];
-            if (op.code == Code::Relocate && op.left == use.dest)
+            if (op.code == Code::Relocate && op.left == slot)
                 return &op;
-            if (op.dest != use.dest)
+            if (op.dest != slot) {
+                // Rebuilding an ancestor starts a fresh lifetime for every
+                // field. Do not attribute a later error to its former value.
+                if (op.code == Code::Activate || op.code == Code::SetActive ||
+                    op.code == Code::Live) {
+                    for (auto parent = body.places[slot].parent; parent;
+                         parent = body.places[parent].parent)
+                        if (op.dest == parent)
+                            stop = true;
+                    if (stop)
+                        break;
+                }
                 continue;
+            }
             if (op.code == Code::Drop || op.code == Code::DropIfActive ||
                 (op.code == Code::SetActive && !op.bits))
                 return &op;
@@ -125,8 +161,35 @@ const Instruction *cause(const Body &body, const Block &start, const Instruction
     }
     return nullptr;
 }
-std::string name(const Program &p, const Place &place) {
-    return place.symbol ? p.symbols[place.symbol].name : "temporary";
+// Inactive descendants are immaterial to a skipped cleanup. Once a
+// user destructor would run, its entire receiver has to be present.
+PlaceId missing(const Body &body, const States &state, PlaceId parent) {
+    auto parts = body.parts.find(parent);
+    if (parts == body.parts.end())
+        return {};
+    for (auto [_, child] : parts->second) {
+        if (!body.places[child].tracked)
+            continue;
+        if (state[child.index] != State::Active)
+            return child;
+        if (auto deeper = missing(body, state, child))
+            return deeper;
+    }
+    return {};
+}
+PlaceId incomplete_drop(const Body &body, const Program &p, const States &state, PlaceId parent) {
+    if (state[parent.index] == State::Inactive)
+        return {};
+    auto parts = body.parts.find(parent);
+    if (parts == body.parts.end())
+        return {};
+    if (p.types[body.places[parent].type].drop)
+        return missing(body, state, parent) ? parent : PlaceId{};
+    for (auto [_, child] : parts->second)
+        if (body.places[child].tracked)
+            if (auto bad = incomplete_drop(body, p, state, child))
+                return bad;
+    return {};
 }
 } // namespace
 
@@ -141,7 +204,10 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                     conflicts.emplace(op.dest, op.span);
             }
     auto reported = [&](const Instruction &use) {
-        auto [first, last] = conflicts.equal_range(use.dest);
+        auto root = use.dest;
+        while (body.places[root].parent)
+            root = body.places[root].parent;
+        auto [first, last] = conflicts.equal_range(root);
         for (; first != last; ++first) {
             auto site = first->second;
             if (site.file == use.span.file && site.begin <= use.span.begin &&
@@ -158,36 +224,60 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
             if (op.dest && body.places[op.dest].tracked) {
                 auto &slot = body.places[op.dest];
                 auto status = state[op.dest.index];
-                auto reason = [&](Diagnostic &diag) {
-                    auto n = name(p, slot);
+                auto reason = [&](Diagnostic &diag, PlaceId failed) {
+                    auto n = body.name(p, failed);
                     Span branch;
-                    if (auto *origin = cause(body, bb, op, branch))
+                    if (auto *origin = cause(body, bb, op, failed, branch))
                         diag.note(origin->code == Code::Relocate ? D::note_moved : D::note_ended,
                                   origin->span, {n});
-                    if (status == State::MaybeActive)
-                        diag.note(D::note_branch, branch ? branch : slot.origin, {n});
-                    else if (slot.symbol)
-                        diag.note(D::note_declaration, slot.origin, {n});
+                    auto &place = body.places[failed];
+                    if (state[failed.index] == State::MaybeActive)
+                        diag.note(D::note_branch, branch ? branch : place.origin, {n});
+                    else if (place.symbol)
+                        diag.note(D::note_declaration, p.symbols[place.symbol].span, {n});
                 };
-                if (op.code == Code::Use && status != State::Active && !reported(op)) {
-                    reason(diags.report(D::err_inactive_root, op.span,
-                                        {op.text, name(p, slot),
-                                         status == State::Inactive ? "Inactive" : "MaybeActive"}));
+                auto describe = [&](PlaceId id) {
+                    return state[id.index] == State::Inactive ? "Inactive" : "MaybeActive";
+                };
+                if ((op.code == Code::Use || op.code == Code::Observe || op.code == Code::Select) &&
+                    !reported(op)) {
+                    if (status != State::Active)
+                        reason(diags.report(D::err_inactive_root, op.span,
+                                            {op.text, body.name(p, op.dest), describe(op.dest)}),
+                               op.dest);
+                    else if (op.code != Code::Select)
+                        if (auto child = missing(body, state, op.dest))
+                            reason(diags.report(D::err_partial_object, op.span,
+                                                {op.text, body.name(p, op.dest),
+                                                 body.name(p, child), describe(child)}),
+                                   child);
+                }
+                if (op.code == Code::DropIfActive) {
+                    if (auto receiver = incomplete_drop(body, p, state, op.dest)) {
+                        auto child = missing(body, state, receiver);
+                        auto &type = p.types[body.places[receiver].type];
+                        reason(
+                            diags.report(D::err_partial_object, op.span,
+                                         {"run " + type.name + ".drop on", body.name(p, receiver),
+                                          body.name(p, child), describe(child)}),
+                            child);
+                    }
                 }
                 if (op.code == Code::CheckOwner && status != State::Active)
-                    reason(
-                        diags.report(D::err_destination_root, op.span, {name(p, slot), op.text}));
+                    reason(diags.report(D::err_destination_root, op.span,
+                                        {body.name(p, op.dest), op.text}),
+                           op.dest);
                 // A Basic RHS can itself assign to the fixed destination.
                 // Check both boundaries and report a store only once.
                 if ((op.code == Code::BeginStore || op.code == Code::Activate) && slot.fixed_once &&
                     status != State::Inactive && invalid_stores.emplace(op.dest, op.span).second)
-                    diags.report(D::err_fixed_reinit, op.span, {name(p, slot)})
+                    diags.report(D::err_fixed_reinit, op.span, {body.name(p, op.dest)})
                         .note(D::note_source, slot.origin);
                 if (op.code == Code::Conflict)
                     diags
                         .report(op.bits ? D::err_receiver_moved : D::err_argument_address, op.span,
-                                {name(p, slot)})
-                        .note(D::note_moved, op.related, {name(p, slot)});
+                                {op.text})
+                        .note(D::note_moved, op.related, {op.text});
             }
             if (diags.stopped())
                 return false;
@@ -206,7 +296,42 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
     return true;
 }
 
+namespace {
+// Emit a normal destructor call whenever possible. Only partial objects
+// need a sequence of individual drops. Guard a child by every enclosing
+// conditional owner, including when that child is always live within it.
+void cleanup(Body &body, const Program &p, const States &state, PlaceId id, Span site,
+             std::vector<Instruction> &out, std::vector<PlaceId> &guards) {
+    auto &slot = body.places[id];
+    auto status = slot.tracked ? state[id.index] : State::Active;
+    if (status == State::Inactive || !p.types[slot.type].advanced) {
+        out.push_back({Code::Deactivate, site, id});
+        return;
+    }
+    if (status == State::MaybeActive)
+        guards.push_back(id);
+    if (!missing(body, state, id)) {
+        auto &op = out.emplace_back(
+            Instruction{guards.empty() ? Code::Drop : Code::GuardedDrop, site, id});
+        op.guards = guards;
+        for (auto guard : guards)
+            body.places[guard].flag = true;
+    } else {
+        auto &type = p.types[slot.type];
+        for (auto it = type.fields.rbegin(); it != type.fields.rend(); ++it)
+            if (p.types[p.symbols[*it].type].advanced)
+                cleanup(body, p, state, body.part(p, id, *it, site), site, out, guards);
+        if (type.base && p.types[type.base].advanced)
+            cleanup(body, p, state, body.part(p, id, {}, site), site, out, guards);
+        out.push_back({Code::EndParts, site, id});
+    }
+    if (status == State::MaybeActive)
+        guards.pop_back();
+}
+} // namespace
+
 void elaborate(Body &body, const Program &p) {
+    std::vector<PlaceId> guards;
     for (uint32_t i = 0; i < body.blocks.size(); ++i) {
         auto &block = body.blocks[BlockId{i}];
         if (!block.reachable) {
@@ -215,31 +340,20 @@ void elaborate(Body &body, const Program &p) {
             continue;
         }
         auto state = std::move(block.incoming);
-        for (auto &op : block.instructions) {
-            if (op.code == Code::DropIfActive) {
-                auto &slot = body.places[op.dest];
-                auto status = state[op.dest.index];
-                if (!p.types[slot.type].advanced || status == State::Inactive)
-                    op.code = Code::Deactivate;
-                else if (status == State::Active)
-                    op.code = Code::Drop;
-                else {
-                    slot.flag = true;
-                    op.code = Code::GuardedDrop;
-                }
-                state[op.dest.index] = State::Inactive;
-            } else {
-                if (op.code == Code::SetActive) {
-                    op.flag_only = true;
-                    op.code = op.bits ? Code::Activate : Code::Deactivate;
-                }
-                effect(body, op, state);
+        auto built = std::move(block.instructions);
+        for (auto &op : built) {
+            if (op.code == Code::DropIfActive)
+                cleanup(body, p, state, op.dest, op.span, block.instructions, guards);
+            effect(body, op, state);
+            if (op.code == Code::DropIfActive || op.code == Code::BeginStore ||
+                op.code == Code::CheckOwner || op.code == Code::Conflict)
+                continue;
+            if (op.code == Code::SetActive) {
+                op.flag_only = true;
+                op.code = op.bits ? Code::Activate : Code::Deactivate;
             }
+            block.instructions.push_back(std::move(op));
         }
-        std::erase_if(block.instructions, [](auto &op) {
-            return op.code == Code::BeginStore || op.code == Code::CheckOwner ||
-                   op.code == Code::Conflict;
-        });
     }
     body.stage = Stage::Final;
 }

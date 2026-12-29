@@ -1,0 +1,53 @@
+// A ring buffer in raw bytes.
+struct Ring {
+    let [align(8)] mut room: u8[32];
+    let mut head: usize;
+    let mut count: usize;
+    fn init(&mut self) : head = 0, count = 0 {}
+    fn at(&mut self, n: usize) -> mut ITEM* {
+        return ptr_as<mut ITEM*>(&self.room[0]) + (self.head + n) % 8;
+    }
+    fn push(&mut self, mut x: ITEM) -> void {
+        if (self.count == 8) {
+            drop_at(self.at(0));
+            self.head = (self.head + 1) % 8;
+            self.count -= 1;
+        }
+        init_at(self.at(self.count), x);
+        self.count += 1;
+    }
+    fn pop(&mut self) -> ITEM {
+        let slots: mut ITEM* = ptr_as<mut ITEM*>(&self.room[0]);
+        let mut x: ITEM = slots[self.head];
+        self.head = (self.head + 1) % 8;
+        self.count -= 1;
+        return x;
+    }
+    fn rotate(&mut self) -> void {
+        let slots: mut ITEM* = ptr_as<mut ITEM*>(&self.room[0]);
+        let mut x: ITEM = slots[self.head];
+        self.head = (self.head + 1) % 8;
+        init_at(&slots[(self.head + self.count - 1) % 8], x);
+    }
+    fn drop(&mut self) -> void {
+        while (self.count > 0) {
+            drop_at(ptr_as<mut ITEM*>(&self.room[0]) + self.head);
+            self.head = (self.head + 1) % 8;
+            self.count -= 1;
+        }
+    }
+}
+fn main() -> i32 {
+    {
+        let mut r: Ring = Ring();
+        for (let mut n: i32 = 0; n < 11; n += 1) {
+            r.push(ITEM(n));
+        }
+        r.rotate();
+        let mut a: ITEM = r.pop();
+        if (a.read() != 4) {
+            return 2;
+        }
+    }
+    return live;
+}

@@ -1,0 +1,132 @@
+Pointers and indices in variables, fields and globals that change between two uses.
+
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn drop(&mut self) -> void {} }
+struct Node { let item: mut Item*; let at: usize; let mut free: mut Item*; fn [fieldwise] init(&mut self, item: mut Item*, at: usize, free: mut Item*); }
+struct Keeper { let node: Node; let mut k: usize; fn [fieldwise] init(&mut self, node: Node, k: usize); fn drop(&mut self) -> void {} }
+let mut gn: mut Node*;
+fn f(n: mut Node*, m: mut Node*, xs: mut Item*, other: mut Item*, b: bool, w: mut Keeper*) -> i32 {
+    let mut x: Item = Item(1); let mut y: Item = Item(2); let mut sum: i32 = 0;
+    let mut own: Node = Node(&x, 0, &x);
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept fixed_pointer_field
+let t: Item = *n->item;
+init_at(n, Node(other, 1, other));
+sum = n->item->n;
+--- accept fixed_index_field
+let t: Item = xs[n->at];
+init_at(n, Node(other, 1, other));
+sum = xs[n->at].n;
+--- accept fixed_by_assignment
+let t: Item = xs[n->at];
+*n = Node(other, 1, other);
+sum = xs[n->at].n;
+--- accept fixed_global
+let t: Item = xs[gn->at];
+init_at(gn, Node(other, 1, other));
+sum = xs[gn->at].n;
+--- accept fixed_alias
+let t: Item = xs[n->at];
+init_at(m, Node(other, 1, other));
+sum = xs[n->at].n;
+--- accept fixed_copy
+let t: Item = xs[n->at];
+*n = *m;
+sum = xs[n->at].n;
+--- accept fixed_nested
+let t: Item = xs[w->node.at];
+init_at(ptr_as<mut Node*>(&w->node), Node(other, 1, other));
+sum = xs[w->node.at].n;
+--- accept own_again
+let t: Item = xs[own.at];
+own = Node(other, 1, other);
+sum = xs[own.at].n;
+--- accept own_pointer
+let t: Item = xs[own.at];
+init_at(&own, Node(other, 1, other));
+sum = xs[own.at].n;
+--- accept mut_field
+let t: Item = *n->free;
+init_at(n, Node(other, 1, other));
+sum = n->free->n;
+--- accept mut_field_store
+let t: Item = *n->free;
+n->free = other;
+sum = n->free->n;
+--- accept mut_field_alias
+let t: Item = *n->free;
+m->free = other;
+sum = n->free->n;
+--- accept loop
+for (let mut i: usize = 0; i < 2; i += 1) {
+    let t: Item = *n->item;
+    init_at(n, Node(other + i, 1, other));
+    init_at(n->item, Item(3));
+}
+--- accept known_pointer
+let mut p: mut Item* = &x;
+drop_at(p);
+p = &y;
+sum = p->n;
+init_at(&x, Item(1));
+--- accept known_in_loop
+let mut p: mut Item* = &x;
+for (let mut i: i32 = 0; i < 2; i += 1) {
+    drop_at(p);
+    init_at(p, Item(2));
+    p = &y;
+}
+sum = p->n;
+--- accept known_branch
+let mut p: mut Item* = &x;
+if (b) {
+    p = &y;
+}
+drop_at(&x);
+init_at(&x, Item(2));
+drop_at(p);
+init_at(p, Item(2));
+sum = x.n + y.n;
+--- accept known_index
+let mut i: usize = 0;
+drop_at(xs + i);
+i = 1;
+sum = xs[i].n;
+--- accept known_through_pointer
+let mut p: mut Item* = &x;
+let pp: mut (mut Item*)* = &p;
+drop_at(&x);
+*pp = &y;
+sum = p->n;
+init_at(&x, Item(1));
+--- accept known_index_pointer
+let mut i: usize = 0;
+let pi: mut usize* = &i;
+drop_at(xs + i);
+*pi = 1;
+sum = xs[i].n;
+--- accept jump_back
+let mut p: mut Item* = &x;
+let mut c: i32 = 0;
+label again: drop_at(p);
+init_at(p, Item(1));
+p = &y;
+c += 1;
+if (c < 3) {
+    goto again;
+}
+sum = x.n + y.n;
+--- reject known_pointer_bad
+let mut p: mut Item* = &x;
+drop_at(p); // cause
+sum = x.n;  // error
+--- reject same_field
+let t: Item = *n->item; // cause
+sum = n->item->n;  // error
+--- reject known_index_bad
+let mut i: usize = 0;
+let t: Item = xs[i]; // cause
+sum = xs[0].n;  // error

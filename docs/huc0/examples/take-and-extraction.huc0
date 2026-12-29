@@ -116,7 +116,7 @@ fn main() -> i32 {
         holder.envelope.item.id = 3;
         events = 0;
         let out: Probe = holder.envelope.item; // direct nested-field extraction
-        init_at(&holder.envelope.item, Probe());
+        holder.envelope.item = Probe();
         if (out.id != 3 || holder.envelope.item.id != 0 ||
             events != 1 ||
             last_default != ptr_as<usize>(&holder.envelope.item)) {

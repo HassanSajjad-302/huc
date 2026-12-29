@@ -1,0 +1,46 @@
+// An optional value in a union.
+union Cell {
+    let mut value: ITEM;
+}
+struct Opt {
+    let mut cell: Cell;
+    let mut full: bool;
+    fn init(&mut self) : full = false {}
+    fn set(&mut self, mut x: ITEM) -> void {
+        self.reset();
+        init_at(&self.cell.value, x);
+        self.full = true;
+    }
+    fn reset(&mut self) -> void {
+        if (self.full) {
+            drop_at(&self.cell.value);
+            self.full = false;
+        }
+    }
+    fn get(&mut self) -> ITEM {
+        self.full = false;
+        return self.cell.value;
+    }
+    fn swap_in(&mut self, mut x: ITEM) -> ITEM {
+        let mut before: ITEM = self.cell.value;
+        init_at(&self.cell.value, x);
+        return before;
+    }
+    fn drop(&mut self) -> void {
+        self.reset();
+    }
+}
+fn main() -> i32 {
+    {
+        let mut o: Opt = Opt();
+        o.set(ITEM(1));
+        o.set(ITEM(2));
+        let mut a: ITEM = o.swap_in(ITEM(3));
+        let mut b: ITEM = o.get();
+        o.set(ITEM(4));
+        if (a.read() != 2 || b.read() != 3) {
+            return 2;
+        }
+    }
+    return live;
+}

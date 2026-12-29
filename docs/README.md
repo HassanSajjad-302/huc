@@ -137,6 +137,13 @@ A global that captures an
 needs startup. The saved pointer continues to refer to the startup
 thread's instance when another thread reads it.
 
+The compiler checks [partial moves](huc0/huc0-specification.md#partial-moves)
+and [lifetime evidence](huc0/huc0-specification.md#lifetime-evidence)
+before optimization. A move from a direct field cancels that field's
+cleanup. A move through a pointer or index leaves cleanup due.
+[Staging](huc1/huc1-specification.md#58-runtime-checks-and-compiler-execution)
+uses the same rules for each concrete type.
+
 The HUC1 translator, its evaluator and synchronized debugger views
 are planned. See the [implementation status](../README.md#status).
 
@@ -156,7 +163,7 @@ Start with the [HUC0 README](huc0/README.md).
 
 The [runtime diagnostic reference](huc0/diagnostics.md) gives the
 messages and examples for the shared checks, including the
-[ten default warnings](huc0/diagnostics.md#default-warnings).
+[five default warnings](huc0/diagnostics.md#default-warnings).
 
 ## HUC1
 
@@ -228,8 +235,8 @@ checks the reference, and can emit a C++20 header for the compiler.
 Generating the header requires LLVM. The generated header itself uses
 only the C++ standard library.
 
-1. Pick a stable record name, for example `warn_old_move`. The public
-   heading is [warn-old-move](huc0/diagnostics.md#warn-old-move). Use
+1. Pick a stable record name, for example `err_empty_slot`. The public
+   heading is [err-empty-slot](huc0/diagnostics.md#err-empty-slot). Use
    the same name as the link text in other documents. Use named fields
    like `{place}` in the message. Keep the cause and the remedy distinct.
 2. Put a `###` heading for the code in the appropriate reference.

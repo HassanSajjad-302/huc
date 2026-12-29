@@ -1,9 +1,9 @@
 # HUC0 programming guidelines
 
-HUC0 tracks whole locals and by-value parameters. The programmer manages
-lifetimes through pointers and inside fields and array elements. This
-guide shows how to keep those values live until their last use under the
-adopted rules. See the [specification](huc0-specification.md) and its
+HUC0 tracks locals, by-value parameters, `self` and their direct fields.
+Moving through a pointer or index leaves cleanup due. The program
+must maintain each such slot until its last use. See the
+[specification](huc0-specification.md) and its
 [undefined behavior summary](huc0-specification.md#10-undefined-behavior-summary).
 
 Before a replacement or a call, ask three questions:
@@ -29,7 +29,7 @@ The examples are independent of each other. In them, `File`, `Text`,
 | `x = e;` for Advanced `x` | Save any inputs that must survive destruction of the old value | [2.1](#21-prefer-a-named-local-to-old) |
 | `items[i] = copy items[j];` | If the indices can coincide, guard the assignment or finish the copy first | [2.2](#22-two-indices-may-select-the-same-element) |
 | `old` | Check whether you saved a value, an address, or a borrowed view. The marked expression runs before the destination is selected | [2.3](#23-check-what-old-saves) |
-| `init_at(p, e)` over a live value | After any `old` operands, the old lifetime ends without cleanup before the initializer runs | [2.4](#24-init_at-ends-the-old-value-before-it-builds) |
+| `init_at(p, e)` over a live value | A scalar or plain Basic copy reads first. Other initializers build in place | [2.4](#24-init_at-ends-the-old-value-before-it-builds) |
 | A relocation or a container reallocation | Take a new pointer to the element in its new storage | [3.1](#31-take-a-new-pointer-after-a-relocation) |
 | A fresh relocatable argument or result | Identify the first handover. Saved addresses into the source lose access there | [3.2](#32-a-call-hands-a-fresh-value-over) |
 | `return name;` of a `[result]` local | A relocatable local ends at return. For a non-relocatable type, cleanup can still change the caller's object and must leave it live | [3.3](#33-a-later-locals-cleanup-runs-after-the-return) |
@@ -46,20 +46,20 @@ The examples are independent of each other. In them, `File`, `Text`,
 
 After the `old` operands run, an Advanced assignment selects the
 destination, performs any cleanup due there, and builds the right side
-in that slot. A whole tracked local that has already been moved out has
+in that slot. A tracked place that has already been moved out has
 no old value to drop. For an untracked destination, ordinary assignment
 requires a live value to destroy (HUC0 specification section 6.3).
 
 | The destination | What happens when the right side reads the old value after cleanup |
 |---|---|
-| A whole local or by-value parameter read by name | **Error.** The tracked root is Inactive during initialization |
-| A field, element, pointee, or global | **UB** at the read. A visible dependency should get [warn-read-after-drop](diagnostics.md#warn-read-after-drop) |
+| A local, by-value parameter or direct field | **Error.** The destination is Inactive during the build |
+| An element, pointee, union member or global | **Error** for a proven read of the destroyed value. Otherwise an invalid read is UB |
 
-A finished part of a new value is already live. For example, suppose
-`self.pair` is a mutable field of type `Item[2]` and `Item` is Advanced.
-In `self.pair = [Item(8), Item(self.pair[0].tag)];`, the second
-initializer reads the **new** first element. If its tag was set to 8, the
-read gives 8.
+A finished part of a new value is already live. For example, in
+`*p = [Item(8), Item((*p)[0].tag)];` the second initializer reads
+the **new** first element. If its tag was set to 8, the read gives 8.
+A direct name such as `self.pair` stays Inactive until the whole
+assignment finishes.
 
 For a live Basic destination, assignment selects the place, evaluates
 the right side, and then stores the result. For example, swapping the
@@ -94,8 +94,8 @@ self.name = Text(count);
 
 For an array of `Text` values, `items[i] = copy items[j];` destroys
 element `i` before it copies element `j`. With equal indices the copy
-reads a destroyed text. This is UB even when the compiler cannot tell
-whether the indices coincide ([warn-overlap](diagnostics.md#warn-overlap)).
+reads a destroyed text. Reusing the same unchanged index is an error.
+Two different indices can still select the same slot.
 
 If the assignment of an element to itself should do nothing, say so:
 
@@ -194,41 +194,24 @@ If `after_drop` starts false and the destructor sets it to true, this
 builds `Text(n)`. Marking the whole conditional with `old` would select
 zero instead.
 
-**Moving a field out leaves its cleanup due.** Moving a whole tracked
-local makes it Inactive. A field has no such flag, even when the same
-field name appears on both sides. Here `grow` takes a relocatable
+**Direct fields follow locals.** Suppose `grow` takes a relocatable
 Advanced `Buffer` by value and returns a new one.
 
 ```huc
-buffer = grow(old buffer);                     // a local: valid
-self.buffer = grow(old self.buffer);           // a field: UB
-init_at(&self.buffer, grow(old self.buffer));  // valid
-self.buffer = grow(old take self.buffer);      // valid, if Buffer() exists
+buffer = grow(old buffer);
+self.buffer = grow(old self.buffer);
 ```
 
-The second line should get [warn-old-move](diagnostics.md#warn-old-move).
-It tries to destroy the empty field **before** calling `grow`.
-Moving the call inside `old` changes the timing but leaves the
-same problem. In `self.buffer = (old grow(self.buffer));`, the result
-waits in a hidden local while assignment tries to destroy the empty
-field.
-
-Use `init_at` when the field is empty. Use `old take` when a default
-value is suitable and can be destroyed immediately. If only one path
-moves the field out, use `init_at` on that path and ordinary assignment
-on the path that still owes cleanup. The same applies to an element,
-a pointee, or a global. For example, in
-`self.buffer = grow(old reuse ? self.buffer : make());` only the true
-path empties the field. Preserve the early call of `make` on the other
-path.
+Both moves cancel cleanup. Even when `self.buffer` moves on only
+one path, assignment drops the old buffer only where it remains live.
 
 ```huc
-if (reuse) {
-    init_at(&self.buffer, grow(old self.buffer));
-} else {
-    self.buffer = grow(old make());
-}
+self.buffer = grow(old reuse ? self.buffer : make());
 ```
+
+Through a fixed pointer, `p->buffer = grow(old p->buffer);` would
+destroy the empty field before calling `grow`. Use
+`init_at(&p->buffer, grow(old p->buffer));`.
 
 For an element, select its slot once, before the move. Here
 `next_index()` runs once and `grow` takes the old buffer by value.
@@ -245,15 +228,21 @@ through another pointer, `slot` can no longer be used to rebuild one.
 
 ### 2.4 `init_at` ends the old value before it builds
 
-`init_at(p, e)` builds `e` in the slot `*p`. A value that is in the slot
-ends first, and no cleanup runs for it
-(HUC0 specification section 6.7.1).
+Evaluate `old` operands first and the pointer once. No cleanup runs
+for the old value. HUC0 specification section 6.7.1 distinguishes
+two orders.
 
-- **The value must not read the slot.** `init_at(&item, Item(item.id))`
-  reads `id` from an item that has ended. This is UB
-  ([warn-init-at-read](diagnostics.md#warn-init-at-read)) for a Basic type
-  too. Read the field first, in a local or with `old`:
-  `init_at(&item, Item(old item.id))`.
+```huc
+init_at(&n, n + 1);               // scalar, read first
+init_at(&p, p);                   // Basic Pair, read first
+init_at(&p, Pair(p.b, p.a));      // error, builds in place
+init_at(&p, (old Pair(p.b, p.a))); // save both fields before the build
+```
+
+- **An in-place build must not read the old value.** `init_at(&item, Item(item.id))`
+  reads `id` after the old lifetime ends. This is
+  [err-empty-slot](diagnostics.md#err-empty-slot), even for a Basic
+  type. Save the field first with `init_at(&item, Item(old item.id))`.
 - **Building over a live value is allowed.** Its cleanup is skipped.
   Release or transfer any resource that depended on that cleanup.
 - **The tracked state stays the same.** Even with a written `&item`,
@@ -278,8 +267,8 @@ inspect(saved);    // UB when inspect reads the old File
 ```
 
 - **`saved` still points at the old place.** The same holds for a pointer
-  to a field. [warn-inactive-access](diagnostics.md#warn-inactive-access)
-  can flag a read of that empty slot.
+  to a field. A direct read through a fixed pointer can be rejected.
+  Passing an address to a helper alone proves no read.
 - **Growth can move elements.** Reacquire element pointers after any
   operation that may have reallocated the backing storage.
 - **Use `[norelocate]` for a registration that relies on a stable
@@ -365,8 +354,7 @@ held 1 at the `return`:
 | `[result]`, non-relocatable | Valid. The local is the caller's object, so the caller gets 2. The cleanup must leave a live value there |
 
 For a relocatable `[result]` local, finish the work before the `return`
-([warn-result-cleanup](diagnostics.md#warn-result-cleanup),
-HUC0 specification section 7.8). The
+(HUC0 specification section 7.8). The
 [ABI reference](abi.md#83-cleanup-after-return-binding) has this example as
 code.
 
@@ -493,11 +481,11 @@ paths disagree and cleanup depends on the result
 ```huc
 drop_at(&file);        // ends the File. The flag of `file` is still true
 file.[active] = true;  // changes nothing: the flag builds no File
-drop file;             // UB: the cleanup reaches an empty slot
+drop file;             // error, the cleanup reaches an empty slot
 ```
 
 - **Look for both locations.** In
-  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup), `drop_at`
+  [err-empty-slot](diagnostics.md#err-empty-slot), `drop_at`
   empties the slot and the final `drop` tries to destroy it again.
 - **To close a live mutable local early, write `drop file;`.** It
   destroys the value and marks the root Inactive. A scope that ends
@@ -515,30 +503,36 @@ drop file;             // UB: the cleanup reaches an empty slot
 - **Clearing the flag of a live object destroys nothing.** Its handle
   stays open. That can be a leak, and it is no UB.
 
-### 5.2 Moving a value out leaves its cleanup in place
+### 5.2 Moving a direct field cancels its cleanup
 
 ```huc
-let extracted: File = packet.file;     // the field is now empty
-init_at(&packet.file, File(next_fd));  // build it again before the cleanup
+let extracted: File = packet.file;
+packet.header.read();         // an intact sibling
+packet.file = File(next_fd);  // build in place
 ```
 
-- **Without the second line, the cleanup of `packet` destroys an empty
-  field.** That is UB.
-  [warn-partial-cleanup](diagnostics.md#warn-partial-cleanup) can flag
-  a possible missing part. A proven empty slot gets the more specific
-  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup).
-- **An assignment does not repair the field.** `packet.file = File(n);`
-  destroys the empty field first.
-- **`take` does both steps.** `let extracted: File = take packet.file;`
-  moves the file out and builds `File()` in the field, if `File` has an
-  `init` with no arguments.
-- **The same holds through a pointer to a local.** If `steal(&file)`
-  moves the file out through its pointer, the flag of `file` is still
-  true, and the end of the scope destroys an empty slot. Build a new
-  value there with `init_at`, or write `file.[active] = false;` after the
-  call (HUC0 specification section 6.4).
+- **Without the last line,** automatic cleanup skips the empty field.
+  A user `drop` requires a whole receiver. Refill the field before
+  that cleanup, a method call or a use of `packet` as a whole.
+- **A borrowed receiver must be whole on return.** Use
+  `return take self.file;` if `File()` is a suitable replacement.
+- **Name a temporary first.** `let file: File = receive().file;`
+  leaves the field's cleanup due at the end of the statement.
+- **A pointer leaves cleanup due.** If `steal(&file)` moves the value
+  out, rebuild with `init_at` or cancel the pending cleanup with
+  `file.[active] = false;`. A flag never creates a value.
+- **Prefer direct moves.** The compiler tracks Advanced locals, by-value
+  parameters, `self` and their direct Advanced fields, even nested ones.
+  Through a pointer, use `let file: File = take p->file;` if `File()`
+  is a suitable replacement.
+  Otherwise rebuild with `init_at` or remove the empty slot from the
+  container's live range.
+- **Save an address you intend to reuse.** A destructor can change a
+  stored pointer. Two evaluations of `node->item` need not give the same
+  pointer. For an Advanced `Item`, save `let slot: mut Item* = node->item;`.
+  A second consecutive `drop_at(slot);` is then an error.
 
-### 5.3 Assign only to a slot that holds a value
+### 5.3 Assign through a pointer only to a live slot
 
 An Advanced assignment through a pointer always tries to destroy the
 old value first. Use `init_at` to build in an empty slot.
@@ -553,17 +547,17 @@ init_at(slot, File(fd));  // builds in an empty slot
   (HUC0 specification section 4.9.8).
 - **A virtual structure needs `init_at` too.** Only construction sets its
   hidden pointer.
-- **Storing each field does not build a structure.** Its `init` builds
-  it. That holds for a Basic structure too.
+- **Build a HUC structure as a whole,** even a Basic one. Individual
+  field stores can fill a C structure. To rebuild an array of HUC
+  structures, construct each element before use or cleanup.
 - **A plain store can initialize a number or pointer.** The storage must
   be writable, suitably aligned, and large enough.
 
 ### 5.4 Different addresses do not make an Advanced `take` safe
 
 `*dst = take *src;` destroys the old destination before it takes the
-source. [warn-take-after-drop](diagnostics.md#warn-take-after-drop)
-can flag `*dst = take *dst;` but two different pointer names can hide
-the same dependency.
+source. A fixed pointer makes `*dst = take *dst;` a detectable
+error. Two different pointer names can hide the same dependency.
 
 - **Equal or overlapping slots are UB.**
 - **Separate slots can fail too.** If the destination owns the node that
@@ -1019,19 +1013,17 @@ the largest `unsigned`. These runs used x86-64 at `-O0` and `-O2`.
 
 ## 10. What a compiler can tell you
 
-- **Required error.** Reading a directly named root whose tracked state
-  is Inactive or MaybeActive is a compile-time error. In an Advanced
-  assignment this includes reading the destination local by name
-  after cleanup. A raw pointer can end a lifetime without updating that
-  state (HUC0 specification section 6.12).
-- **Warnings by default.** The [ten checks](diagnostics.md#default-warnings)
-  include a move before cleanup, an escaping address, a later global,
-  and an access that does not fit its byte slot. Each entry gives the
+- **Required errors.** The compiler rejects a direct use of an Inactive
+  or MaybeActive place and a whole-object use with a missing field.
+  A separate check rejects operations on a provably empty slot
+  (HUC0 specification section 6.12). Uncertainty in that check is silent.
+- **Warnings by default.** The [five checks](diagnostics.md#default-warnings)
+  cover addresses, global order and byte storage. Each entry gives the
   message, a triggering example and a repair. A warning can point to
   valid code. For example, passing the address of a result slot is legal
   if the callee never accesses the result through it.
 - **Read the notes.** For
-  [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup), look for
+  [err-empty-slot](diagnostics.md#err-empty-slot), look for
   the earlier move or destruction and the path to cleanup.
   A single change at the point of extraction may fix several exits.
 - **Aliases can hide a dependency.** A compiler that flags

@@ -1,12 +1,13 @@
 #include "front/sema/Constants.h"
 #include "front/sema/Checker.h"
 #include <algorithm>
+#include <llvm/Support/SaveAndRestore.h>
 
 namespace huc::front {
 void Checker::check_global_initializers() {
     constant::Evaluator evaluator(p, d, sources, req.cancellation);
     for (auto id : p.globals) {
-        evaluator.global(id);
+        evaluator.global(p, id);
         if (d.stopped())
             return;
     }
@@ -20,36 +21,18 @@ NumberFormat Evaluator::format(TypeId id) const {
 TargetNumber Evaluator::number(const Value &v) const {
     return {v.data.bits, format(v.data.type)};
 }
-Value Evaluator::runtime(Span site, std::string step) {
+Value Evaluator::runtime(Span site, const llvm::Twine &step) {
     if (!first_runtime) {
         first_runtime = site;
-        reason = std::move(step);
+        reason = step.str();
     }
     return {Form::Runtime};
 }
 Value Evaluator::invalid(ExprId id, std::string why) {
-    auto &op = tree.exprs[id].op;
-    issues.push_back({D::err_constant_operation, op.span, {why, op.text}, why});
+    auto &e = tree.exprs[id];
+    auto &op = e.kind == syntax::Expr::Call ? tree.exprs[e.args.front()].op : e.op;
+    issues.push_back({id, D::err_constant_operation, op.span, {why, op.text}, why});
     return {Form::Undefined};
-}
-
-void Evaluator::diagnose(const Issue &issue, bool required) {
-    auto code = required || issue.required            ? issue.code
-                : issue.code == D::err_constant_index ? D::warn_array_bounds
-                                                      : D::warn_startup_undefined;
-    if (!reported.emplace(code, issue.site).second)
-        return;
-    if (code == D::warn_startup_undefined) {
-        d.report(code, issue.site, {issue.reason});
-    } else if (code == D::warn_array_bounds) {
-        d.report(code, issue.site, {issue.arguments[0], issue.arguments[1], issue.reason});
-    } else {
-        auto &diagnostic = d.report(code, issue.site, issue.arguments);
-        if (issue.declaration) {
-            auto &s = p.symbols[issue.declaration];
-            diagnostic.note(D::note_declaration, s.span, {s.name});
-        }
-    }
 }
 
 // The declaration is visible for address formation only. This is a name
@@ -105,9 +88,9 @@ void Evaluator::check_self(ExprId id, SymbolId global, bool read_pointee) {
     }
 }
 
-void Evaluator::global(SymbolId id) {
+void Evaluator::global(Program &program, SymbolId id) {
     poll(cancel);
-    auto &g = p.symbols[id];
+    auto &g = program.symbols[id];
     auto expr = p.definition(id).value;
     if (expr)
         check_self(expr, id);
@@ -118,18 +101,21 @@ void Evaluator::global(SymbolId id) {
     Value result = g.attrs.noinit ? Value{Form::Known, {InitialData::Unwritten, g.type}}
                    : expr         ? value(expr)
                                   : default_value(g.type, g.span);
-    bool invalid = result.form == Form::Undefined || d.stopped();
+    // A runtime initializer can still have a required condition. The
+    // warnings cover its other undefined operations.
     for (auto &issue : issues) {
-        diagnose(issue, result.form != Form::Runtime);
-        invalid |= issue.required;
-    }
-    // Promoting a startup warning must not change the classification or
-    // suppress the independent missing-entry diagnostic.
-    if (invalid)
+        if (result.form == Form::Runtime && !issue.required)
+            continue;
+        auto &message = d.report(issue.code, issue.site, issue.arguments);
+        if (issue.declaration) {
+            auto &s = p.symbols[issue.declaration];
+            message.note(D::note_declaration, s.span, {s.name});
+        }
         return;
+    }
     g.constant = result.known();
     if (g.constant)
-        p.initializers.emplace(id, std::move(result.data));
+        program.initializers.emplace(id, std::move(result.data));
     if (!p.entry && (!g.constant || types[g.type].advanced)) {
         auto &message = d.report(D::err_global_startup, first_runtime ? first_runtime : g.span,
                                  {g.name, g.constant ? "shutdown" : "startup"});
@@ -160,11 +146,13 @@ Value Evaluator::record(TypeId type, SymbolId init, ExprId id) {
     auto &t = types[type];
     auto site = id ? where(id) : fn.span;
     auto *args = id ? &tree.exprs[id].args : nullptr;
-    if (!fn.attrs.fieldwise || t.advanced) {
+    // The warning pass visits each field default separately. At a call
+    // it needs only the supplied arguments, even for a fieldwise init.
+    if (checking_operations || !fn.attrs.fieldwise || t.advanced) {
         if (args)
             for (size_t j = 1; j < args->size(); ++j)
                 value((*args)[j]);
-        return runtime(site, "construction of '" + t.name + "' requires startup");
+        return runtime(site, llvm::Twine("construction of '") + t.name + "' requires startup");
     }
     Value out{Form::Known, {InitialData::Record, type, 0, init}};
     size_t arg = 1;
@@ -193,38 +181,100 @@ Value Evaluator::record(TypeId type, SymbolId init, ExprId id) {
 Value Evaluator::choice(ExprId id) {
     auto &e = tree.exprs[id];
     auto first = issues.size();
-    auto condition = value(e.args[0]);
+    auto condition = truth(e.args[0]);
     // A reached constant condition is required independently of the
     // surrounding aggregate. A runtime condition selects no known path.
     if (condition.form != Form::Runtime)
         for (size_t i = first; i < issues.size(); ++i)
             issues[i].required = true;
-    if (!condition.known())
+    if (!condition.known()) {
+        if (checking_operations)
+            for (size_t i = 1; i < e.args.size(); ++i)
+                value(e.args[i]);
         return condition;
-    bool take = condition.data.symbolic() || condition.data.bits;
-    p.constant_choices[id] = take;
+    }
+    bool take = condition.data.bits;
     if (p.expr(id).op == Op::Conditional)
         return value(e.args[take ? 1 : 2]);
-    if (take == (e.op.text == "||"))
-        return Value::scalar(bool_type, take);
-    auto right = value(e.args[1]);
-    if (!right.known())
-        return right;
-    return Value::scalar(bool_type, right.data.symbolic() || right.data.bits);
+    return take == (e.op.text == "||") ? condition : truth(e.args[1]);
+}
+
+Value Evaluator::truth(ExprId id) {
+    auto v = value(id);
+    if (!v.known())
+        return {v.form};
+    if (can_be_absent(v.data))
+        return runtime(where(id), "a weak C symbol can be absent");
+    if (v.data.symbolic() && may_meet(v.data, {}))
+        return runtime(where(id), "the test needs the final address bits");
+    return Value::scalar(bool_type, v.data.symbolic() || v.data.bits);
+}
+
+Value Evaluator::outcome(ExprId id) {
+    // A comparison can have a known outcome even when evaluating its
+    // operands requires startup. Leave that distinction intact in value().
+    auto &h = p.expr(id);
+    if (h.op == Op::Binary && h.constant)
+        return Value::scalar(bool_type, h.bits);
+    auto result = truth(id);
+    if (result.known())
+        return result;
+    auto &e = tree.exprs[id];
+    if (h.op == Op::Unary && e.op.text == "!") {
+        if (auto input = outcome(e.args.front()); input.known())
+            return Value::scalar(bool_type, !input.data.bits);
+    }
+    if (!e.short_circuit_binary())
+        return result;
+    auto left = outcome(e.args[0]);
+    bool decisive = e.op.text == "||";
+    if (left.known() && bool(left.data.bits) == decisive)
+        return left;
+    auto right = outcome(e.args[1]);
+    if (type(e.args[1]) == never_type || (right.known() && bool(right.data.bits) == decisive))
+        return Value::scalar(bool_type, decisive);
+    return left.known() ? right : result;
+}
+
+std::vector<Issue> Evaluator::undefined(ExprId id) {
+    issues.clear();
+    checking_operations = true;
+    value(id);
+    checking_operations = false;
+    return std::exchange(issues, {});
 }
 
 Value Evaluator::convert(ExprId id, Value v, TypeId dest) {
-    if (!v.known() || v.data.type == dest)
+    if (v.data.type == dest)
         return v;
     auto from = v.data.type;
     auto &s = types[from], &t = types[dest];
+    if ((t.pointer() || dest == usize_type) &&
+        (v.known() || (checking_operations && v.form == Form::Runtime)))
+        cast_pointer(v, s.element, t.element);
+    if (!v.known()) {
+        // A pointer cast or an unchanged round trip through usize keeps
+        // the storage. Its numeric address is still unknown.
+        if ((!s.pointer() && from != usize_type) || (!t.pointer() && dest != usize_type))
+            return {v.form};
+        v.data.type = dest;
+        return v;
+    }
+    // In a constant initializer, check the pointer when it is formed.
+    // A bare usize still wraps. Runtime casts generate no bounds check.
+    if (!checking_operations && from == usize_type && t.pointer() && v.bounds &&
+        (!v.bounds->contains(v.data.bits) || (v.data.symbolic() && v.data.bits > INT64_MAX)))
+        return invalid(id, "address outside the object");
     if (v.data.symbolic()) {
         // A same-width integer cast preserves the full relocation.
         // Narrowing it would need bits that only the linker knows.
-        bool data_address =
-            !s.callable() && !t.callable() &&
-            (t.pointer() || (t.kind == Kind::Integer && t.size == types[usize_type].size));
-        if (!data_address && !(s.callable() && t.callable()))
+        // A function type takes back only an unchanged function address.
+        bool preserved = t.callable()
+                             ? v.data.kind == InitialData::Symbol && !v.data.bits &&
+                                   p.symbols[v.data.symbol].kind == SymbolKind::Function
+                             : (t.pointer() && !s.callable()) ||
+                                   (t.kind == Kind::Integer && t.size == types[usize_type].size);
+        if (!preserved)
             return runtime(where(id), "the conversion needs the final address");
     } else if (t.callable() && !s.callable() && from != null_type) {
         return runtime(where(id), "the function address is obtained from an integer");
@@ -232,7 +282,8 @@ Value Evaluator::convert(ExprId id, Value v, TypeId dest) {
         auto n = number(v);
         auto bits = n.convert(format(dest));
         if (!bits) {
-            issues.push_back({D::err_constant_conversion,
+            issues.push_back({id,
+                              D::err_constant_conversion,
                               tree.exprs[id].op.span,
                               {n.str(), t.name},
                               "conversion of " + n.str() + " to '" + t.name + "'"});
@@ -241,7 +292,8 @@ Value Evaluator::convert(ExprId id, Value v, TypeId dest) {
         v.data.bits = *bits;
     } else if (t.kind == Kind::Enum && !t.enumerators.contains(v.data.bits & t.mask())) {
         auto n = number(v).str();
-        issues.push_back({D::err_enum_member,
+        issues.push_back({id,
+                          D::err_enum_member,
                           tree.exprs[id].op.span,
                           {n, t.name},
                           "conversion of " + n + " to '" + t.name + "'",
@@ -256,7 +308,7 @@ Value Evaluator::convert(ExprId id, Value v, TypeId dest) {
 // each element in x86-64 target order, independently of host byte order.
 Value Evaluator::bits(ExprId id, Value input) {
     if (!input.known())
-        return input;
+        return {input.form};
     auto dest = p.expr(id).type;
     auto &t = types[dest];
     if (input.data.kind == InitialData::Scalar && t.kind != Kind::Array)
@@ -291,29 +343,86 @@ Value Evaluator::bits(ExprId id, Value input) {
     return Value::scalar(dest, result);
 }
 
+std::string Evaluator::spelling(ExprId id, const Value &v) const {
+    return v.known() ? number(v).str() + types[v.data.type].name
+                     : std::string(sources.text(where(id)));
+}
+// A zero divisor or an invalid shift count is undefined for every left operand.
+void Evaluator::check_right(ExprId id, const Value &right) {
+    auto &e = tree.exprs[id];
+    std::string_view op = e.op.text;
+    if (op.ends_with('='))
+        op.remove_suffix(1);
+    if (!right.known() || right.data.symbolic() ||
+        (op != "/" && op != "%" && op != "<<" && op != ">>"))
+        return;
+    auto left = type(e.args[0]);
+    if (types[left].kind != Kind::Integer)
+        return;
+    TargetNumber zero{0, format(left)};
+    if (auto error = zero.binary(op, number(right)).error; !error.empty())
+        invalid(id, std::string(error) + " in " + spelling(e.args[0], {Form::Runtime}) + " " +
+                        e.op.text + " " + spelling(e.args[1], right));
+}
+
 Value Evaluator::binary(ExprId id) {
     auto &e = tree.exprs[id];
     auto &op = e.op.text;
-    if (op == "&&" || op == "||")
+    if (e.short_circuit_binary())
         return choice(id);
     auto left = value(e.args[0]);
     auto right = value(e.args[1]);
-    if (!left.known() || !right.known())
+    auto &result = types[p.expr(id).type];
+    if (result.pointer()) {
+        if (types[type(e.args[1])].pointer())
+            std::swap(left, right);
+        return advance(id, std::move(left), right, types[result.element].size, op == "-", true);
+    }
+    // An unsigned byte offset preserves a relocation or a known
+    // position within a local object. The arithmetic itself wraps.
+    if (p.expr(id).type == usize_type && (op == "+" || op == "-")) {
+        auto can_offset = [](const Value &base, const Value &amount) {
+            // A numeric address is still a known integer addend, even
+            // when a cast retained its type for a later projection.
+            return amount.known() && !amount.data.symbolic() &&
+                   (base.data.symbolic() || (!base.known() && !base.views.empty()) ||
+                    (base.bounds && !amount.bounds));
+        };
+        if (op == "+" && can_offset(right, left))
+            std::swap(left, right);
+        if (can_offset(left, right)) {
+            left.add_bytes(types, op == "+" ? right.data.bits : -right.data.bits);
+            return left;
+        }
+    }
+    // A relocation hides the left operand's bits just as a runtime read does.
+    if (!left.known() || left.data.symbolic())
+        check_right(id, right);
+    if (!left.known() || !right.known()) {
+        // Two named local places have comparable offsets even though
+        // neither address is a constant initializer.
+        if (checking_operations && op == "-" && types[type(e.args[0])].pointer() &&
+            left.data.kind == InitialData::Symbol && right.data.kind == InitialData::Symbol)
+            address_operation(id, left, right);
         return {std::max(left.form, right.form)};
+    }
+    if (p.expr(id).constant)
+        return Value::scalar(bool_type, p.expr(id).bits);
     if (left.data.symbolic() || right.data.symbolic() || types[left.data.type].pointer() ||
         types[right.data.type].pointer())
-        return address_operation(id, std::move(left), std::move(right));
+        return address_operation(id, left, right);
     auto computed = number(left).binary(op, number(right));
     if (!computed.error.empty())
-        return invalid(id, std::string(computed.error) + " in " + number(left).str() +
-                               types[left.data.type].name + " " + op + " " + number(right).str() +
-                               types[right.data.type].name);
+        return invalid(id, std::string(computed.error) + " in " + spelling(e.args[0], left) + " " +
+                               op + " " + spelling(e.args[1], right));
     return Value::scalar(p.expr(id).type, computed.bits);
 }
 
 Value Evaluator::value(ExprId id) {
     poll(cancel);
     auto result = compute(id);
+    if (checking_operations && result.form == Form::Runtime && types[p.expr(id).type].pointer())
+        result.data.type = p.expr(id).type;
     if (p.expr(id).convert_to)
         return convert(id, std::move(result), type(id));
     return result;
@@ -329,7 +438,9 @@ Value Evaluator::compute(ExprId id) {
         return Value::scalar(h.type, h.bits & t.mask());
     case Op::Function:
         if (h.member_call) {
-            value(e.args.front());
+            auto receiver = value(e.args.front());
+            if (h.arrow)
+                access(id, std::move(receiver));
             return runtime(e.span, "method call");
         }
         if (t.slot())
@@ -346,8 +457,12 @@ Value Evaluator::compute(ExprId id) {
     }
     case Op::Old:
         return value(e.args.front());
-    case Op::Cast:
+    case Op::Cast: {
+        llvm::SaveAndRestore guard(collecting_views);
+        collecting_views |=
+            t.pointer() && (types[t.element].aggregate() || type(e.args.front()) == usize_type);
         return convert(id, value(e.args.front()), h.type);
+    }
     case Op::BitCast:
         return bits(id, value(e.args.front()));
     case Op::Construct:
@@ -362,11 +477,15 @@ Value Evaluator::compute(ExprId id) {
         return result;
     }
     case Op::Unary: {
-        auto v = value(e.args[0]);
-        if (!v.known())
-            return v;
-        if (e.op.text == "!")
-            return Value::scalar(bool_type, !v.data.symbolic() && !v.data.bits);
+        const bool negate = e.op.text == "!";
+        auto v = negate ? truth(e.args[0]) : value(e.args[0]);
+        if (!v.known()) {
+            if (e.op.text == "+")
+                return v;
+            return {v.form};
+        }
+        if (negate)
+            return Value::scalar(bool_type, !v.data.bits);
         if (v.data.symbolic() && e.op.text != "+")
             return runtime(e.op.span, "the operator needs the final address bits");
         if (v.data.symbolic())
@@ -381,21 +500,35 @@ Value Evaluator::compute(ExprId id) {
     case Op::Binary:
         return binary(id);
     case Op::Variable:
-        return runtime(e.span, "read of '" + p.symbols[h.symbol].name + "'");
+        return runtime(e.span, llvm::Twine("read of '") + p.symbols[h.symbol].name + "'");
     case Op::Index:
     case Op::Field:
     case Op::Deref:
         address(id, false);
         return runtime(e.span, "read of stored data");
+    case Op::InitAt:
+    case Op::DropAt:
+    case Op::VolatileLoad:
+    case Op::VolatileStore: {
+        auto pointer = value(e.args[1]);
+        if (e.args.size() == 3)
+            value(e.args[2]);
+        if (h.op != Op::DropAt || types[types[type(e.args[1])].element].advanced)
+            access(id, std::move(pointer));
+        return runtime(e.span, llvm::Twine("call to '") + tree.exprs[e.args[0]].op.text + "'");
+    }
     default:
         // Inspect every reached argument even though an ordinary call
         // or an effect already requires startup.
         for (auto arg : e.args)
-            if (p.expr(arg).checked)
-                value(arg);
+            if (p.expr(arg).checked) {
+                auto v = value(arg);
+                if (h.op == Op::Assign && arg == e.args[1])
+                    check_right(id, v);
+            }
         if (h.op == Op::Call && h.symbol)
-            return runtime(e.span, "call to '" + p.symbols[h.symbol].name + "'");
-        return runtime(e.span, "runtime operation '" + e.op.text + "'");
+            return runtime(e.span, llvm::Twine("call to '") + p.symbols[h.symbol].name + "'");
+        return runtime(e.span, llvm::Twine("runtime operation '") + e.op.text + "'");
     }
 }
 } // namespace constant

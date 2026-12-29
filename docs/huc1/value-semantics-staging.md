@@ -239,8 +239,10 @@ value. Its elements are exactly `T`, so it moves them correctly.
 
 ## 2. Ending a local early
 
-A generic function may use `drop value;` for any mutable owned `T`. Basic
-values end without a user cleanup call; Advanced values run their cleanup.
+A generic function may use `drop value;` for any mutable owned `T`.
+An Advanced value is destroyed and becomes Inactive. A Basic value
+stays live. The same distinction applies to `drop_at`, which always
+evaluates its pointer once and never changes automatic cleanup state.
 
 ```huc
 fn dispose<T: auto>(mut value: T) -> void {

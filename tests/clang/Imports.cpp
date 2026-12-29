@@ -4,6 +4,17 @@
 namespace {
 using namespace huc;
 using test::Fixture;
+
+TEST(c_conflicting_link_names) {
+    for (auto declaration : {"int hook(void);", "extern _Thread_local int hook;"}) {
+        auto source = std::string("extern \"C\" { ") + declaration +
+                      " extern int object __asm__(\"hook\"); }";
+        Fixture f(source + "fn addr() -> usize { return ptr_as<usize>(&c::object); }");
+        f.expect(D::err_c_conflict);
+        CHECK(f.diags.all().front().notes.size() == 2);
+    }
+}
+
 AnalysisRequest imported(std::string a, std::string b, std::string body = "") {
     return {.root = "app.huc0",
             .overlays = {{"app.huc0", "module app; import a; import b; " + body},

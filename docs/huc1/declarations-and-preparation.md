@@ -77,17 +77,51 @@ A generic structure such as `Arena<Node>` has three stages.
 
 A pointer, alias, function type, function declaration or type argument
 needs only the name. For example, a `Ptr<Link<1>>` holding a `Link<1>*`
-selects `Link<1>` without preparing its fields. Using `::` for member
-lookup or asking a property of the structure needs its definition.
-A query on a pointer concerns the pointer itself.
+selects `Link<1>` without preparing its fields. A
+[`fn [virtual]` type](huc1-specification.md#5128-fn-virtual-types) only
+selects its receiver too. Using `::` for member lookup or asking a
+property of the structure needs its definition. A query on a pointer
+concerns the pointer itself.
 
 At the point a body is prepared, the types of its by-value parameters
 and result must be complete and not abstract. The same applies at a call.
 A function type or forward may name an abstract structure by value.
-Field access, construction, copying, relocation, assignment, destruction,
-indexing, dereference and pointer arithmetic require complete object
-types. A structure that contains itself inline, including through an
-array, has no finite layout and is an error.
+Field access, virtual calls, construction, copying, relocation,
+assignment, destruction, indexing, dereference and pointer arithmetic
+require complete object types. A structure that contains itself inline,
+including through an array, has no finite layout and is an error.
+
+**Field defaults.** Check the
+[defaults](../huc0/huc0-specification.md#46-structures) of a
+structure as soon as its layout is known, in field order and before
+anything else that waits for the structure. An `@` in a default runs then.
+A default sees its own structure as complete. For everything else, the
+structure is complete only after all its defaults are checked. So a
+default cannot need
+
+- an `init` of its own structure that the compiler runs, as in
+  `@Button(1)`;
+- a structure that holds this one by value or derives from it;
+- the size of a structure whose own defaults need the size of this one.
+
+```huc
+struct Window<T: auto>;
+
+struct Binding<T: auto> {
+    let handler: fn [virtual] (Window<T>*) -> i32 = Window<T>::read; // Error.
+}
+
+struct [virtual] Window<T: auto> {
+    let binding: Binding<T>; // Window<T> completes after Binding<T>.
+    fn [virtual] read(&self) -> i32 { return 42; }
+}
+```
+
+The error is the same whichever structure is requested first, also for a
+use under `@`. Report
+[err-incomplete-type](../huc0/diagnostics.md#err-incomplete-type) with a
+[note-dependency](diagnostics.md#note-dependency) for each step. An entry
+of an `init` has no such limit, because the `init` body comes later.
 
 ### 2.2 Early property answers
 
@@ -110,8 +144,8 @@ structure with a fieldwise copy cannot take `[nocopy]`.
 `is_basic`, `is_default_initializable`, `size_of`, `align_of` and
 `offset_of` require completion at the query. Resolve the whole field path
 there. Keep layout queries in ordinary expressions in printed HUC0.
-A field default cannot measure its enclosing type. An inline method
-can, including in an `init` entry expression. Foreign types follow
+A field default and an inline method can measure their own structure,
+because both are checked after its closing brace. Foreign types follow
 [C staging](c-integration-staging.md#1-inputs-and-staging).
 
 ### 2.3 Future reflection
@@ -161,8 +195,8 @@ fn compute() -> i32 {
 The error should suggest a forward declaration. Runtime and compile-time
 code use the same declaration order.
 
-- **Members.** An inline method sees all members of its structure,
-  including later fields and methods. Headers and field defaults see
+- **Members.** An inline method and a field default see all members of
+  their structure, including later fields and methods. Headers see
   earlier declarations. The field before `=` in an inline `init` entry
   and the field named by a `[fieldwise]` parameter must precede the
   constructor in the selected source. The entry expression sees the
@@ -629,11 +663,10 @@ printing time. The printer then makes each target explicit:
   source order within the same full expression. If an inner compiler
   expression becomes a literal, print it inside the same marker.
   Canonical names for the same global must preserve path matching.
-  Even when [warn-old-move](../huc0/diagnostics.md#warn-old-move)
-  suggests `init_at`, print the written assignment. On a path where
-  the field still holds a value, changing the operation could lose a
-  destructor. Check the guard restriction at the insertion site
-  (HUC1 specification section 5.8).
+  Preserve the written assignment or `init_at`. A direct field move
+  cancels cleanup. Replacing the same operation through a pointer can
+  change which destructor runs. Check the guard restriction at the
+  insertion site (HUC1 specification section 5.8).
 - **Result locals.** A local marked `[result]`, its mark, and each
   `return` are printed as they stand, in their block. The scope rule
   depends on the block, so the printer does not move the declaration, and
@@ -667,6 +700,10 @@ attributes on the definition. Repeat the required signature attributes.
   holds by value and before the first use requiring it. Place module
   output around that definition. Print a forward if the name is needed
   earlier or if runtime code needs only the name.
+- **Field defaults.** Print each default beside its field, also in a
+  generic structure, whose `init` bodies come at the end of the file. So
+  print everything that a default needs above the structure
+  (section 2.1).
 - **Members.** Keep the declarations of `copy`, `drop`, virtual, abstract
   and fieldwise methods. In a generic structure, declare other methods
   only when prepared for runtime. Put the inits and fieldwise copy added
@@ -1018,8 +1055,10 @@ reads only that saved state too (HUC1 specification section 1.8.1). So naming th
 placed `let1` there is an error.
 
 The same rule covers a `let1` in a structure body, and the header `let1`
-of a `for1` at module scope (HUC1 specification section 1.6). In general, a function can
-name only a module-level `let1`, or one in its own body. So a deferred
+of a `for1` at module scope (HUC1 specification section 1.6). A field
+default cannot name its structure's `let1` either, because it is checked
+after the brace. In general, a function can name only a module-level
+`let1`, or one in its own body. So a deferred
 function in a module-scope `for1` cannot name the loop's counter, because
 it may be prepared after the loop ends. Compile-time code in the loop can
 instead generate the function with the counter's value written into its
@@ -1121,13 +1160,12 @@ fn main() -> i32 {
   Rust, `self` in an `&self` method is a reference instead, but HUC has no
   references (HUC0 specification section 4.3).
 - **Borrowed receivers.** With `&self` or `&mut self`, `self` is the
-  caller's object, with the existing unchecked pointer-extraction rules:
-  - Binding `self` copies or moves nothing, and returning destroys
-    nothing.
-  - `self` is not a tracked local (HUC0 specification section 6.12). Moving a field out
-    of `&mut self`, as in `let name: Text = self.name;`, is pointer
-    extraction (HUC0 specification section 6.4). The method must refill the slot before
-    the caller uses the object.
+  caller's object. Binding it and returning it transfer no value.
+  - Track its direct fields at every depth. After
+    `let name: Text = self.name;`, use `self.name = replacement;`
+    before returning or using `self` as a whole. This holds even if
+    the caller supplied an element or a pointee. No cleanup flag
+    crosses the call (HUC0 specification section 6.12).
   - `drop self;` and an assignment to `self.[active]` are errors
     (HUC0 specification section 7.7).
   - A method executed in the compiler still needs an actual receiver
@@ -1157,13 +1195,10 @@ fn main() -> i32 {
 - **Pointer and subobject calls.** Both `p->finish()` and
   `(*p).finish()` may bind an owned receiver. Basic objects copy. Advanced
   objects require writable storage (`mut T*` for a pointer), relocate into
-  the parameter, and leave the source inactive. This is unchecked extraction,
-  not a tracked transfer of the caller's root. The caller must restore the
-  slot or prevent its cleanup; field and element receivers follow the same
-  rules (HUC0 specification section 6.4, HUC0 specification section 6.12). No runtime check is
-  added. All compiler
-  method calls, borrowed or owned, require a real receiver object, not an
-  expression binding.
+  the parameter and leave the source inactive. A pointer or element
+  receiver leaves cleanup due. A direct field move cancels the
+  corresponding cleanup (HUC0 specification section 6.4).
+  All compiler method calls require a real receiver object.
 - **No `this`.** `this` and `this->` are removed, and `&self` replaces
   `this`, as in `read_item(&self)`. `this` stays reserved: using it is an
   error that suggests `self` or `&self`, and the reserved `@this` of HUC1 specification section
@@ -1340,7 +1375,9 @@ Every active call counts, recursive or not:
 - `init`, `copy`, and `drop` methods, including implicit calls. A fieldwise
   init or copy counts like one with a body, whether the source wrote it or
   HUC1 added it;
-- HUC code that an intrinsic runs, such as a `drop` run by `drop_at`.
+- HUC code run by an intrinsic, including an Advanced `drop_at`
+  that calls a user `drop`. Basic `drop_at` evaluates its pointer
+  once and invokes no cleanup.
 
 Automatic field and element cleanup adds no frame of its own, and neither
 does an intrinsic itself. `@` and `#` neither add a frame nor reset the

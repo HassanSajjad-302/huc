@@ -44,19 +44,28 @@ llvm::GlobalValue *Bridge::reference(DeclId id, llvm::Module &target) {
         auto [i, added] = u.exported.try_emplace(name, "__huc.foreign." + u.module + "." + name);
         name = i->second;
     }
-    if (auto *existing = target.getNamedValue(name))
+    const auto linkage =
+        decl.weak ? llvm::GlobalValue::ExternalWeakLinkage : llvm::GlobalValue::ExternalLinkage;
+    if (auto *existing = target.getNamedValue(name)) {
+        // One strong declaration makes the symbol required.
+        if (existing->hasExternalWeakLinkage())
+            existing->setLinkage(linkage);
         return existing;
-    if (auto *fn = llvm::dyn_cast<llvm::Function>(global)) {
-        auto *local = llvm::Function::Create(fn->getFunctionType(),
-                                             llvm::GlobalValue::ExternalLinkage, name, target);
-        local->setCallingConv(fn->getCallingConv());
-        local->setAttributes(fn->getAttributes());
+    }
+    // Clang can return an alias here. Declare the alias by its own
+    // type and name. Its target can have different attributes.
+    if (auto *type = llvm::dyn_cast<llvm::FunctionType>(global->getValueType())) {
+        auto *local = llvm::Function::Create(type, linkage, name, target);
+        if (auto *fn = llvm::dyn_cast<llvm::Function>(global)) {
+            local->setCallingConv(fn->getCallingConv());
+            local->setAttributes(fn->getAttributes());
+        }
         return local;
     }
-    auto *var = llvm::cast<llvm::GlobalVariable>(global);
-    return new llvm::GlobalVariable(target, var->getValueType(), var->isConstant(),
-                                    llvm::GlobalValue::ExternalLinkage, nullptr, name, nullptr,
-                                    var->getThreadLocalMode(), var->getAddressSpace());
+    auto *var = llvm::dyn_cast<llvm::GlobalVariable>(global);
+    return new llvm::GlobalVariable(target, global->getValueType(), var && var->isConstant(),
+                                    linkage, nullptr, name, nullptr, global->getThreadLocalMode(),
+                                    global->getAddressSpace());
 }
 
 namespace {
@@ -130,6 +139,16 @@ bool Bridge::link(llvm::Module &target) {
         if (m->getDataLayout() != target.getDataLayout() ||
             m->getTargetTriple() != target.getTargetTriple())
             throw CompilerError("link", "C and HUC target descriptions differ");
+        // A reference from a C body can be the only strong use. Give
+        // every declaration the same binding before merging the modules.
+        for (auto &global : m->global_values()) {
+            if (!global.isDeclaration())
+                continue;
+            auto name = llvm::GlobalValue::dropLLVMManglingEscape(global.getName());
+            if (auto it = s.linkage.find(std::string_view(name)); it != s.linkage.end())
+                global.setLinkage(it->second.optional ? llvm::GlobalValue::ExternalWeakLinkage
+                                                      : llvm::GlobalValue::ExternalLinkage);
+        }
         for (auto &[original, name] : u.exported) {
             auto *value = m->getNamedValue(original);
             if (!value || value->isDeclaration()) {

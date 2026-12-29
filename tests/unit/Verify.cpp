@@ -35,6 +35,11 @@ TEST(mir_reject_broken_switch) {
     auto b = f.ir.bodies.front();
     auto &dispatch = b.blocks[BlockId{0}].end;
     CHECK(dispatch.kind == End::Switch && dispatch.arms.size() == 2 && !dispatch.yes);
+    auto selector = dispatch.selector;
+    CHECK(selector && f.program.expr(selector).symbol == f.program.symbols[b.symbol].params[0]);
+    dispatch.selector = syntax::ExprId{1000};
+    rejects(b, f.program, "invalid source selector");
+    dispatch.selector = selector;
     dispatch.arms[1].values[0] = 1;
     rejects(b, f.program, "invalid switch case");
     dispatch.arms.pop_back();
@@ -82,5 +87,93 @@ fn f(mut a:A, b:bool)->void{if(b){drop a;}})");
     body.stage = Stage::Final;
     param.flag = false;
     rejects(body, f.program, "missing cleanup flag");
+}
+TEST(mir_init_at_boundaries) {
+    test::Fixture f(R"(
+struct Pair { let a:i32; let b:i32; fn [fieldwise] init(&mut self,a:i32,b:i32); }
+fn init_scalar(mut n:i32)->void { init_at(&n,n+1); }
+fn init_copy(mut p:Pair)->void { init_at(&p,p); }
+fn init_record(mut p:Pair)->void { init_at(&p,Pair(1,2)); }
+)");
+    f.valid();
+    auto find = [](const Body &body, Code code) {
+        auto &ops = body.blocks[BlockId{0}].instructions;
+        auto it = std::find_if(ops.begin(), ops.end(), [=](auto &op) { return op.code == code; });
+        CHECK(it != ops.end());
+        return it - ops.begin();
+    };
+    auto &scalar = f.ir.bodies.at(1);
+    CHECK(find(scalar, Code::Binary) < find(scalar, Code::BeginInit));
+    auto copy = f.ir.bodies.at(2);
+    CHECK(find(copy, Code::Observe) < find(copy, Code::BeginInit));
+    CHECK(find(copy, Code::BeginInit) < find(copy, Code::CommitCopy));
+    auto &record = f.ir.bodies.at(3);
+    CHECK(find(record, Code::BeginInit) < find(record, Code::Field));
+    auto &ops = copy.blocks[BlockId{0}].instructions;
+    std::erase_if(ops, [](auto &op) { return op.code == Code::BeginInit; });
+    rejects(copy, f.program, "unpaired Basic copy");
+}
+
+TEST(mir_verify_nested_guards) {
+    test::Fixture f(R"(
+struct Item { fn [fieldwise] init(&mut self); fn drop(&mut self) -> void {} }
+struct Pair { let mut x: Item; let mut y: Item; }
+struct Outer { let mut pair: Pair; let mut sibling: Item; }
+fn consume(mut x: Pair) -> void {}
+fn trial(mut t: Outer, all: bool, one: bool) -> void {
+    if (all) { consume(t.pair); }
+    else if (one) { drop t.pair.x; }
+}
+)");
+    f.valid();
+    auto body = f.ir.bodies.at(3);
+    size_t count = 0;
+    for (auto &place : body.places)
+        count += place.flag;
+    CHECK(count == 2);
+    bool nested = false, sibling = false;
+    for (uint32_t i = 0; i < body.blocks.size(); ++i) {
+        auto &ops = body.blocks[BlockId{i}].instructions;
+        for (auto &op : ops) {
+            if (op.code == Code::GuardedDrop && op.guards.size() == 2) {
+                nested = true;
+                auto saved = op.guards;
+                op.guards.erase(op.guards.begin());
+                rejects(body, f.program, "destruction or relocation without a live root");
+                op.guards = saved;
+            }
+            if (op.code == Code::Drop && body.places[op.dest].parent &&
+                f.program.symbols[body.places[op.dest].symbol].name == "sibling") {
+                sibling = true;
+                op.code = Code::Select;
+                rejects(body, f.program, "missing field cleanup");
+                op.code = Code::Drop;
+            }
+        }
+    }
+    CHECK(nested && sibling);
+    verify(body, f.program);
+}
+
+TEST(mir_one_guard_for_whole_child) {
+    test::Fixture f(R"(
+struct Item { fn [fieldwise] init(&mut self); fn drop(&mut self) -> void {} }
+struct Inner { let mut x: Item; fn drop(&mut self) -> void {} }
+struct Box { let mut inner: Inner; }
+fn consume(t: Inner) -> void {}
+fn f(mut box: Box, c: bool) -> void {
+    if (c) { consume(box.inner); }
+    else { drop box.inner.x; box.inner.x = Item(); }
+}
+)");
+    f.valid();
+    auto &body = f.ir.bodies.at(4);
+    size_t flags = 0;
+    for (auto &place : body.places)
+        if (place.flag) {
+            CHECK(place.symbol && f.program.symbols[place.symbol].name == "inner");
+            ++flags;
+        }
+    CHECK(flags == 1);
 }
 } // namespace

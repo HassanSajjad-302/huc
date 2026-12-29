@@ -128,9 +128,9 @@ required:
 Initialization has no old value to destroy. Advanced assignment destroys the
 old value if active, and then it builds its right side in place. Only an
 operand marked `old` runs before that (section 8).
-After a transfer from a named local or parameter, the compiler tracks it as
-inactive. Extracting a field, element, or pointee does not cancel the cleanup
-of its containing or aliased root (specification section 6.4).
+A direct transfer cancels cleanup for the source local, parameter or
+field. An element or pointee still has its old cleanup obligations
+(specification section 6.4).
 
 Only an evaluated explicit `copy` requests duplication of an Advanced value.
 For structures it uses the `copy` method that the structure declares; arrays
@@ -438,9 +438,9 @@ an error. A path that never uses the local need not build it.
 A value that a function builds through a pointer needs one more line.
 Section 9.5 describes it.
 
-**A field and a global.** The compiler tracks no state for them, with or
-without the attribute. It treats them as holding a value. So the program
-builds the value before it is used, and before its cleanup is reached:
+**A field and a global.** A `[noinit]` field starts in the state of
+its object. A global has no flag. Supply the value before any use or
+destruction, even when the compiler already takes it to be Active.
 
 ```huc
 struct Link {
@@ -465,8 +465,10 @@ let [noinit] mut settings: Settings;         // no startup step
 
 - A field's cleanup is reached when the enclosing value is destroyed. A
   global's cleanup is reached in its turn after `main` returns.
-- An Advanced field or global must not be assigned before it is built. The
-  assignment would first destroy a value that is not there.
+- Use `init_at` on unbuilt storage. For a writable direct Advanced
+  field you may instead set `self.reader.[active] = false;` and then
+  use `self.reader = Reader(pipe.read_end);`. Without the flag write
+  this would first drop an unbuilt value.
 - A `copy` method does not lift the rule on copying the enclosing value.
   A container that is only partly filled keeps its elements in an aligned
   byte array instead (section 9.3).
@@ -775,9 +777,8 @@ source comparison does not describe the generated backend code.
 
 The C++ copy assignment above copies before releasing the old allocation and
 explicitly guards self-assignment. HUC instead releases the old value before
-copying. A self-assignment is a compile-time error for a local, and unchecked
-undefined behavior through a pointer. The examples share
-the ownership intent, not identical assignment ordering or alias guarantees.
+copying. Self-assignment is an error for a direct place or a fixed
+pointer. Undetected overlap remains undefined behavior.
 
 ### 6.2 Copying through a raw pointer
 
@@ -1120,7 +1121,8 @@ An Advanced value can be transferred from these sources:
 |---|---|
 | A whole local or parameter with binding `mut`, or a fresh temporary/result | The compiler updates that place's active state. |
 | `*pointer` through `mut T*` | The programmer manages cleanup of the old slot. |
-| Writable `value.field`, `p->field`, or `items[i]` | The programmer, exactly as for `*(&place)`; enclosing cleanup is unchanged. |
+| Writable direct field, including `self.left` and `a.b.c` | The compiler cancels just that field's cleanup. |
+| `p->field`, `items[i]`, global, union member or field of a temporary | The programmer must account for any cleanup still due. |
 
 All these forms transfer the whole value, including its fields. The source
 becomes inactive, the destination takes responsibility for cleanup, and no
@@ -1170,29 +1172,25 @@ reconstruct a live value with `init_at` before the caller uses or destroys
 that slot. Merely avoiding further reads in the caller does not prevent the
 invalid automatic destruction.
 
-Direct field and element moves use the same unchecked extraction rules:
+A direct path follows fields of a named local, parameter or `self`.
+A pointer, index or union member ends the path.
 
 ```huc
-let lease: Lease = session.lease; // writable field becomes inactive
-let other: Lease = session_pointer->lease; // needs writable field access
-let packet: Packet = packets[index]; // needs mut Packet*
+let lease: Lease = session.lease;
+session.audit.read();                 // the sibling is still there
+session.lease = Lease();              // build directly
+
+let other: Lease = p->lease;
+init_at(&p->lease, Lease());           // extraction left cleanup due
 ```
 
-Each selected place must be writable, as for `*(&place)`. An enclosing
-`mut` root does not make a fixed field writable. Named containing roots still
-need to be Active, but HUC does not track partly inactive objects. The enclosing
-object must not later destroy the extracted slot. Refill it with
-`init_at`, or exclude it from cleanup, for example by reducing a
-container's live length.
+Moving a field requires a writable path. `mut` on the root cannot
+make a fixed field writable. While `lease` is absent, `session` is
+Active but no longer whole. A whole use, including `&session` or a
+method call, is an error. A user `drop` needs a whole receiver at
+every level where it runs. Without one, the compiler cleans up only
+the remaining parts in reverse order, with the base part last.
 
-Ordinary assignment cannot refill an extracted Advanced field or element:
-it would destroy the inactive value first. Relocating or copying an enclosing
-inline object before restoring its field, or letting a method or `drop` read
-that field, is also undefined behavior. These lifetime mistakes are not
-required errors, even for direct field paths. A known empty slot at
-cleanup should get [warn-empty-cleanup](diagnostics.md#warn-empty-cleanup).
-Type, permission, and whole-root checks remain. No per-field flags or
-alias checks are added.
 Unused byte-array capacity is different: it may accompany relocation of an
 enclosing Advanced value under section 9.3.
 
@@ -1229,13 +1227,13 @@ An Advanced `take` gets the destination that a direct result gets. In
 `spare` into it, and then construct the replacement in `spare`. So the source
 and the destination must not overlap, and the source must still be there
 after the old destination was destroyed. For a local destination the
-compiler rejects a source that names it. Through a pointer nothing checks
-either:
+compiler rejects a source that names it. A fixed pointer can also
+expose a read of the destroyed value.
 
 ```huc
 x = take x;                     // Error for an Advanced local x.
 head = take head.node->next;    // Error: the source uses the destination.
-*list = take list->node->next;  // Undefined: the old head frees the node.
+*list = take list->node->next;  // Error for a fixed pointer to the head.
 
 head = (old take head.node->next);            // Valid: the take runs first.
 
@@ -1246,9 +1244,9 @@ head = rest;
 A Basic `x = take x` stays valid, because a Basic `take` only reads. A
 discarded extracted result is cleaned up at the end of its full expression.
 
-`take` does not track fields or preserve every enclosing-object invariant.
-The type's `T()` must be a suitable replacement; if not, use direct extraction
-and `init_at` with an explicit value. A fatal runtime error in the
+`take` leaves the source live. If `T()` is unsuitable, extract and
+rebuild with `=` for a direct field or `init_at` for a pointee or
+element. A fatal runtime error in the
 constructor terminates the process without rollback. See
 HUC0 specification section 6.6.1 and
 [the standalone example](examples/take-and-extraction.huc0).
@@ -1331,19 +1329,21 @@ state.
 
 ### 7.5 Checked use after transfer
 
-The rule is simple: **a local must be Active before it is used**.
+**Automatic cleanup state.** Direct fields at every depth, including
+inherited ones, follow the rules of their owner. A direct move or
+`drop` makes an Advanced place Inactive. Where paths disagree the
+place is MaybeActive. Reading either is an error. During a method
+`self` starts Active, even in an `init`. A borrowed receiver must be
+whole again on return.
 
-For every Advanced local and by-value parameter, the compiler tracks whether
-the value is live on all paths (Active), has been transferred on all paths
-(Inactive), or differs between paths (MaybeActive). It already needs this
-information to arrange cleanup. A use in either of the last two states is a
-compile-time error in every compilation mode, not an optional warning.
+A field contributes to a join only where its parent is Active. If one
+path moves `box.inner` and another leaves it alone, `box.inner.left`
+remains Active whenever `inner` is present. Only `inner` needs a flag.
+A direct read still requires the containing objects to be Active.
 
-The three states are one flag, the **active flag** of the local. The
-compiler knows it at compile time. It keeps it at run time only where paths
-disagree and a cleanup depends on it. A `[noinit]` local starts Inactive,
-also a Basic one (section 4.2). The program can set the flag of a mutable
-local itself (section 9.5).
+The flag is local to the function and exists at run time only when
+cleanup needs it. Among Basic values, only `[noinit]` locals have
+tracked state. They need no runtime flag.
 
 The check follows direct transfers, not changes through arbitrary pointer
 aliases. It also checks operations inside conditions without predicting
@@ -1352,8 +1352,8 @@ programs would never take the invalid path at runtime.
 
 A use is anything that reads or observes the value: relocating it, `copy`,
 a method call, field selection, or `&` applied to it or one of its fields.
-Storing into a field checks its containing root when the destination is
-evaluated, and again after the right side. So
+A field store checks each containing object at destination selection
+and again after the right side. Thus
 `x.count = consume_and_count(x)` is rejected. Assigning a whole new value
 does not use the old value. It destroys the old value first, and it makes
 the place Active again when it ends. Where paths disagree, the active flag
@@ -1365,11 +1365,9 @@ Scope-exit cleanup does not read an inactive value either; it skips that value.
 `ptr_as<usize>(&value)` still performs the checked `&value` operation and is
 rejected when the named root is Inactive or MaybeActive.
 
-A source relocated into an indirect destination becomes Inactive; possible
-self-aliasing does not add a defined no-op path. Assignment records source
-transfer before destination activation. Consequently `x = x` ends with the
-tracked root Active, but its execution is still undefined for Advanced `x`.
-Flow bookkeeping is not a guarantee that unchecked lifetime rules were met.
+An indirect destination does not excuse moving the source. `x = x;`
+is an error for an Advanced `x` because the old value is gone by the
+time the right side uses it.
 
 In these examples, `Job` and `Document` are Advanced types, for example
 because they declare `drop`:
@@ -1468,11 +1466,13 @@ escape the check as well (section 7.3). See
 [language specification section 6.12](huc0-specification.md#612-checked-use-of-relocated-roots)
 for the complete rule.
 
-The required call checks follow relocations already tracked during argument
-binding. They are not extended to follow dependencies through assignment's
-later destruction. That would be new analysis. For example,
-`document = make_replacement(&document)` is accepted but must not use the old
-document after it is destroyed. Section 8 explains this unchecked boundary.
+**Lifetime evidence.** The second check examines actual operations in
+each function. It rejects a read, transfer or cleanup of a slot known
+empty on every path reaching that operation. It follows fixed pointer
+copies and unchanged indices, skips constant dead branches and counts
+only paths on which a guarded drop runs. A possible repair through an
+alias or a call ends the proof. No warning is issued for uncertainty.
+This check never changes code generation.
 
 ### 7.6 Transfers that involve a base part
 
@@ -1692,29 +1692,19 @@ text = text.rebuilt();    // Error.
 tree = copy *tree.left;   // Error. Valid as copy *(old tree.left).
 ```
 
-A destination that is not tracked gets no such check: a field of a borrowed
-`self`, an element, a pointee, and a global. There the same lines compile,
-and reading the old value is undefined behavior:
+Direct fields of `self` follow the same rule.
 
 ```huc
-*destination = *source;                 // Undefined if the slots alias.
-self.name = Text(self.name.size());     // Undefined: reads the old name.
-self.name = Text(old self.name.size()); // Valid: the size is read first.
+self.name = Text(self.name.size());      // error, the old field is gone
+self.name = Text(old self.name.size());  // save the size first
+self.buffer = grow(old self.buffer);     // the move cancels cleanup
 ```
 
-The compiler adds no implicit address test or copy-first fallback. Ordinary
-typing, permission, and moved-value checks still apply. The second line
-should get [warn-read-after-drop](diagnostics.md#warn-read-after-drop).
-Optional sanitizers do not change the language contract.
-Undefined behavior need not produce a runtime error or crash.
-
-Saving the whole field by moving it out leaves an empty slot for
-cleanup. In `self.buffer = grow(old self.buffer);` that cleanup is
-undefined behavior ([warn-old-move](diagnostics.md#warn-old-move)).
-For a writable Advanced field in stable storage, use
-`init_at(&self.buffer, grow(old self.buffer));`. A whole tracked local
-in `buffer = grow(old buffer);` is already Inactive at assignment and
-has no such cleanup.
+For a fixed pointer `p`, `p->buffer = grow(old p->buffer);` is
+[err-empty-slot](diagnostics.md#err-empty-slot). It would destroy
+the empty slot before calling `grow`. Use
+`init_at(&p->buffer, grow(old p->buffer));`. Two distinct pointer
+names can still alias. No runtime identity check is inserted.
 
 Even different object addresses can be unsafe. The right side must not need
 a resource that is destroyed with the old destination:
@@ -1724,7 +1714,8 @@ text = Text(old text.view()); // Undefined if the init reads freed characters.
 tree = copy *(old tree.left); // Undefined if tree's cleanup destroys left.
 ```
 
-No path or wrapper analysis is required. If `view()` returns an independently
+The compiler need not trace resource ownership through a wrapper.
+If `view()` returns an independently
 owned value instead, using it can be valid. Passing a pointer, keeping a
 view, or wrapping it in another function does not itself keep storage alive.
 The destination address must also stay valid: an `old` operand and the right
@@ -1848,11 +1839,11 @@ Destruction order is:
 2. destruction of the inline `socket` field;
 3. destruction of the inline `log` field.
 
-`drop` must not manually destroy Advanced fields that normal field cleanup
-will destroy. Direct extraction from a writable field is allowed, including
-inside `drop`, but it does not suppress subsequent automatic field cleanup.
-Leaving that field inactive when `drop` returns is undefined behavior. Refill
-it with `init_at`, or use `take` when its default replacement is suitable.
+A user `drop` needs a whole receiver on entry and return. Use `take`
+if a default replacement is appropriate. A move from `self.socket`
+followed by `self.socket = replacement;` also restores it.
+`drop_at(&self.socket);` leaves automatic cleanup due, so a proven
+second destruction is an error.
 
 HUC0 has no exception unwinding. A
 [fatal runtime error](huc0-specification.md#65-destruction-order)
@@ -1979,13 +1970,15 @@ nulls the pointer, or registers automatic cleanup. Constructors and `drop`
 methods still perform whatever resource operations their bodies specify.
 
 `init_at(pointer, value)` infers the type from `mut T*` and returns
-`void`. It evaluates the pointer once. From then on any old value in the
-slot is gone, without cleanup. Then it builds the value there, as a
-declaration builds its initializer. Enclosing objects stay alive. Only an
-operand marked `old` runs before the pointer is evaluated. For the
-replacement:
+`void`. It evaluates the `old` operands and then the pointer once.
+No cleanup runs for the old value. Enclosing objects stay alive.
 
-- Basic values copy.
+- For a scalar or plain Basic copy, read the entire value before ending
+  the old lifetime and storing. Both `init_at(&n, n + 1);` for an
+  integer and `init_at(&p, p);` for a Basic pair work.
+- For every other initializer, end the old lifetime before building.
+  Even a Basic constructor can write its first field before reading
+  a later argument. Save the old fields before constructing from them.
 - Advanced values transfer from an eligible source, leaving that source
   inactive. A named source needs binding `mut`.
 - `copy value` explicitly copies into the slot when supported.
@@ -2003,17 +1996,14 @@ scalar, supply its value. Arrays use a literal or another array value, not
 expression's lifetime, but the newly constructed value is not destroyed at
 the semicolon.
 
-`drop_at(pointer)` returns `void`. It performs full destruction: `drop`,
-if present, followed by automatic field cleanup in reverse order. A Basic
-value has no cleanup code, but its lifetime ends too. Source bytes need not
-be cleared. This is distinct from extraction: `let result: T = *slot;`
-transfers an Advanced value without running its destructor.
+`drop_at(pointer)` returns `void`. It evaluates the pointer once.
+For Advanced values it runs full cleanup and ends the lifetime.
+For Basic values it leaves the slot unchanged. Extraction through
+`let result: T = *slot;` transfers an Advanced value without cleanup.
 
-These are unchecked operations. Destroying an inactive value or passing an
-invalid pointer is undefined behavior. Constructing over a live value is
-allowed, but skips its cleanup and can leak resources. Neither construction
-nor Advanced assignment has a same-storage no-op. Ordinary assignment drops
-the old Advanced value; `init_at` never does.
+Constructing over a live value skips its cleanup and can leak
+resources. Section 7.5 rejects an operation that provably requires an
+empty slot to be live. Other invalid accesses remain undefined behavior.
 
 `init_at(&item, Item(old item.id))` reads the scalar argument before the
 old lifetime ends. With no `old` the argument would read a value that is
@@ -2036,8 +2026,8 @@ Without the reconstruction, scope exit would try to destroy an inactive
 tracked as Inactive does not by itself make that name active again. The
 program says so with `name.[active] = true;` (section 9.5). Without that
 statement, the value must be accessed and cleaned up through manual-storage
-operations. The same rule applies to fields: these operations do not
-disable automatic field cleanup, and a field has no flag to set.
+operations. A writable direct field has its own cleanup state.
+`drop_at(&box.left);` leaves cleanup due. `drop box.left;` cancels it.
 
 Both intrinsics require a writable typed pointer. They can directly address
 raw-pointer slots when given the corresponding pointer-chain type. Their names
@@ -2119,7 +2109,7 @@ the already-inactive Advanced source.
 
 ### 9.4 Ending a local early: `drop`
 
-One statement ends a local's lifetime before its scope ends:
+One statement ends an Advanced local or direct field early.
 
 ```huc
 drop value;   // run the full cleanup now
@@ -2140,20 +2130,15 @@ fn update(mutex: mut Mutex*, path: c8*) -> void {
 }                      // file closes here; guard is already Inactive
 ```
 
-The operand is one named, mutable local or by-value parameter whose tracked
-state is Active. Fields and pointees keep using `drop_at` and
-`init_at`. A Basic operand runs no code but still ends the binding.
-In a runtime branch or loop, the statement works like a conditional
-transfer: the local becomes MaybeActive at the join, and the active flag,
-kept at run time, decides its scope-end cleanup. The statement does not move
-the object, so it works on `[norelocate]` locals.
+Use a mutable local, by-value parameter or direct field. The
+Advanced value must be Active and whole. This works even for a
+`[norelocate]` value. A Basic operand is checked for permission and
+then left alone. In particular `drop n;` leaves a live `i32` usable.
 
-The tracked state does not see `drop_at(&local)` or extraction through a
-pointer, so `drop` has an unchecked precondition: every part of the local
-must be live. After `drop_at(&local)`, or after the whole local was
-extracted through a pointer, `drop` is undefined, even while tracking still
-says Active (specification
-[section 7.6](huc0-specification.md#76-ending-a-local-early-drop)).
+After `drop_at(&file);` the automatic state is unchanged. A second
+destruction by `drop file;` or ordinary assignment is an error when
+the empty slot is provable. See
+[section 7.6](huc0-specification.md#76-ending-a-local-early-drop).
 
 For fully live, relocatable values, a by-value library function gives the
 same result as `drop`, because a callee destroys its by-value parameters
@@ -2182,8 +2167,10 @@ value.[active] = false;   // the compiler now treats it as holding nothing
 It does not build or destroy the object.** Nothing runs, and the storage is
 not touched.
 
-- The local is a named, mutable local or by-value parameter, in any tracked
-  state. A field, a global, and a place behind a pointer have no flag.
+- Use a mutable local, by-value parameter or direct field. For an
+  Advanced value the flag write includes all tracked descendants.
+  Siblings keep their state. For Basic values only a mutable
+  `[noinit]` local changes state.
 - The value is the literal `true` or `false`. The flag cannot be read, so it
   exists at run time only where it already did: where paths disagree and a
   cleanup depends on it.
@@ -2219,8 +2206,8 @@ also works when the local is no longer whole:
 
 It cancels the remaining cleanup, and it releases nothing that is left: not
 the new base, and not the other fields. A by-value helper could not do this
-for an owner with an extracted field. It would relocate the owner, with
-undefined behavior.
+for an owner with a missing direct field. The transfer would require
+a whole object.
 
 **Building through a pointer.** A `[noinit]` local has no value yet
 (section 4.2), so `&file` is an error. When a function builds the value
@@ -2261,7 +2248,8 @@ must be there whenever the compiler or the program reads it or destroys it.
 A scalar or a C type gets its value from a store. A HUC structure must be
 built, by `init_at` or by an assignment that builds. Writing its
 fields one by one is not construction. The flag never brings a value back:
-after `drop x;` or `drop_at(&x)`, the program builds a new one.
+after `drop x;` or `drop_at(&x)` on an Advanced value, the program
+builds a new one.
 
 The flag is not tied to `[noinit]`. A local that was moved away is Inactive
 too. The program can set its flag, build a new value through `&x`, and use
@@ -2281,9 +2269,9 @@ section 7.6:
 2. destruction of `pending`;
 3. `Handle.drop`.
 
-A local, a field, and an array element are always destroyed whole, because
-their type is known exactly. `drop_at` through a pointer uses the type of
-the pointer
+A tracked partial object skips absent fields at automatic cleanup.
+Each user `drop` still needs a whole receiver, including at the base
+level. `drop_at` through a pointer uses the pointee type
 ([specification section 4.10.10](huc0-specification.md#41010-destruction)):
 
 ```huc
@@ -2782,23 +2770,23 @@ relocation behavior, C++ references, or C++ value-category overloads.
 | `fn [fieldwise] init(&mut self, x: i32);` | Aggregate initialization, or a constructor whose initializer list is `: x(x)` and whose body is empty | HUC writes it in one line, and a call builds each argument in its field, as aggregate initialization does since C++17. A C++ constructor moves its by-value parameter into the member |
 | `struct [norelocate] S` | `S(S&&) = delete;` | Direct results still build in place; a `copy` declaration stays allowed |
 | `let [result] mut x: T = ...;` with `return x;` | Named return value optimization | HUC guarantees the final address for a non-relocatable type; a relocatable marked local ends at return regardless of placement |
-| `drop x;` | No direct equivalent; ending the scope early | Runs cleanup now; a later use of `x` is a compile-time error |
+| `drop x;` | Ending a scope early | Ends a whole Advanced value and cancels cleanup. Basic values stay live |
 | `x.[active] = false;` | No direct equivalent; `release()` on an owning handle | Cancels the cleanup of the whole local; the object itself stays live |
 | `let [noinit] mut x: T;` | A scalar with no initializer; for a class type, `std::optional<T>` or raw storage with placement `new` | No first value is built; uses of the local are checked at compile time, with no added flag |
 | Fixed HUC destructive relocation | Move constructor/assignment | HUC ends the source lifetime and has no user hook |
 | Inactive source storage after relocation | Source remains alive after move construction | HUC source has no live object until reinitialized; C++ moved-from guarantees depend on the type, with standard-library types generally valid but unspecified |
 | Advanced binding from `*p`, including arguments and returns | Move construction from `std::move(*p)` | HUC ends the source lifetime without drop or source clearing; the programmer must prevent later source cleanup. Plain `T v = *p` in C++ normally copies instead |
-| Advanced binding from a writable field or element | Move construction from `std::move(object.field)` or `std::move(items[i])` | HUC ends the source lifetime without cancelling enclosing cleanup; it is the same unchecked extraction as `*(&place)` |
+| Advanced binding from a writable field or element | Move construction from `std::move(object.field)` or `std::move(items[i])` | Only a direct field move cancels its cleanup. Element cleanup remains due |
 | `take place` | Close to `std::exchange` with a default value for Advanced types | HUC moves the value straight into its destination and then constructs the replacement in the source slot. In an assignment the old destination is destroyed first, so the two must not overlap. Basic values instead copy without resetting the source |
 | `init_at(p, value)` | `std::construct_at(p, arguments...)` | HUC takes one initializer, including guaranteed direct destination construction, returns `void`, and can end an old lifetime without cleanup; neither operation allocates storage |
-| `drop_at(p)` | `std::destroy_at(p)` | Both perform destruction without deallocation; HUC does not cancel an aliased local's scheduled cleanup |
+| `drop_at(p)` | `std::destroy_at(p)` | HUC destroys only Advanced values and never cancels aliased cleanup |
 | `T[N]`, `[e0, e1, ...]` | Fixed array / `std::array<T, N>` | HUC arrays are regular by-value types; category follows the element type and there is no pointer decay |
 | Aligned `[noinit]` byte array | Uninitialized aligned byte buffer | Payload lifetimes are manual; only enclosing Advanced relocation transfers them |
 | `size_of<T>()`, `align_of<T>()` | `sizeof(T)`, `alignof(T)` | Target layout constants; no value evaluation or construction |
 | `offset_of<T>(.field)` | `offsetof(T, field)` for a standard-layout class | The layout supplies a byte offset even when packing forbids taking the field's address |
 | `bit_as<T>(value)` | `std::bit_cast<T>(value)` | Preserves the bits of a fully written numeric value or array with the same target size |
 | Unconsumed temporary | Usually destroyed at full-expression end | HUC specifies condition, initializer, and return boundaries and has no reference-based lifetime extension |
-| Checked use of an Inactive or MaybeActive local | No corresponding C++ destructive-move state | HUC rejects named uses on uncertain paths; raw-pointer aliases remain unchecked |
+| Checked use of an Inactive or MaybeActive local | No corresponding C++ destructive-move state | HUC rejects named uses on uncertain paths; fixed pointers can also give evidence of an empty slot |
 | `(c ? a : b).size()` for writable Advanced locals | Same-type C++ lvalue arms can yield an lvalue | HUC transfers the selected value into a temporary; use `(c ? &a : &b)->size()` to observe |
 
 “Comparable with C++” therefore means that ordinary C++ RAII and value-oriented
@@ -2826,21 +2814,20 @@ The compiler must reject:
 - attempts to declare a special move, relocation-constructor, or
   move-assignment hook;
 - relocating a `[norelocate]` type from any source;
-- `drop` whose operand is not a mutable, Active, named local or by-value
-  parameter;
-- an assignment to `.[active]` whose operand is not a named, mutable local
-  or by-value parameter, and every other use of `.[active]`: reading it,
-  taking its address, a value that is not the literal `true` or `false`, a
-  compound operator, or another name in the brackets (section 9.5);
+- `drop` or `.[active]` on an ineligible path. An Advanced `drop`
+  also requires a whole Active place. A flag write takes only the
+  literal `true` or `false` as a complete statement (section 9.5).
 - `[noinit]` on a fixed field or global, beside a declaration initializer,
   or on a parameter (section 4.2);
 - an assignment to a fixed `[noinit]` local that has a value, or may have
   one;
-- any named use of a tracked local or by-value parameter that is Inactive
-  or MaybeActive at that point, including a `[noinit]` local that some path
-  did not build, and a later argument of the same call (section 7.5);
-- a use of a local or by-value parameter in the right side of its own
-  Advanced assignment, outside an `old` operand (section 8.1);
+- use of an Inactive or MaybeActive place, including a tracked field
+  and a `[noinit]` local before construction. A tracked destination
+  stays Inactive during an Advanced assignment's ordinary right side.
+- using a partial object as a whole, including passing it as a method
+  receiver, returning a borrowed receiver or running a user `drop`.
+- an operation requiring a value proven absent on all paths reaching
+  that operation, including guarded destruction (section 7.5).
 - `old` that does not stand right after the opening parenthesis of a
   parenthesized expression or of an argument list, and an argument list
   that holds an `old` operand beside another argument;
@@ -2855,10 +2842,9 @@ The compiler must reject:
   result type of the function; and beside `[align(N)]` (section 11);
 - a result local in the scope of another one, and, in the scope of a
   result local, a `return` whose operand is not the name of that local;
-- a call whose argument evaluation relocates the root of its receiver, or
-  relocates a local or parameter while another argument of that call is
-  `&` applied to it or to one of its fields, also where `old` puts that
-  argument first in the order of evaluation;
+- overlapping arguments where one borrows a receiver or supplies a
+  direct address and another moves the same place, an ancestor or a
+  part. Include nested and `old` operands (section 7.5).
 - unary `&` applied to a non-place result, literal, type, or function symbol;
 - `ptr_as` with a source/target pair other than raw-pointer to raw-pointer,
   raw-pointer to `usize`, `usize` to raw-pointer, or the pairs with a plain
@@ -2896,19 +2882,11 @@ The compiler must reject:
 - `[abstract]` or `[override]` on `drop`, or `[virtual]` on a `drop` in a
   plain structure, in a leaf, or below a `drop` that is already virtual.
 
-The [ten default warnings](diagnostics.md#default-warnings) cover
-lifetime hazards that can pass these checks. Section 8.4 of the
-[specification](huc0-specification.md#84-warnings-and-checking-builds)
-defines the defaults. A warning can be disabled.
-
-Further warnings include [warn-shallow-copy](diagnostics.md#warn-shallow-copy)
-when a copy shares a raw resource,
-[warn-field-drop](diagnostics.md#warn-field-drop) when `drop` destroys
-a field that still has automatic cleanup, and
-[warn-self-relocation](diagnostics.md#warn-self-relocation) for storing
-an address-dependent object in a relocating container. See
-[other warnings](diagnostics.md#other-warnings) for the conditions and
-exceptions.
+The [five default warnings](diagnostics.md#default-warnings) cover
+addresses, global initialization order and byte storage. Optional
+warnings include [warn-shallow-copy](diagnostics.md#warn-shallow-copy)
+for duplicated resource ownership and
+[warn-null-dereference](diagnostics.md#warn-null-dereference).
 
 ## 16. Backend requirements
 
@@ -2921,9 +2899,9 @@ assuming LLVM provides HUC value lifetimes:
 3. Relocation transfers the representation, makes the whole source inactive,
    and requires no clearing of source bytes; it is non-failing and independent
    of user overloads.
-4. Directly tracked inactive values are not dropped. Pointer, field, and
-   element extraction leave prevention of source cleanup to the programmer.
-   No per-field state or alias tracking is added.
+4. Direct moves cancel cleanup of the tracked place, including a
+   nested field. Pointees, individual elements, union members, globals
+   and fields of unnamed temporaries receive no automatic flag.
 5. Advanced assignment destroys the old active value, and then builds the
    right side in its slot. Only the values of `old` operands are evaluated
    before that, at the start of the full expression. No implicit identity
@@ -2947,9 +2925,10 @@ assuming LLVM provides HUC value lifetimes:
     extends the lifetime of a pointee.
 13. `init_at` initializes its supplied slot without destroying an old
     value or creating an intermediate by-value parameter. It prepares
-    nothing before its pointer is evaluated, except `old` operands.
-    `drop_at` ends
-    a live value with its full cleanup, without deallocating its storage.
+    only `old` operands before pointer evaluation. Read a scalar or plain
+    Basic copy before ending the old lifetime. Other builds start after it.
+    `drop_at` evaluates the pointer once. It ends an Advanced lifetime
+    with full cleanup and leaves a Basic value live.
     Neither operation changes an aliased root's tracked cleanup state.
 14. Byte arrays provide aligned object storage without constructing payloads
     or adding runtime flags. Relocation or handover of an enclosing Advanced
@@ -2963,9 +2942,9 @@ assuming LLVM provides HUC value lifetimes:
     cleanup, even if it shared storage with the result. Reserve the result
     storage of a call returning a relocatable non-scalar; do not infer that
     reservation for a non-relocatable result or for a Basic assignment's LHS.
-16. Mark the root of an Advanced assignment Inactive before its right side,
-    and Active when the assignment ends. A use of the root in the right
-    side, outside an `old` operand, is therefore rejected.
+16. Mark a tracked destination Inactive during an Advanced assignment.
+    A field assignment leaves its containing objects Active but
+    temporarily incomplete. Check the whole object before each user `drop`.
 17. Basic `take` is a read with no source changes. Advanced `take` relocates
     its source straight into the actual result slot, and then constructs
     `T()` in the source slot. In an assignment the old destination is
@@ -2975,12 +2954,10 @@ assuming LLVM provides HUC value lifetimes:
 18. A `[norelocate]` value is never moved by lowered code. Direct results,
     including by-value arguments and conditional temporaries, keep their final
     slots across calls.
-19. The `drop` statement updates tracked root state like a transfer, and
-    emits the full cleanup at the statement. An assignment to `.[active]`
-    sets the tracked state. Its only code is a store to the active flag,
-    where that flag is kept at run time. The flag is kept there only where
-    the local's state differs between paths and a cleanup depends on it. A
-    Basic local never has one at run time.
+19. `drop` destroys an Advanced local or direct field and cancels its
+    cleanup. A flag write sets the selected state and all tracked
+    descendants. Only conditional Advanced cleanup needs a runtime flag.
+    Neither operation changes the layout of the object.
 20. A plain hierarchy has no hidden pointer, no table, and no dispatched
     call. Its base part is laid out, built, and cleaned up as a first field.
 21. In a virtual hierarchy, building a value sets the hidden pointer of the
@@ -2993,8 +2970,8 @@ assuming LLVM provides HUC value lifetimes:
     most derived first, then relocates the base part, and leaves the whole
     source inactive.
 24. `[noinit]` emits no store and no `init` call. A `[noinit]` local starts
-    Inactive. A `[noinit]` field or global gets no flag, and such a global
-    gets no startup step.
+    Inactive. An omitted field starts in the state of its containing
+    object. A global with `[noinit]` gets no startup step.
 25. A whole assignment to a local that is not known to be Active builds the
     value, and sets the hidden pointer of a virtual structure. For a Basic
     local whose state is MaybeActive it does so on every path.

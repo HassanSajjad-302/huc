@@ -14,7 +14,7 @@ struct [nocopy] Value {
 fn bad() -> void {
     let mut value: Value = Value(Text());
     value.data = value.data;
-} //~ warn-empty-cleanup
+} // No inspection of a separate user destructor body.
 fn good() -> void {
     let mut value: Value = Value(42);
     value.data = value.data;
@@ -23,5 +23,5 @@ fn plain() -> void {
     let mut u: Payload;
     init_at(&u.text, Text());
     u = u;
-    drop_at(&u.text); //~ warn-empty-cleanup
+    drop_at(&u.text); //~ err-empty-slot
 }

@@ -1,0 +1,75 @@
+// A tagged union with one item, two items or a number.
+union Data {
+    let mut one: ITEM;
+    let mut pair: ITEM[2];
+    let mut code: i32;
+}
+struct Var {
+    let mut data: Data;
+    let mut tag: i32;
+    fn init(&mut self, code: i32) : tag = 0 {
+        self.data.code = code;
+    }
+    fn clear(&mut self) -> void {
+        switch (self.tag) {
+            case 1 {
+                drop_at(&self.data.one);
+            }
+            case 2 {
+                drop_at(&self.data.pair);
+            }  else {}
+        }
+        self.tag = 0;
+    }
+    fn set_one(&mut self, mut x: ITEM) -> void {
+        self.clear();
+        init_at(&self.data.one, x);
+        self.tag = 1;
+    }
+    fn set_pair(&mut self, a: i32, b: i32) -> void {
+        self.clear();
+        init_at(&self.data.pair[0], ITEM(a));
+        init_at(&self.data.pair[1], ITEM(b));
+        self.tag = 2;
+    }
+    fn to_code(&mut self) -> i32 {
+        if (self.tag == 1) {
+            drop_at(&self.data.one);
+            self.data.code = 5;
+            self.tag = 0;
+        }
+        return self.data.code;
+    }
+    fn one_to_pair(&mut self) -> i32 {
+        let mut x: ITEM = self.data.one;
+        init_at(&self.data.pair[0], x);
+        init_at(&self.data.pair[1], ITEM(8));
+        self.tag = 2;
+        return self.data.pair[1].read();
+    }
+    fn renew(&mut self) -> i32 {
+        drop_at(&self.data.pair);
+        for (let mut n: usize = 0; n < 2; n += 1) {
+            init_at(&self.data.pair[n], ITEM(6));
+        }
+        return self.data.pair[0].read();
+    }
+    fn drop(&mut self) -> void {
+        self.clear();
+    }
+}
+fn main() -> i32 {
+    {
+        let mut v: Var = Var(3);
+        v.set_one(ITEM(1));
+        if (v.one_to_pair() != 8 || v.renew() != 6) {
+            return 2;
+        }
+        v.set_pair(1, 2);
+        v.set_one(ITEM(4));
+        if (v.to_code() != 5) {
+            return 3;
+        }
+    }
+    return live;
+}

@@ -178,7 +178,7 @@ HUC0 contains:
 - the source-position intrinsics `source_file()`, `source_line()`,
   `staged_file()`, and `staged_line()`;
 - constructors, methods, `copy` and `drop` methods, the `drop` statement,
-  and the active flag of a local, set as `x.[active] = true;` or
+  and the active flag of a local or direct field, set as `x.[active] = true;` or
   `x.[active] = false;`;
 - `[noinit]` for a local, a field, or a global that is built later;
 - `[result]` for a local handed over at return, or built in the caller's
@@ -242,8 +242,8 @@ pointer slot and a writable pointee. A writable method receiver is `&mut self`.
 HUC0 locals, parameters, fields, and globals require explicit types. It accepts
 neither `auto` nor omitted type annotations, type-first declarations, or
 destructuring. HUC1 alone adds inference with
-`let name: auto = expression;` for a local, a `let1`, a global, and a field,
-also for a part of the type, and prints the full type into HUC0
+`let name: auto = expression;` for a local, a `let1` and a global, also for
+a part of the type, and prints the full type into HUC0
 (HUC1 specification section 5.2.1).
 
 HUC has no `var` keyword and no `const` keyword. Values are fixed by default,
@@ -449,13 +449,10 @@ object remains alive. Advanced assignment follows a destroy-first order:
    to its selected arm. An array literal finishes each element before the next.
 4. Make the destination Active when the assignment ends.
 
-A tracked root is Inactive while its right side is evaluated. So a use of the
-root there is a required error, outside an `old` operand: `x = x`,
-`x = copy x`, and `x = wrap(x)`. For a destination that is not a tracked
-root, same-storage or overlapping Advanced assignment is undefined behavior,
-even when directly written. No runtime alias check is required. Use
-the [default warnings](huc0/diagnostics.md#default-warnings) for
-visible cases. They leave otherwise well-typed programs valid.
+A tracked destination is Inactive during the ordinary right side.
+Reject `x = x`, `x = copy x` and `x = wrap(x)` for an Advanced `x`.
+Reject proven reads after destruction even through pointers. Hidden
+overlap remains undefined behavior. No runtime alias check is required.
 Basic assignment remains unchanged, including self-assignment.
 The right side and cleanup must not use resources
 invalidated by destination destruction.
@@ -496,13 +493,12 @@ inlining or whether the compiler can recognize `&local`. Cleanup reaching an
 inactive extracted slot is undefined behavior. Stack versus heap allocation
 does not determine cleanup responsibility.
 
-HUC0 accepts direct moves from `pointer->field`, `value.field`, and
-`items[index]` with exactly the permissions and cleanup behavior of
-`*(&place)`. It does not track partially inactive aggregates or disable
-enclosing-object cleanup. Fixed fields and read-only access remain invalid
-Advanced sources. The warning for a visible move before assignment
-cleanup is [warn-old-move](huc0/diagnostics.md#warn-old-move).
-The extraction remains unchecked.
+A move from a writable direct field makes it Inactive. Track inherited
+and nested fields of locals, parameters and `self`, stopping at a pointer,
+index or union. `self.buffer = grow(old self.buffer);` cancels the
+field's cleanup before replacement. Through a fixed pointer the same
+operation reads or destroys an empty slot
+([err-empty-slot](huc0/diagnostics.md#err-empty-slot)).
 
 Implement unary `take` in both parsers. Basic `take` is an ordinary read:
 the source stays unchanged, including fixed values and raw pointers, and no
@@ -533,8 +529,8 @@ ranges. For example, a pop implementation extracts its last element through
 a writable pointer and reduces the length, excluding that inactive slot from
 later cleanup. No replacement value, per-element flag, or extraction intrinsic
 is required. `init_at(pointer, value)` initializes a slot without cleanup and
-`drop_at(pointer)` destroys a live value without freeing its storage.
-Ordinary assignment is not a substitute for construction into an inactive slot.
+`drop_at(pointer)` destroys a live Advanced value without freeing storage.
+Use `init_at` for an empty manual slot and `=` for an Inactive direct field.
 
 Both are unqualified, non-overloadable runtime intrinsics using ordinary call
 syntax. Infer the concrete `T` from a `mut T*` operand; do not add a type
@@ -550,16 +546,15 @@ parameter: Basic values copy, eligible Advanced sources transfer, and explicit
 `copy` copies. A direct constructor initializes the supplied slot; a factory
 hands its result over. Array literals and conditionals follow
 each element or arm.
-Evaluate the pointer, and end any old lifetime without cleanup. Then
-initialize, with no input evaluated before that except `old` operands.
-Enclosing objects stay alive. `drop_at`
-performs user `drop` and reverse field cleanup; for Basic values it ends the
-lifetime without user code.
+Only `old` operands precede pointer evaluation. Read a scalar or plain
+Basic copy before ending the old lifetime. Other initializers build
+in place after it ends. Neither form drops the old value.
+Enclosing objects stay alive. `drop_at` evaluates its pointer once.
+It destroys a live Advanced pointee and leaves a Basic value unchanged.
 
-The caller supplies valid storage with sufficient size and alignment and
-manages its live/inactive state. A live slot may be reused without cleanup,
-possibly leaking resources. Null pointers, overlapping source/destination
-storage, and destruction of an inactive value violate unchecked preconditions.
+The caller supplies suitable storage for construction and Advanced
+destruction. Reuse can leak resources. Reject a provably empty slot
+where a live value is required. Other violations remain undefined.
 Neither construction nor Advanced assignment has a self-relocation no-op.
 Neither intrinsic deallocates destination storage, nulls the pointer, or
 registers automatic cleanup. User constructors/destructors may manage their
@@ -593,10 +588,9 @@ before stores. Preserve normal extraction and `take` behavior on elements.
 field or global, of any type. It suppresses the default stores and the
 zero-argument `init` call. Reject it on a fixed field or global, beside a
 declaration initializer, and on a parameter. Whole-aggregate representation
-copies may carry unwritten scalar bytes without typed reads. It adds no
-runtime initialization flags: a local starts Inactive in the existing
-tracked state, and a field or a global is not tracked. See
-HUC0 specification section 4.9.8.
+copies may carry unwritten scalar bytes without typed reads. A local
+starts Inactive. An omitted field starts in the state of its object.
+A global has no flag. See HUC0 specification section 4.9.8.
 
 Aligned `u8[N]` and `c8[N]` arrays can hold payload objects of any type.
 Use `ptr_as<mut T*>(&bytes[0])` and `init_at`; no storage-specific
@@ -683,6 +677,9 @@ Rules:
   declaration order, with the field slot as the expression's destination;
 - entries evaluate and initialize left-to-right;
 - every fixed field must have a declaration initializer or constructor entry;
+- a declaration initializer, or field default, is an entry that several
+  constructors can share. Check it like an entry once the structure is
+  complete, with every member and `self` in view;
 - omitted mutable scalar storage initializes to zero. A closed enum
   needs a named zero, also when defaulting a field, global or array;
 - omitted mutable pointers initialize to null;
@@ -740,16 +737,13 @@ fn drop(&mut self) -> void {
 }
 ```
 
-`drop` cannot be called directly. It executes before fields are destroyed in
-reverse declaration order. The statement `drop name;` ends a mutable, Active
-local early, with full cleanup, and makes it Inactive like a transfer. A
-Basic operand emits no code but still ends the binding. The statements
-`name.[active] = true;` and `name.[active] = false;` set the tracked state
-of a mutable local or by-value parameter, in any state. They build and
-destroy nothing, and no lifetime begins or ends
-(HUC0 specification section 7.7). Their only code is a store to the active
-flag, where that flag is kept at run time. In a branch, the existing active
-flag handles the join.
+A user `drop` runs on a whole receiver before the remaining fields
+are destroyed in reverse order. `drop x;` applies to mutable locals,
+by-value parameters and direct fields. It destroys a whole Advanced
+value and cancels its cleanup. A flag write sets the state of the
+whole subtree without building or destroying anything. For Basic
+values, only `[noinit]` locals respond to flag writes and `drop` has
+no effect (HUC0 specification section 7.7).
 
 Fixed Advanced arrays destroy their elements in decreasing index order.
 Library vectors track their live prefix and clean it up explicitly in that
@@ -856,9 +850,10 @@ HUC1 ordinary `fn` overloads are selected by:
 
 1. exact type match;
 2. lossless built-in numeric promotion;
-3. permission-dropping pointer conversion, and conversion of a pointer to a
-   base pointer.
+3. pointer conversions: fewer steps up to a base first, then keeping `mut`.
 
+The selected overload is at least as good as each other one for every
+argument, and better for at least one.
 User-defined implicit conversions do not participate. Values and pointers do
 not implicitly convert to each other; observing an inline value requires `&`.
 A derived value never matches a parameter of a base type; the caller writes
@@ -945,7 +940,8 @@ HUC0 specification section 4.11 gives the rules. In short:
 - `Type::method` is a function value whose first parameter is the receiver.
   A free function with the same parameter list has the same type.
 - `fn [virtual] (mut S*, A) -> R` holds a virtual method's slot, in 32 bits.
-  A call through it dispatches on the receiver that is supplied later.
+  A call through it dispatches on the receiver that is supplied later. The
+  type needs only the name of `S`. Every virtual call needs its definition.
 - A virtual method name is contextual: a plain destination takes the named
   structure's implementation, and a `[virtual]` destination takes the slot.
   `as<F>(name)` gives the name its type where no destination does.
@@ -1618,8 +1614,10 @@ infrastructure, before implementing translator-specific work.
 Both translators use the same parser, forward-reading checker, HIR, MIR,
 lifetime passes, and MIR checker in `huc_front`. `huc_interp` interprets final
 MIR, independently of LLVM emission. `huc_clang` owns the Clang-facing
-implementation and exposes HUC IDs and records. Keep LLVM/Clang headers out
-of the shared frontend and interpreter.
+implementation and exposes HUC IDs and records. Compiler sources and
+public HUC headers may use the pinned LLVM headers. Check that clients
+inherit them through the [library targets](compiler-architecture.md#4-proposed-repository-layout).
+See [toolchain licensing](compiler-architecture.md#152-llvm-and-target-toolchain).
 
 HUC1 uses these shared libraries, not the HUC0 backend. Both public
 translators remain independently usable, and chaining them still goes through
@@ -1795,9 +1793,9 @@ Check each object use and each layout query where it appears. Resolve
 the entire `offset_of` path at that point. Keep each C operation's
 original C view.
 
-In HUC0 register fields and headers first, check defaults at their
-declarations, then compute layout and check inline bodies in source
-order. An inline constructor target must be an earlier field. Entries
+In HUC0 register fields and headers first and compute the layout. Then
+check field defaults in field order and inline bodies in source order.
+An inline constructor target must be an earlier field. Defaults, entries
 and bodies see all members. A method or static function may have one
 forward in the type or its `impl` blocks. Preserve the binding across
 declarations and definitions for editor and debugger queries.
@@ -1847,6 +1845,7 @@ Implement:
 - contextual numeric and array literals with default types, exact literal-only
   integer arithmetic, mixed-type widening, and value-correct signed/unsigned
   comparisons; check literal fits and candidate viability before ranking;
+- `usize` and `isize` as aliases of the target's fixed-width types;
 - constructor overload resolution using only specified built-in conversions;
 - no user-defined implicit conversions;
 - built-in attribute checks: unknown names, placement, conflicts, and
@@ -1869,7 +1868,7 @@ Acceptance:
 - `mut` cannot be gained implicitly;
 - fixed storage cannot be assigned through ordinary typed operations;
 - fixed Advanced values cannot be relocated;
-- writable Advanced field/element moves are accepted as unchecked extraction;
+- direct field moves update cleanup state. Indexed moves leave cleanup due,
 - `take` requires a place; Advanced `take` also requires writable access and
   a zero-argument constructor, while Basic `take` needs neither;
 - pointer extraction requires `mut T*` and accepts a fixed pointer binding;
@@ -2039,12 +2038,12 @@ Acceptance:
 
 ### 10.7 Increment F: value transfer and lifecycle
 
-MIR determines cleanup edges, active/inactive value state, and run-time
-active flags for compiler-managed roots. Emit cleanup on normal exits, early
-returns, loop exits, and replacement of active destinations. A directly
-relocated root receives no cleanup and need not be cleared. Pointer extraction
-does not update automatic cleanup through aliases; programmers prevent
-cleanup of the old slot. LLVM supplies no automatic HUC destruction.
+Run the automatic state check on built MIR. Resolve exits and
+replacement into ordinary, skipped, guarded or partial cleanup. Require a
+whole receiver before each user destructor and on borrowed return.
+Verify the final instructions independently. Check lifetime evidence
+on final MIR, before optimization, in both analysis and compilation.
+Only automatic state controls generated cleanup.
 
 Implement:
 
@@ -2105,16 +2104,15 @@ Acceptance:
 - raw-pointer binding copies the pointer, with no cleanup of its pointee;
 - extraction through writable pointers is accepted without source clearing
   or alias-driven changes to automatic cleanup state;
-- direct field/element moves preserve enclosing cleanup; extraction through
-  read-only access or from fixed fields remains rejected for Advanced types;
-- lifetime misuse after field/element extraction has no required error or
-  runtime check, including direct source paths;
+- track direct moves, including inherited and nested fields, while
+  rejecting extraction through read-only access. Keep indices, union
+  members, globals and pointees outside automatic state,
 - Advanced `take` moves its source straight into the destination and then
   reconstructs the source; in an assignment the old destination is destroyed
   first. Basic `take` leaves its source unchanged and needs no `T()`;
 - manual construction has no old-value drop, intermediate value parameter,
   or automatic destination cleanup registration;
-- manual destruction performs full drop/field cleanup without deallocation;
+- `drop_at` evaluates its pointer once. Only Advanced values are destroyed,
 - neither intrinsic updates automatic cleanup state through aliases;
 - ordinary binding never invokes a `copy` method;
 - only `old` operands run before destination cleanup; remaining constructor,
@@ -2131,11 +2129,9 @@ Acceptance:
   `?:` is a required error within that full expression, including under
   a constant guard. A conditional inside the marker still short-circuits.
 - Basic self-assignment works without an identity branch;
-- a tracked root in the right side of its own Advanced assignment is a
-  required error, outside an `old` operand. Through a destination that is
-  not a tracked root, self-assignment and dependent arguments have no
-  required errors. Check the recommended warnings. Do not execute these
-  invalid cases expecting a particular crash or output;
+- reject the tracked Advanced destination on its own ordinary right
+  side. A separate check rejects proven empty reads and cleanups
+  through a pointer. Never execute unresolved invalid cases,
 - relocation into an indirect destination leaves its named source Inactive,
   not MaybeActive;
 - ordinary lowering emits no implicit same-storage comparison or fallback;
@@ -2338,8 +2334,8 @@ become available only when its prepared body executes.
 Every compile-time object lives in a block: a frame slot, a `let1` object, a
 string literal, or an allocation. Each block records its type, which slots
 and byte-region payloads hold live values, which bytes are written, and its
-logical object identity. Live `init_at` ends the old lifetime without
-cleanup before the value is evaluated. The interpreter runs an assignment
+logical object identity. Use the two `init_at` orders of HUC0
+specification section 6.7.1. The interpreter runs an assignment
 as its `old` operands, a cleanup, and an initialization, and it marks each
 part live when built. Model distinct objects for relocatable handovers; end the
 source at call entry or return and reserve a relocatable non-scalar result's
@@ -2418,10 +2414,11 @@ Acceptance:
 - for `&a[i]` evaluate both operands once. Allow `i == N` and diagnose
   an executed read or write through the end. Check actual byte offsets,
   target alignment, and lifetime even when static warnings are off.
-- distinguish the warning on a prepared field move from
+- distinguish [err-empty-slot](huc0/diagnostics.md#err-empty-slot)
+  on a prepared operation from
   [err-eval-empty-drop](huc1/diagnostics.md#err-eval-empty-drop) on
-  the executed path. A later `old` operand that rebuilt the field leaves
-  one owner to destroy. An ordinary restored field is live again.
+  an executed path. Reject any live Advanced value in deallocated
+  storage, even in a union or byte buffer. Allow remaining Basic slots.
 - null, dangling, out-of-bounds, uninitialized, and inactive-slot accesses,
   pointer-to-integer conversion, and ordering of unrelated pointers are
   diagnostics with the evaluation call stack;
@@ -2882,10 +2879,9 @@ Include:
 - malformed or duplicate `copy` and `drop` methods, and a `copy`
   declaration on a `[nocopy]` type;
 - relocating a `[norelocate]` type from any source;
-- `drop` on a field, pointee, temporary, global, fixed binding, or
-  Inactive or MaybeActive local;
-- an assignment to `.[active]` on a field, pointee, global, or fixed
-  binding, and every other use of `.[active]` (section 13.9);
+- `drop` or `.[active]` on a fixed path, borrowed receiver itself,
+  temporary, global, union member, element or pointee. Check that a
+  direct Advanced `drop` requires a whole Active place (section 13.9).
 - attempted custom move or relocation hooks;
 - constructor obligation failures;
 - ambiguous partial specialization;
@@ -2917,7 +2913,7 @@ Include:
   `@staged_line()` in an argument; one generated helper inserted from two
   lines that reads `source_line()`, directly and through nested insertion,
   whichever insertion comes first;
-- `meta::deallocate` with the wrong pointer or count or a live slot,
+- `meta::deallocate` with the wrong pointer, type or count or a live Advanced value,
   allocations leaked at the end of a top-level evaluation, and a retained
   runtime call to either allocation operation;
 - inheritance: a base that is not complete, or not marked `[base]` or
@@ -2936,9 +2932,10 @@ Include:
   `[norelocate]` structure, or from a fixed Advanced local; `[abstract]` or
   `[override]` on `drop`; `[virtual]` on a `drop` below one that is already
   virtual; `Savings**` to `Account**`; `object.base` in a structure that
-  declares no member named `base`; a direct call to
-  an abstract method from its own structure's `init` or `drop`,
-  `self.Base::method()` when the method is abstract in the base,
+  declares no member named `base`; a call on `self` to an abstract
+  method from its own structure's `init`, `drop` or field default, in
+  each spelling and through a checked cast, `self.Base::method()` when the
+  method is abstract in the base,
   and in HUC1, a virtual method family
   and an overloaded virtual method name;
 - calls to `panic()` and `panic("missing")` with no visible declaration
@@ -3007,9 +3004,10 @@ default warning set unchanged.
   one list and across arms. Exercise full `u8` and `bool` coverage and
   an incomplete `u64` set without overflowing the cardinality. Accept
   `case 'a'` and a suffixed literal for a `u8` selector when the value
-  fits. Check `-128` with an `i8` selector. Reject `-128i8` and `256u8`
-  even with a wider selector. Reject `-1` for `u8`. Require a duplicate
-  diagnostic for `-1u8` and `255` with an `i32` selector.
+  fits. Check `-128` and `-128i8` with an `i8` selector. Reject `-129i8` and
+  `256u8` even with a wider selector. Reject `-1` for `u8`. Require a duplicate
+  diagnostic for `-1u8` and `255` with an `i32` selector, and for `-128i8` and
+  `-128`.
 - Compare equally hinted arms with one and three values. Check that
   their total weights agree, allowing for rounding, and the default
   weight comes first. Check an explicit `else` separately from the
@@ -3110,30 +3108,41 @@ errors and the meaning of each valid program must stay the same.
 
 | Code | Trigger | Control |
 |---|---|---|
-| [warn-read-after-drop](huc0/diagnostics.md#warn-read-after-drop) | `self.name = Text(self.name.size());` | Save the size, or read a finished new field |
-| [warn-init-at-read](huc0/diagnostics.md#warn-init-at-read) | `init_at(&item, Item(item.id));` | Mark the scalar read with `old` |
-| [warn-take-after-drop](huc0/diagnostics.md#warn-take-after-drop) | `*p = take p->node->next;` | Finish a valid `take` before releasing the node |
 | [warn-self-address](huc0/diagnostics.md#warn-self-address) | An init publishes a field address in a global | Declare the enclosing type `[norelocate]` |
 | [warn-result-alias](huc0/diagnostics.md#warn-result-alias) | `table = rebuild(old &table);` | `table = rebuild(&(old table));` for a tracked local |
-| [warn-old-move](huc0/diagnostics.md#warn-old-move) | `self.buffer = grow(old self.buffer);` | A whole tracked local, a Basic copy, `old copy`, `old take`, or a proven refill |
 | [warn-global-order](huc0/diagnostics.md#warn-global-order) | Two direct calls reach a later global, including a recursive call graph | An earlier global or only an unresolved indirect call |
-| [warn-empty-cleanup](huc0/diagnostics.md#warn-empty-cleanup) | `drop_at(&file);` before active cleanup at exit, explicit drop or assignment | A rebuild, a cancelled cleanup, or a path that ends in `never` |
 | [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) | On an aligned `u8[16]`, an eight-byte word requiring alignment eight at offsets 4, 12 and 16 | Offset 8 fits. Casting or forming the end alone uses no bytes |
 | [warn-return-local-address](huc0/diagnostics.md#warn-return-local-address) | Return `&n` for a by-value parameter, a pointer to an owned receiver's field, or a local array address on one arm | Return a pointer parameter or the address of a borrowed receiver's field |
 
-- Check moves on both sides of a call boundary. With `grow(old x.f)`
-  and `(old grow(x.f))` the cleanup has a different position relative
-  to the call. Include an owned receiver inside the marker and one
-  taking a saved receiver. Repeat for a global named through an alias
-  and its canonical name, a repeated index and an indirect slot.
-  `extend((old x.f), 1)` and `extend((old x.f), (old 1))` both warn
-  when assigned back to the field. A folded literal makes no difference.
-- Follow two slots through one function. Rebuild one through a fixed
-  pointer, leave the other empty and identify the second at cleanup.
-  Cover an opaque helper that can use a previously saved pointer,
-  a destructor that may refill the slot, cancellation on only the empty
-  branch, and a flag set back to true without a rebuild.
-- Repeat the byte cases for `init_at`, `drop_at` and scalar loads and
+- [Direct field checks](../tests/negative/partial-moves.huc0) cover
+  borrowed returns, overlapping arguments, explicit drops and custom
+  destructors. Compare a missing whole child with a missing part of a
+  surviving child. Keep disjoint siblings usable.
+- [Lifetime evidence](../tests/negative/empty-slots.huc0) covers
+  fixed pointer copies, jumps, opaque repairs and guarded cleanup.
+  A flag write cannot restore the lifetime. Test a dead repair behind
+  `if (false)` and a cancelled cleanup behind `if (true)`.
+- [Changed addresses](../tests/unit/Lifetimes.cpp) cover stores, calls
+  and loops. A change can invalidate a match. A saved copy keeps the old
+  value. Compare indexing, addition and subtraction of signed offsets.
+- [Lifetime regressions](../tests/lifetimes/README.md) check use and
+  cause locations, repairs and executable examples. Run the extended
+  selections against independent models and larger functions.
+- [Receiver cleanup](../tests/execute/partial-moves.huc0) checks both
+  arms of a conditional move in a method and an initializer. A user
+  destructor can publish an address for subsequent construction.
+- Refill an array through a loop and a C structure through its fields.
+  Copy both complete values. Read a known missing element or field
+  separately and reject it. Require construction of each HUC record
+  as a whole.
+- [Replacement](../tests/negative/replacement.huc0) must accept
+  `init_at(&n, n + 1);` and a plain Basic copy `init_at(&p, p);`.
+  Reject `init_at(&p, Pair(p.b, p.a));`. Preserve the early lifetime
+  boundary when an in-place initializer never returns.
+- Check [overlapping union members](../tests/negative/union-overlap.huc0)
+  and [Basic union copies](../tests/negative/union-copy.huc0).
+  Uncertainty in the lifetime pass gives no message even with `-Wall`.
+- Repeat the byte cases for `init_at`, Advanced `drop_at` and scalar loads and
   stores. Test pointer arithmetic before and after a cast, exact fit,
   and weak base alignment alone. In an aligned `u8[12]` at offset 8,
   specialize for `u32` and `u64`. Only the latter exceeds capacity.
@@ -3141,9 +3150,9 @@ errors and the meaning of each valid program must stay the same.
 - Prepare the `renew` example from HUC1 specification section 5.8
   for Basic, relocatable Advanced and non-relocatable types. Check
   discarded phase branches, separate generation sites, preservation
-  of all markers, a single report in a combined build and an independent
-  warning on the printed text. Only an executed invalid cleanup gets
-  the evaluator error, with or without the warning.
+  of all markers and the same lifetime checks on printed text.
+  Report an executed invalid cleanup even when static evidence was
+  insufficient.
 - For [warn-array-bounds](huc0/diagnostics.md#warn-array-bounds),
   compare `&a[N]` with `&a[-1]`, `&a[N + 1]`, a value read at `a[N]`
   and `&a[N].field`. Check inactive arrays and under-aligned fields
@@ -3183,6 +3192,10 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   `[noinit]` buffers carried through whole-aggregate copies and relocations;
 - exact literal-only arithmetic versus typed wrapping, lossless mixed operands,
   mixed-sign comparisons, overload fit filtering, and array deduction;
+- both columns of the tables in
+  [section 5.2.1](huc0/huc0-specification.md#521-contextual-numeric-literals).
+  Repeat `usize`, `isize` and `c8` on the first target with 32-bit pointers
+  or an unsigned C `char`;
 - target query results matching LLVM data layout, including cross targets;
 - slot addresses for inline, pointer, and fixed storage;
 - slot-address round trips and byte access without extra ownership operations;
@@ -3215,31 +3228,30 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   `x * (2)` does;
 - copying null raw pointers;
 - bitwise relocation and whole-source deactivation;
-- Basic self-assignment, `old` and explicit preparation for self-copying,
-  compile-only rejection of a tracked root in its own right side, and
-  compile-only acceptance of unchecked self-assignment through a pointer;
+- Basic self-assignment, `old` and explicit preparation for self-copying.
+  Reject tracked self-assignment and the same operation through a
+  fixed pointer to an Advanced value,
 - relocation of nested Advanced aggregates with exactly-once destination
   cleanup and no inactive-source cleanup;
 - extraction from manually managed slots with initialized-range bookkeeping,
   including a pop-style return without copying or a replacement value;
 - single evaluation of pointer sources with unchanged pointer addresses and
   no source clearing or per-element flags;
-- direct field, nested-field, pointer-field, and element extraction followed
-  by reconstruction, with normal cleanup of the replacement;
-- compile-only acceptance of extraction followed by inactive-slot use,
-  assignment, or cleanup; never execute these undefined-behavior cases;
+- [Partial moves](../tests/execute/partial-moves.huc0) test nested
+  branches, loops, inherited fields, replacement and reverse cleanup.
+  Count the actual drops on each path. Repair indirect extractions
+  with `init_at` or adjust the container's initialized range.
 - Basic `take` from fixed values, raw pointers, structures without a default
   constructor, bit-fields, and packed fields, with no source mutation;
 - Advanced `take` default construction at the source address, single operand
   evaluation, unchanged source cleanup, and exactly-once result cleanup;
 - `destination = take source` with separate slots, and discarded
   `take` results, tested at `-O0` and with optimization; an Advanced
-  self-take assignment of a local is an error, and through a pointer it
-  compiles and is never run;
+  self-take assignment is an error for both a local and a fixed pointer,
 - single evaluation and pointer-before-initializer ordering for `init_at`;
-- live-slot construction: the old lifetime ends before the value is
-  evaluated, an `old` operand runs before that, no old-value cleanup, no
-  result pointer, and no enclosing-lifetime end;
+- both `init_at` orders, `old` operands first, no old cleanup, no
+  result pointer, and no enclosing-lifetime end. A large Basic copy
+  needs no second array on the stack.
 - selected `?:` arms forwarding result slots, including nested conditionals,
   take arms, and factories; never execute self-copy through a selected arm;
 - array-literal assignment's order: `old` operands first, then drop in
@@ -3258,8 +3270,8 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - `[norelocate]` types built through constructors, factories, `copy`, array
   literals, by-value arguments, and conditional temporaries, with final
   `&self` addresses at `-O0` and optimized;
-- `drop` on locals and parameters, in branches and loops, with
-  exactly-once cleanup, reinitialization, and Basic operands;
+- `drop` on direct fields, locals and parameters, in branches and loops.
+  Check exactly-once cleanup, reinitialization and Basic no-ops,
 - manual construction from Basic, relocated Advanced, copied, constructor,
   and function-result initializers. Check `&self` against the supplied slot
   for a direct constructor and for a non-relocatable factory result;
@@ -3422,6 +3434,12 @@ Compile the same input repeatedly with different allocator and hash seeds and
 require byte-identical HUC0 and normalized LLVM IR artifacts for the same
 target, options, and pinned LLVM version.
 
+Stage `Vector<usize>` and `Vector<u64>` in both request orders. With 64-bit
+pointers both runs print one structure with the same name, and for a generic
+variable `value<T: auto>`, `value<usize>` and `value<u64>` are one variable.
+With 32-bit pointers both runs print two structures, and each type keeps its
+name.
+
 Implement the independent consistency tests of
 [architecture section 17.6](compiler-architecture.md#176-tests-that-check-the-compiler-against-itself):
 
@@ -3461,9 +3479,9 @@ Compile and run each positive case at unoptimized and optimized settings.
 - Unoptimized MIR for `*p = take *q` with separate slots has one relocation
   straight into `*p`, no other `T`, and no branch on the two addresses. Compile
   the cases with equal or overlapping slots, and do not run them.
-- The owning list of HUC0 specification section 6.6.1: the one-line form
-  compiles with no required diagnostic, and it is not run. The two-statement
-  form frees exactly the first node.
+- The owning list of HUC0 specification section 6.6.1. Reject the
+  one-line form when a fixed pointer proves the read after destruction.
+  The two-statement form frees exactly the first node.
 - `return take *p`, a by-value argument, a selected arm of `?:`, an array
   element, and `init_at(pointer, take *p)` over live storage, which runs
   no old `drop`. A discarded result is destroyed once. A Basic `x = take x` is
@@ -3521,6 +3539,9 @@ Compile and run each positive case at unoptimized and optimized settings.
 - `fn [virtual]`: a value in a local, a parameter, a result, a field, an array
   element, and a global. A call dispatches over two and three levels, also for
   an abstract method. Two names of one method compare equal.
+- Write the type above a virtual structure, above a derived one, inside the
+  receiver itself, through an alias, and for a structure that is never
+  defined. Let two virtual structures hold slots of each other.
 - Test the first slot, a later slot, and null. Both methods compare unequal to
   null, pass `if (handler)`, and dispatch to the expected override. A
   default-initialized mutable callback and an explicitly null global compare
@@ -3556,9 +3577,11 @@ Compile and run each positive case at unoptimized and optimized settings.
   and the entry `base = expression`.
 - Required errors for `fn [virtual]`: a free function, a static function, a
   method that is not virtual, or a wrong receiver or signature as a value; a
-  receiver that is not a pointer to a virtual structure; `callconv` together
-  with `virtual`; a conversion to or from a plain function type; `ptr_as` of a
-  slot value, or to a `[virtual]` type.
+  first parameter that is not a pointer to a HUC structure; a virtual call in
+  any spelling above the definition of the structure; a call through the type
+  on a plain structure, which still accepts `null` and comparisons;
+  `callconv` together with `virtual`; a conversion to or from a plain
+  function type; `ptr_as` of a slot value, or to a `[virtual]` type.
 - Initialize, assign, pass, and return the same virtual method name with plain
   and virtual destinations. Cover an inherited body, a leaf override, and a
   borrowed writable receiver. Reject a plain callback for an abstract method, a
@@ -3662,6 +3685,12 @@ base-naming rules of HUC1 specification section 5.11:
   upcast printed with concrete types retains the same root checks in standalone
   HUC0. `as<Base*>(pointer)` with a binder `Base` is accepted in a
   specialization where `Base` is the pointer's own structure.
+- Request `Binding<i32>` and `Window<i32>` of HUC1 specification section
+  5.12.8 in both orders. Move the `impl` below `call` and expect
+  [err-late-impl](huc1/diagnostics.md#err-late-impl). Compile the printed
+  calls through a known virtual and a known plain callback to `read`. For a
+  plain receiver, infer a global from a slot value and compile the printed
+  type.
 - `fn [virtual]`: deduction and a pattern; a value in compiler execution that
   dispatches on a compile-time object; a value that enters the program and
   prints as a name in a typed destination. Infer the slot type from a bare
@@ -3682,6 +3711,10 @@ base-naming rules of HUC1 specification section 5.11:
   structure, which takes an `f64`: it prints with its `f32` suffix, and the
   printed HUC0 gives the same `f64` as compiler execution. An `f64` compiler
   value prints bare there.
+- Printing numbers for the target, compiled as separate HUC0 files: the
+  examples of HUC1 specification sections 5.9 and 5.12.6, `cell<3>`, a
+  generated `case -128i8`, and all 256 values of a `c8` between inits for
+  `c8` and `i32`.
 - Deduction through a function type; a function-type pattern; an overloaded
   name with and without a typed destination.
 - A `callconv(c)` function with a HUC body is called through a value in the
@@ -3706,7 +3739,8 @@ positive case at unoptimized and optimized settings.
 - A default-initialized global of a Basic structure whose `init` with no
   parameters is a fieldwise init: data, with no startup code. A field with
   a declaration initializer and no parameter gives its constant to the
-  data.
+  data, also for `false ? self.id : 42`. A default that uses `self` when it
+  runs needs startup code.
 - The same two globals with each `init` in its long form: each one has a
   runtime initializer. The program behaves the same, whether or not the
   optimizer turns the global into data.
@@ -3815,14 +3849,17 @@ for invalid operations without executing them.
   subtraction against the addresses observed at runtime.
 - With and without `main`, reject `1i32 / 0i32`, `1i32 % 0i32`,
   `2147483647i32 + 1i32`, `1u32 << 32u32` and `&x < &y` at the
-  operator. Keep the literal errors for `1 / 0` and `1u32 << 32`. Accept
-  `255u8 + 1u8` as zero and `1.0 / -0.0` as negative infinity.
+  operator. Keep the literal errors for `1 / 0` and `1u32 << 32`. Reject
+  `-128i8 % -1i8` when it is reached, and accept `-128i8 % -1i16` as zero.
+  Accept `255u8 + 1u8` as zero and `1.0 / -0.0` as negative infinity.
 - Reject `pick` at its cast before choosing an arm. Repeat with the
   same condition left of `&&` and `||` and a runtime call on the
   right. Repeat inside an array with a runtime call in another
   element, in both orders. A runtime condition alone requires startup.
   As a local declaration, `pick` requires no constant evaluation
-  and gets no startup warning.
+  and gets
+  [warn-undefined-operation](huc0/diagnostics.md#warn-undefined-operation)
+  at its cast.
 - Check both paths of all three operators. A skipped call needs no
   startup. Give no error or warning for skipped typed overflow,
   a skipped computed cast as in `skip`, or a skipped invalid index.
@@ -3837,7 +3874,7 @@ for invalid operations without executing them.
   the request site and one warning per site in a combined build.
   Test an untaken ordinary path and a discarded phase arm separately.
 
-**Startup warnings.** Use `x` and `y` from
+**Undefined operations.** Use `x` and `y` from
 HUC0 specification section 2.2.3 and
 [`Kind`](huc0/huc0-specification.md#411-closed-enums). Let ordinary
 functions `next_byte`, `next_kind` and `next_ptr` return `u8`, `Kind`
@@ -3855,10 +3892,10 @@ let both: i32[3] = [2147483647i32 + 1i32, next_byte(), 1i32 / 0i32];
 ```
 
 - With `main`, enable
-  [warn-startup-undefined](huc0/diagnostics.md#warn-startup-undefined)
+  [warn-undefined-operation](huc0/diagnostics.md#warn-undefined-operation)
   and [warn-array-bounds](huc0/diagnostics.md#warn-array-bounds).
   Accept `pair` and each two-element array above. Expect one
-  `warn-startup-undefined` at the invalid operation in either element
+  `warn-undefined-operation` at the invalid operation in either element
   order. Without `main`, require
   [err-global-startup](huc0/diagnostics.md#err-global-startup).
 - For `both`, expect exactly two warnings, one at `+` and one at `/`.
@@ -3867,9 +3904,12 @@ let both: i32[3] = [2147483647i32 + 1i32, next_byte(), 1i32 / 0i32];
   end pointer and no warning. Using `&a[4]` gives only
   `warn-array-bounds`. As a constant initializer on its own,
   `&a[0] + 4` is an error at `+`.
-- Check silence for an unknown input, an operation guarded by a
-  runtime condition and a valid narrowing conversion. Disabling
-  the warning leaves classification and errors unchanged.
+- Repeat each operation in a function and behind a runtime condition.
+  For an unknown left operand warn at `n / 0i32`, `n << 32u32` and
+  `byte %= 255u8 + 1`, and accept `byte <<= 7u32`.
+- Check silence for an unknown input, code that cannot run, an address
+  as the divisor and a valid narrowing conversion. Disabling the
+  warning leaves classification and errors unchanged.
 
 **Imported C thread storage.** Given `_Thread_local int count;`
 in a C block and `let p: mut i32* = &c::count;`, reject the ordinary
@@ -3899,23 +3939,17 @@ uses an existing C declaration and needs no native thread attribute.
 - `Vector<auto>` accepts a `Vector<i32>` and rejects an `i32`.
 - `auto*` from a pointer to a derived structure keeps the derived type.
 - `auto` in a parameter or a result is rejected.
-- `pub let max_commands: auto = 64usize;` is `usize`, also when used from
-  another module.
+- `pub let max_commands: auto = 64usize;` has the type that `usize` names,
+  also when used from another module. For a 64-bit target it prints as
+  `pub let max_commands: u64 = 64usize;`.
 - A global table with `[auto]` is accepted, and the printed global has
   the full array type.
-- A field with `[auto]` and a field with plain `auto`; the printed
-  structure holds the full types.
-- `let id: auto = next_id();` as a field: `next_id` does not run during
+- `auto` in the type of a field is rejected, also with a default, as an
+  array count and as a type argument.
+- `let id: i32 = next_id();` as a field: `next_id` does not run during
   compilation; it runs once for each construction that uses the default,
   and not for a constructor that supplies the field.
-- A constructor entry for an `[auto]` field with another count is
-  rejected; an entry that needs a numeric promotion is accepted.
-- `let bytes: auto = size_of<Parser>();` as a field of `Parser` is
-  accepted. A default whose type needs the finished layout is rejected.
-- A generic structure whose field default depends on `T`: two
-  specializations with different field types.
-- A local, a global, and a field with `auto` and no initializer are
-  rejected.
+- A local and a global with `auto` and no initializer are rejected.
 - The printed HUC0 holds the full type and no `auto`.
 
 **The permission forms**
@@ -4258,8 +4292,9 @@ and HUC0 specification section 7.7.
   that is left right after it.
 - `x.[active] = false;`: on an Advanced local, with no cleanup at the end of
   the scope; on one branch only, with the active flag kept at run time at
-  the join; on a Basic local, where a later use is an error until it is
-  assigned; on an owned `mut self`; after `drop_at(&x)`; with a pointer
+  the join. An ordinary Basic local stays usable. A mutable Basic
+  `[noinit]` local becomes Inactive. Test owned `mut self`, a direct
+  field, and the state after `drop_at(&x)` with a pointer
   saved before, which still reads the live object; followed by
   `x.[active] = true;` with no build in between, where the same object is
   cleaned up once.
@@ -4343,7 +4378,7 @@ The HUC1 evaluator reports each of these when it executes one.
   loop can reach twice; an assignment or a use after a join where only one
   path built it; `drop x;`; a move out of it; and
   `init_at(&x, value)`, before the assignment and after it.
-- `.[active]` on a fixed local, a global, a field, or through a pointer;
+- `.[active]` on a fixed place, global, element, union member or pointee,
   reading `.[active]`, taking its address, or giving it a value that is not
   a literal; a compound operator; and `x.[other]`.
 - The retired forms: `forget x;`, and `[nozero]` on any declaration.
@@ -4465,10 +4500,10 @@ after return binding must leave the caller's block unchanged.
   and `(old name)`. The message says what to write: assign the value to
   the result local, and return the local.
 - Each error above for a Basic type and for an Advanced one.
-- `return name;` after `drop`, after `name.[active] = false;`, and where
-  only some paths built a `[noinit]` local: for a Basic type and for an
-  Advanced one. After the local was moved away it is an error for an
-  Advanced type only, because a Basic local is copied and stays Active.
+- Reject `return name;` for an Advanced local after a move, `drop` or
+  `name.[active] = false;`. An ordinary Basic local stays usable in
+  all three cases. A `[noinit]` local of either category must be Active
+  on every incoming path.
 
 **Unchecked boundaries and diagnostics**
 
@@ -4542,7 +4577,7 @@ in the evaluator separately with warnings disabled.
   array elements and globals start empty with no member writes or
   cleanup. Repeat all four type queries. Changing a binding flag
   must leave the member selection unchanged. Reject access through
-  an Inactive local and a flag assignment on a field.
+  an Inactive local and a flag assignment on a union member.
 - In a packed record with a one-byte prefix, check the under-aligned
   member offset as an ordinary query and a literal bound. Permit
   scalar access by name. Reject member addresses and a packing cap
@@ -4559,13 +4594,12 @@ in the evaluator separately with warnings disabled.
   `[result]`, leaves the result empty. Test the leak separately
   and never read the empty result. Check a non-relocatable payload
   even when no bytes move.
-- Exercise the
-  [two overlap warnings](huc0/huc0-specification.md#84-warnings-and-checking-builds)
-  on written and inserted code. Check aliases, reads beyond the
-  replacement's size, saved pointers and `old`. Distinct objects,
-  address formation alone and unaffected siblings give no read
-  warning. For self-assignment distinguish a live integer from a
-  lost Advanced payload. Point from a failed cleanup to the store.
+- Apply [lifetime evidence](huc0/huc0-specification.md#lifetime-evidence)
+  to written and inserted union operations. Check saved pointers and
+  reads beyond the replacement's size. Distinguish a scalar read before
+  replacement from a late read by a constructor. Unaffected siblings
+  and address formation alone give no error. Point from a failed
+  payload cleanup to the union copy.
 - Compare argument and result classification against the equivalent
   imported unions. Include a pair of floating members and a mixed
   integer and floating union in otherwise identical wrappers.
@@ -4658,16 +4692,26 @@ documentation checker. Positive smoke sources live in
   through it and a definition taking `A` by value. Allow a fieldwise copy
   declaration for the abstract base.
 - Check `Box(1).shifted(3).bits == 8` with a global `k`. Cover a constructor,
-  copy, drop and virtual method using later members. Allow the enclosing
-  type's size in a constructor entry and a call to an earlier static
-  helper in a field default. Reject a direct layout query in that default.
-  Reject a later field as an inline entry target or fieldwise parameter,
-  including after staging. Allow an early forward with its body in `impl`.
+  copy, drop and virtual method using later members. Reject a later field
+  as an inline entry target or fieldwise parameter, including after
+  staging. Allow an early forward with its body in `impl`.
+- Write each expression as a field default and as an entry, and expect the
+  same result. Cover the size of the enclosing type, a later member, a
+  field of the base part, `&self`, a virtual call, a conversion to a base
+  pointer, and a name declared below the structure.
+- In a fieldwise init, let a default read a field with a parameter that is
+  declared below it. Run the defaults of an ordinary init, inline and in an
+  `impl`, in field order with its entries.
+- Take three levels of structures. Test each pair of pointer parameters of
+  an init, with and without `mut`, alone and beside an `i32` or `i64`
+  parameter. Strict C++ gives the expected results. A bare `null` is
+  ambiguous between pointer types, and a typed null is not.
 - Give one field an unknown type, `void`, its own structure, an unfinished
   or abstract type, an invalid bit-field width or an oversized array. Give
   a structure a missing or invalid base. Expect the error at that place,
   and no layout for the structure. An enum with an invalid value gets no
-  layout either. An error in a method body leaves the layout available.
+  layout either. An error in a field default or a method body leaves the
+  layout available.
 - Reject `struct A : A::Missing {}` at `Missing`, also through an alias.
 - In each standalone [test program](../tests/support/Programs.cpp),
   misspell every name use, built-in type, attribute and calling convention
@@ -4712,6 +4756,20 @@ documentation checker. Positive smoke sources live in
   Point to the query. Reject an `impl` generated during preparation or
   registered after a local `Arena<i32>` from the same primary. Allow one
   for a partial specialization whose preparation has not started.
+
+**Field defaults in HUC1.** Try each of these in both request orders and
+also under `@`. Expect
+[err-incomplete-type](huc0/diagnostics.md#err-incomplete-type) with a
+note for each step. The same expression is valid as an `init` entry.
+
+- `Window<T>::read` as the default of `handler` in `Binding<T>`, where
+  `Window<T>` holds the binding by value.
+- The size of a structure that holds this one or derives from it, and two
+  structures whose defaults need each other's size.
+- The address of a generic global of this type.
+
+In `Button`, reject a default that runs `@Button(1)`. Reject a default that
+names a `let1` of its structure.
 
 **HUC1 program bodies.**
 

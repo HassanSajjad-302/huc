@@ -31,6 +31,8 @@ def note_case : Note<
     "this case covers {value}">;
 def note_declaration : Note<
     "'{name}' was declared here">;
+def note_target_alias : Note<
+    "'{alias}' is '{type}' on this target">;
 def note_candidate : Note<
     "candidate '{signature}' {reason}">;
 def note_required_type : Note<
@@ -88,16 +90,6 @@ def note_allocation : Note<
 }
 
 // Default warnings
-def warn_read_after_drop : DefaultWarning<
-    "'{place}' may be read after assignment destroys '{destination}'",
-    [note_cleanup]>;
-def warn_init_at_read : DefaultWarning<
-    "initializer may read '{place}' after 'init_at' ends its lifetime",
-    [note_ended]>;
-def warn_take_after_drop : DefaultWarning<
-    "'take' may use '{source}' after cleanup of '{destination}' invalidates " #
-    "it",
-    [note_cleanup]>;
 def warn_self_address : DefaultWarning<
     "address of '{place}' may become stale when '{type}' moves",
     [note_declaration]>;
@@ -105,16 +97,10 @@ def warn_result_alias : DefaultWarning<
     "'{callee}' receives an independent pointer to its result slot " #
     "'{place}'",
     [note_result]>;
-def warn_old_move : DefaultWarning<
-    "moving '{place}' may leave it empty at assignment cleanup",
-    [note_moved, note_cleanup]>;
 def warn_global_order : DefaultWarning<
     "initializer of '{global}' may reach '{later}' before its " #
     "initialization",
     [note_call, note_declaration]>;
-def warn_empty_cleanup : DefaultWarning<
-    "cleanup of '{place}' reaches an empty slot",
-    [note_ended, note_moved, note_cleanup, note_branch, note_active_flag]>;
 def warn_byte_slot : DefaultWarning<
     "cannot access '{type}' at byte offset {offset} in '{slot}'",
     [note_storage, note_capacity, note_alignment]>;
@@ -123,8 +109,8 @@ def warn_return_local_address : DefaultWarning<
     [note_return, note_source]>;
 
 // Other warnings
-def warn_startup_undefined : RecommendedWarning<
-    "{reason} has undefined behavior at startup">;
+def warn_undefined_operation : RecommendedWarning<
+    "{reason} has undefined behavior">;
 def warn_array_bounds : RecommendedWarning<
     "index {index} is outside the valid range {range} for '{array}'",
     [note_declaration]>;
@@ -140,33 +126,14 @@ def warn_init_base : RecommendedWarning<
     [note_source]>;
 
 // Optional warnings
-def warn_dangling : OptionalWarning<
-    "'{pointer}' may refer to storage whose lifetime has ended",
-    [note_source, note_moved, note_ended]>;
 def warn_null_dereference : OptionalWarning<
     "'{pointer}' may be null here",
     [note_source, note_branch]>;
-def warn_inactive_access : OptionalWarning<
-    "'{operation}' may use an inactive slot through '{pointer}'",
-    [note_ended, note_moved]>;
-def warn_overlap : OptionalWarning<
-    "source '{source}' may overlap destination '{destination}'",
-    [note_source, note_cleanup]>;
-def warn_result_cleanup : OptionalWarning<
-    "cleanup may access '{place}' after its return",
-    [note_return, note_cleanup]>;
 def warn_shallow_copy : OptionalWarning<
     "copy of '{type}' may duplicate ownership of '{resource}'",
     [note_declaration]>;
-def warn_field_drop : OptionalWarning<
-    "manual destruction of '{field}' may be followed by automatic cleanup",
-    [note_cleanup]>;
-def warn_partial_cleanup : OptionalWarning<
-    "cleanup of '{owner}' may reach the extracted part '{part}'",
-    [note_moved, note_cleanup]>;
-def warn_self_relocation : OptionalWarning<
-    "relocating '{type}' may invalidate an address stored inside it",
-    [note_source, note_moved]>;
+def warn_constant_comparison : OptionalWarning<
+    "'{comparison}' is always {result} for '{type}'">;
 
 // Source and syntax
 def err_encoding : Error<
@@ -233,7 +200,7 @@ def err_unknown_name : Error<
     "no declaration of '{name}' is visible here">;
 def err_duplicate_name : Error<
     "'{name}' is already defined in this scope",
-    [note_declaration]>;
+    [note_declaration, note_target_alias]>;
 def err_forward_mismatch : Error<
     "definition of '{name}' disagrees with its declaration in {part}",
     [note_declaration]>;
@@ -265,14 +232,20 @@ def err_old_void : Error<
 def err_inactive_root : Error<
     "cannot {operation} '{place}' while it is {state}",
     [note_moved, note_ended, note_branch, note_declaration]>;
+def err_partial_object : Error<
+    "cannot {operation} '{place}' while '{part}' is {state}",
+    [note_moved, note_ended, note_branch, note_declaration]>;
+def err_empty_slot : Error<
+    "cannot {operation} '{place}' because a required value is missing",
+    [note_moved, note_ended]>;
 def err_destination_root : Error<
     "'{root}' must stay active until the store to '{destination}' completes",
-    [note_moved]>;
+    [note_moved, note_ended, note_branch, note_declaration]>;
 def err_receiver_moved : Error<
-    "call arguments move the borrowed receiver '{root}'",
+    "the move of '{root}' overlaps the borrowed receiver",
     [note_moved, note_source]>;
 def err_argument_address : Error<
-    "call both takes the address of '{root}' and moves it",
+    "this address overlaps the move of '{root}' in the same call",
     [note_moved, note_source]>;
 def err_fixed_move : Error<
     "cannot move '{place}' from a fixed or read-only source",
@@ -290,11 +263,11 @@ def err_take_default : Error<
     "initializer",
     [note_declaration, note_member_unavailable]>;
 def err_drop_target : Error<
-    "'drop' requires a mutable named local or by-value parameter",
+    "'drop' requires a mutable local, by-value parameter or direct field",
     [note_declaration]>;
 def err_active_target : Error<
-    "only a mutable named local or by-value parameter has a writable active " #
-    "flag",
+    "a writable active flag requires a mutable local, by-value parameter " #
+    "or direct field",
     [note_declaration]>;
 def err_active_form : Error<
     "the active flag accepts only a statement assigning literal true or " #
@@ -364,9 +337,9 @@ def err_literal_range : Error<
     "value {value} does not fit '{type}'",
     [note_required_type]>;
 def err_literal_division : Error<
-    "zero divisor in a literal-only integer expression">;
+    "the divisor of '{operator}' is zero">;
 def err_literal_shift : Error<
-    "shift count {amount} is outside the range for '{type}'">;
+    "shift count {amount} is outside 0 through {last}, the range for {operand}">;
 def err_common_type : Error<
     "'{left}' and '{right}' have no common type for '{operator}'">;
 def err_operator : Error<
@@ -541,7 +514,7 @@ def err_pack_alignment : Error<
     "packing to {cap} bytes would lower the explicit alignment of '{field}'",
     [note_declaration]>;
 def err_packed_field : Error<
-    "cannot {operation} under-aligned field '{field}'",
+    "cannot {operation} under-aligned place '{field}'",
     [note_declaration]>;
 def err_bit_field : Error<
     "invalid bit-field '{field}' because {reason}",
@@ -797,7 +770,7 @@ def err_eval_deallocate : Error<
     "deallocation does not match the original allocation of '{type}'",
     [note_allocation, note_ended, note_evaluation]>;
 def err_eval_live_slot : Error<
-    "cannot deallocate storage while element {index} is live",
+    "cannot deallocate storage while element {index} contains a live Advanced value",
     [note_allocation, note_evaluation]>;
 def err_eval_leak : Error<
     "allocation of {count} elements of '{type}' is still live at {boundary}",
@@ -987,8 +960,7 @@ def err_auto_match : Error<
     "cannot deduce '{pattern}' from '{actual}'",
     [note_required_type]>;
 def err_auto_field : Error<
-    "inferring field '{field}' requires the unfinished layout of '{type}'",
-    [note_dependency]>;
+    "field '{field}' needs a written type without 'auto'">;
 def err_array_length : Error<
     "expected a positive compiler-known usize length, found {value}",
     [note_specialization]>;

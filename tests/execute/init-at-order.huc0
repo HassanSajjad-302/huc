@@ -1,0 +1,43 @@
+module native.init_at_order;
+
+struct Pair {
+    let a: i32;
+    let b: i32;
+    fn [fieldwise] init(&mut self, a: i32, b: i32);
+}
+
+let mut events: i32;
+fn [noinline] select(p: mut i32*) -> mut i32* {
+    events = events * 10 + 1;
+    *p += 1;
+    return p;
+}
+fn [noinline] read(n: i32) -> i32 {
+    events = events * 10 + 2;
+    return n;
+}
+fn main() -> i32 {
+    let mut n: i32 = 40;
+    init_at(&n, n + 1);
+    if (n != 41) { return 1; }
+    init_at(select(&n), read(n));
+    if (events != 12 || n != 42) { return 2; }
+    events = 0;
+    init_at(select(&n), (old read(n)));
+    if (events != 21 || n != 42) { return 3; }
+
+    let mut p: Pair = Pair(1, 2);
+    init_at(&p, p);
+    init_at(&p, copy p);
+    init_at(&p, take p);
+    if (p.a != 1 || p.b != 2) { return 4; }
+    init_at(&p, (old Pair(p.b, p.a)));
+    if (p.a != 2 || p.b != 1) { return 5; }
+    init_at(&p, Pair(7, p.a)); // the second argument reads the new a
+    if (p.a != 7 || p.b != 7) { return 6; }
+
+    let mut xs: i32[2] = [3, 5];
+    init_at(&xs, xs);
+    if (xs[0] != 3 || xs[1] != 5) { return 7; }
+    return 0;
+}

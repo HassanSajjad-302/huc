@@ -1,0 +1,18 @@
+module origins0;
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct [nocopy] Row {
+    let mut a: Item;
+    let mut b: Item;
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, n: i32);
+}
+fn [noinline] ways(r: mut Row*, i: usize, typed: bool) -> i32 {
+    let at: usize = i + i + i;
+    let q: mut Row* = typed ? &r[i] : ptr_as<mut Row*>(ptr_as<usize>(r) + at + at + at + at);
+    drop_at(&r->b);
+    init_at(&q->a, Item(7));
+    return r->b.n;
+}

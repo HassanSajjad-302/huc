@@ -1,0 +1,18 @@
+module wrapped_repair;
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+fn [noinline] read_back(p: mut Item*, i: usize) -> i32 {
+    let k: usize = i + i + i + 1;
+    if (k != 0) { return 0; }
+    drop_at(p);
+    init_at(&p[k], Item(7));
+    return p->n;
+}
+fn main() -> i32 {
+    let mut x: Item = Item(3);
+    if (read_back(&x, 0x5555555555555555usize) != 7) { return 1; }
+    if (x.n != 7) { return 2; }
+    return 0;
+}

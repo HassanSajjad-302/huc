@@ -1,0 +1,194 @@
+module native.exact_numbers;
+
+// An expression of unsuffixed integers is one exact number.
+extern "C" { enum { TOP = 0x7fffffff, LOW = -5 }; }
+enum Delta : i8 { low = -128i8, high = 127i8 }
+
+let mut calls: i32 = 0;
+fn [noinline] count() -> u64 {
+    calls += 1;
+    return 0xffff_ffff_ffff_ffff;
+}
+fn [noinline] small() -> u8 {
+    calls += 1;
+    return 255;
+}
+// The first call runs at startup. The known comparison skips the second.
+let at_start: bool = small() < 256 || small() == 0;
+fn [noinline] yes() -> bool { return true; }
+
+fn at_limit(x: i8) -> bool {
+    switch (x) {
+        case -128i8 { return true; }
+        else { return false; }
+    }
+}
+
+fn signed_limits() -> bool {
+    let a: i8 = - 0x80i8;
+    let b: i16 = -(32768i16);
+    let c: i32 = -2147483648i32;
+    let d: i64 = -9223372036854775808i64;
+    let e: isize = -9223372036854775808isize;
+    return a == -128 && b == -32768 && c == -2147483648 && d == -9223372036854775808 && e == d &&
+        -1u8 == 255 && at_limit(as<i8>(Delta::low)) && !at_limit(as<i8>(Delta::high));
+}
+
+fn exact() -> bool {
+    let shifted: i64 = 1 << 40;
+    let back: i32 = (1 << 127) >> 127;
+    let longer: i32 = ((1 << 127) << 127) >> 127 >> 127;
+    let masked: u64 = ((1 << 64) - 1) & ~0xff;
+    let signs: i32 = (-7 >> 1) * 100 + (-7 / 2) * 10 + -7 % 2;
+    let bits: i32 = (-7 & 0xff) + (-1 ^ 5) + (6 ^ 3 | 8);
+    let quotient: i32 = -128 % -1;
+    let halves: u8 = ((255 | 0) + 1) / 2;
+    return shifted == 1099511627776 && back == 1 && longer == 1 &&
+        masked == 0xffff_ffff_ffff_ff00 && signs == -431 && bits == 256 && quotient == 0 &&
+        halves == 128 && (0xab << 4) >> 4 == 0xab && (1 << 7) >> 7 == 1 && (1 << 8) - 1 == 255;
+}
+
+// A typed operand keeps its width.
+fn typed() -> bool {
+    let sign: i32 = 1i32 << 31;
+    let high: i32 = 0xffi32 << 24;
+    let nibble: u8 = (0xabu8 << 4) >> 4;
+    let copied: i8 = (1i8 << 7) >> 7;
+    let wrapped: u8 = ((255u8 | 0) + 1) / 2;
+    return sign == -2147483648 && high == -16777216 && nibble == 0x0b && copied == -1 &&
+        wrapped == 0 && 1i8 << 7 == -128 && -3i8 >> 1 == -2 && -3i8 / 2 == -1 &&
+        -128i8 % -1i16 == 0 && as<i64>(1 << 31) == 2147483648 &&
+        as<i64>(1i32 << 31) == -2147483648;
+}
+
+// Only `~` depends on the type.
+fn flipped(x: u8, y: i8, z: u64) -> bool {
+    let a: u8 = ~0;
+    let b: i32 = ~5;
+    let c: u8 = ~0u8 << 4;
+    return a == 255 && b == -6 && c == 0xf0 && (x & ~1) == 254 && (x & ~(1 << 3)) == 0xf7 &&
+        (y & ~1) == -2 && x == ~0 && y == ~0 && z == ~0 && ~0 == -1;
+}
+
+// A count takes no context and no type from the left operand.
+fn shift_counts() -> bool {
+    let mut x: u8 = 1;
+    x <<= ~0 / 64;
+    x = x << (~0 / 64);
+    x <<= 1 | 2;
+    x >>= 5u64 - 4;
+    return x == 4 && x << 5 == 128;
+}
+
+// A comparison uses the exact number, also beyond every type.
+fn comparisons(x: u8, y: i8) -> bool {
+    let below: bool = x < 256 && x < ((255 | 0) + 1) && x < (~0 + 1) && x > -1 && 1 << 64 > x;
+    let calculated: bool = (~0 + 1) > x && y >= (~0 + 1) && y != 1 << 7 && y > -129;
+    let wide: bool = count() < (1 << 64) && count() != 1 << 64 && -(1 << 64) < count();
+    let no: bool = count() > (1 << 64) || (1 << 64) == count();
+    let both: bool = (1 << 64) < (1 << 65) && -(1 << 70) < -(1 << 64) && 1 << 64 == 1 << 64;
+    let outside: bool = small() < 256 && -1 < small() && small() != -1;
+    return below && calculated && wide && !no && both && outside && calls == 8 &&
+        (yes() ? 1 : 2) < (1 << 64);
+}
+
+struct Signed {
+    let tag: i32;
+    fn init(&mut self, n: i32) : tag = 32 {}
+    fn init(&mut self, n: i64) : tag = 64 {}
+}
+struct Wide {
+    let tag: i32;
+    fn init(&mut self, n: u64) : tag = 64 {}
+    fn init(&mut self, n: i64) : tag = -64 {}
+}
+struct Small {
+    let tag: i32;
+    fn init(&mut self, n: u16) : tag = 16 {}
+    fn init(&mut self, n: u8) : tag = 8 {}
+}
+struct Flip {
+    let tag: i32;
+    fn init(&mut self, n: u8) : tag = as<i32>(n) {}
+    fn init(&mut self, n: i32) : tag = 32 {}
+}
+struct Any {
+    let tag: i32;
+    fn init(&mut self, n: u64) : tag = 1 {}
+    fn init(&mut self, n: i64) : tag = 2 {}
+    fn init(&mut self, n: i32) : tag = 3 {}
+    fn init(&mut self, n: u64[2]) : tag = 4 {}
+    fn init(&mut self, n: i64[2]) : tag = 5 {}
+    fn init(&mut self, n: i32[2]) : tag = 6 {}
+}
+
+fn choices() -> bool {
+    return Signed(1 << 31).tag == 64 && Signed(2147483648).tag == 64 &&
+        Signed(1i32 << 31).tag == 32 && Wide(2147483648 | 0).tag == -64 &&
+        Wide(1 << 63).tag == 64 && Small(1 << (1 | 8)).tag == 16 && Flip(~0).tag == 32 &&
+        Flip(1 / (~0 + 1)).tag == 0 && Flip(200 + 100).tag == 32 &&
+        Small((yes() ? 1 : 2) / (~0 - 255)).tag == 16;
+}
+
+// A C constant counts as an unsuffixed integer.
+fn constants() -> bool {
+    let all: u32 = (c::TOP + 1) * 2 - 1;
+    return all == 0xffff_ffff && Signed(c::TOP).tag == 32 && Signed(c::TOP + 1).tag == 64 &&
+        ~c::LOW == 4 && 1 << (c::LOW + 8) == 8 && c::TOP < (1 << 64);
+}
+
+// The arms of `?:` and the elements of an array share the first default
+// type that holds them all.
+fn shared_types() -> bool {
+    let first: bool = Any(yes() ? 1 : 2).tag == 3 && Any(yes() ? 1 : 1 << 31).tag == 2 &&
+        Any(yes() ? 1 << 63 : 1).tag == 1 && Any((yes() ? 1 : 2) + (1 << 63)).tag == 1;
+    let second: bool = Any([1, 2]).tag == 6 && Any([1, 1 << 31]).tag == 5 &&
+        Any([1 << 63, 1]).tag == 4 && Any([1, 1 << 63]).tag == 4;
+    let third: bool = [1, 1 << 63][1] >> 63 == 1 && (yes() ? 1 : 1 << 63) >> 0 == 1;
+    return first && second && third;
+}
+
+// A shared default preserves the value computed without a destination.
+fn default_complement() -> bool {
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    let a: u64 = as<u64>(yes() ? ~0 + (1 << 64) : 0);
+    let b: u64 = [0, ~0 + (1 << 64)][1];
+    let c: u64 = [(~0 + (1 << 64)) / 2, 1 << 63][0];
+    // The divisor is 2 even though the shared default is u64.
+    let half: u64 = as<u64>((yes() ? 1 << 63 : 2) / (1 - (~0 >> 63)));
+    // An explicit destination supplies its width before evaluation.
+    let d: u64 = (~0 + (1 << 64)) / 2;
+    // In a comparison it takes the default type of the other operand.
+    let after: bool = (yes() ? (1 << 64) - 1 : 2) == ~0;
+    let before: bool = ~0 > (yes() ? 1 << 63 : 2);
+    return a == max && b == max && c == max / 2 && d == max && half == 1 << 62 && after &&
+        before;
+}
+
+// An old marker changes evaluation order, but leaves a number exact.
+fn saved(x: u8) -> bool {
+    let n: u8 = (old 300) - 100;
+    let wide: bool = (old 1 << 64) > x;
+    let whole: u8 = 1 / (old ~0 + 1);
+    let part: u8 = x / (old 2);
+    let choice: i32 = Small((yes() ? 1 : 2) / (old ~0 - 255)).tag;
+    let place: i32 = *&(old 42);
+    return n == 200 && wide && whole == 0 && part == 5 && choice == 16 && place == 42;
+}
+
+fn main() -> i32 {
+    if (!at_start || calls != 1) { return 12; }
+    calls = 0;
+    if (!signed_limits()) { return 1; }
+    if (!exact()) { return 2; }
+    if (!typed()) { return 3; }
+    if (!flipped(255, -1, 0xffff_ffff_ffff_ffff)) { return 4; }
+    if (!shift_counts()) { return 5; }
+    if (!comparisons(5, 5)) { return 6; }
+    if (!choices()) { return 7; }
+    if (!constants()) { return 8; }
+    if (!shared_types()) { return 9; }
+    if (!default_complement()) { return 10; }
+    if (!saved(10)) { return 11; }
+    return 0;
+}

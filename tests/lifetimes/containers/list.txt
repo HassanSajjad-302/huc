@@ -1,0 +1,71 @@
+// A linked list.
+struct Node {
+    let mut item: ITEM;
+    let mut next: mut Node*;
+    fn [fieldwise] init(&mut self, item: ITEM, next: mut Node*);
+}
+struct List {
+    let mut head: mut Node*;
+    fn init(&mut self) : head = null {}
+    fn push(&mut self, mut x: ITEM) -> void {
+        let node: mut Node* = ptr_as<mut Node*>(c::malloc(size_of<Node>()));
+        init_at(node, Node(x, self.head));
+        self.head = node;
+    }
+    fn pop(&mut self) -> ITEM {
+        let node: mut Node* = self.head;
+        self.head = node->next;
+        let mut x: ITEM = node->item;
+        c::free(ptr_as<mut u8*>(node));
+        return x;
+    }
+    fn sum(&self) -> i32 {
+        let mut t: i32 = 0;
+        let mut n: Node* = self.head;
+        while (n != null) {
+            t += n->item.read();
+            n = n->next;
+        }
+        return t;
+    }
+    fn remove(&mut self, value: i32) -> void {
+        let mut link: mut (mut Node*)* = &self.head;
+        while (*link != null) {
+            let node: mut Node* = *link;
+            if (node->item.read() == value) {
+                *link = node->next;
+                drop_at(node);
+                c::free(ptr_as<mut u8*>(node));
+            }  else {
+                link = &node->next;
+            }
+        }
+    }
+    fn clear(&mut self) -> void {
+        let mut n: mut Node* = self.head;
+        while (n != null) {
+            let next: mut Node* = n->next;
+            drop_at(n);
+            c::free(ptr_as<mut u8*>(n));
+            n = next;
+        }
+        self.head = null;
+    }
+    fn drop(&mut self) -> void {
+        self.clear();
+    }
+}
+fn main() -> i32 {
+    {
+        let mut l: List = List();
+        for (let mut n: i32 = 0; n < 5; n += 1) {
+            l.push(ITEM(n));
+        }
+        l.remove(2);
+        let mut a: ITEM = l.pop();
+        if (l.sum() != 4) {
+            return 2;
+        }
+    }
+    return live;
+}

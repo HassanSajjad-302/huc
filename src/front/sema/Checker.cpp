@@ -13,6 +13,9 @@ void check(Program &p, Sources &src, Diagnostics &d, foreign::Session &c,
 }
 
 void Checker::run() {
+    old_checked.resize(p.exprs.size());
+    literals.resize(p.exprs.size());
+    alias_targets.resize(tree.types.size());
     std::map<std::string, foreign::UnitId> parsed;
     using Positions = std::map<std::string, foreign::Position>;
     std::map<ModuleId, Positions> views;
@@ -277,6 +280,7 @@ void Checker::structure(DeclId key) {
         for (auto field : t.fields)
             check(symbols[field].type, symbols[field].name);
     }
+    check_field_defaults();
 
     // Inline bodies see the completed structure, just like an immediately
     // following impl. Only initializer targets retain their source position.
@@ -321,7 +325,30 @@ void Checker::add_field(DeclId key) {
             d.report(D::err_bit_field, s.span, {s.name, "invalid field type or width"});
     } else if (s.name == "_")
         d.report(D::err_reserved_name, s.span, {"_", "a named field"});
-    if (decl.value)
-        transfer(decl.value, ft);
+}
+
+// A default is an entry that several inits can share. Check it once, with
+// a `self` of its own that each of them binds to its receiver.
+void Checker::check_field_defaults() {
+    auto &t = types[owner];
+    scopes.emplace_back();
+    for (auto field : t.fields) {
+        if (d.stopped())
+            return;
+        auto value = tree.decls[symbols[field].declaration].value;
+        if (!value)
+            continue;
+        if (!t.self) {
+            auto &s = symbols[t.declaration];
+            Symbol self{
+                SymbolKind::Parameter, "self", s.qualified + "::self", s.span, owner, module};
+            self.mut = true;
+            self.receiver = Receiver::MutBorrow;
+            t.self = symbols.add(std::move(self));
+            local(t.self);
+        }
+        transfer(value, symbols[field].type);
+    }
+    scopes.pop_back();
 }
 } // namespace huc::front

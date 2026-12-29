@@ -32,9 +32,37 @@ void Checker::refer(Span where, SymbolId id) {
     if (id)
         p.references.push_back({where, id, false});
 }
-void Checker::duplicate(syntax::Name name, SymbolId prev) {
-    d.report(D::err_duplicate_name, name.span, {name.text})
+Diagnostic &Checker::duplicate(syntax::Name name, SymbolId prev) {
+    return d.report(D::err_duplicate_name, name.span, {name.text})
         .note(D::note_declaration, symbols[prev].span, {name.text});
+}
+
+// Two ways to write one type. Find the `usize` or `isize` without which they
+// would be two types, if there is one.
+syntax::TypeId Checker::target_alias(syntax::TypeId a, syntax::TypeId b) const {
+    if (auto target = alias_targets[a.index])
+        a = target;
+    if (auto target = alias_targets[b.index])
+        b = target;
+    if (a == b)
+        return {};
+    auto &x = tree.types[a], &y = tree.types[b];
+    if (x.kind != y.kind)
+        return {};
+    if (x.kind == syntax::Type::Named) {
+        auto first = x.name.str(), second = y.name.str();
+        if (first == second)
+            return {};
+        if (first == "usize" || first == "isize")
+            return a;
+        return second == "usize" || second == "isize" ? b : syntax::TypeId{};
+    }
+    syntax::TypeId found;
+    if (x.element)
+        found = target_alias(x.element, y.element);
+    for (size_t i = 0; i < x.params.size() && !found; ++i)
+        found = target_alias(x.params[i], y.params[i]);
+    return found;
 }
 SymbolId Checker::declare(DeclId id, SymbolKind kind, TypeId type, TypeId container) {
     auto &decl = tree.decls[id];
@@ -133,7 +161,8 @@ SymbolId Checker::lookup(const Path &path, TypeId *qualifier) {
             if (qualifier)
                 *qualifier = type;
             auto sym = p.member(type, last.text);
-            if (!sym)
+            if (!sym && (types[type].kind != Kind::Record ||
+                         require_object(type, path.span(), "member access", true)))
                 d.report(D::err_unknown_member, last.span, {types[type].name, last.text});
             refer(last.span, sym);
             return sym;
@@ -188,6 +217,13 @@ TypeId Checker::type(syntax::TypeId id, std::string_view inline_field) {
             break;
         }
         binding = symbols[sym].type;
+        if (symbols[sym].kind == SymbolKind::Alias && symbols[sym].declaration) {
+            // Save the final spelling now. Looking up an imported alias again
+            // during a diagnostic would use the caller's namespace.
+            auto target = tree.decls[symbols[sym].declaration].type;
+            alias_targets[id.index] =
+                alias_targets[target.index] ? alias_targets[target.index] : target;
+        }
         record_type_use(s.span, binding);
         break;
     }
@@ -263,11 +299,13 @@ void Checker::validate_signature(TypeId id, Span site) {
     auto &t = types[id];
     auto &sig = t.signature;
     if (sig.calling == Convention::Slot) {
+        // The name of the structure is enough. A call needs its definition.
         auto first = sig.parameters.empty() ? TypeId{} : sig.parameters.front();
-        auto &receiver = types[first];
-        if (!receiver.pointer() || !types[receiver.element].dynamic)
+        auto &object = types[types[first].element];
+        if (!types[first].pointer() || object.kind != Kind::Record || object.foreign ||
+            object.is_union)
             d.report(D::err_function_type, site,
-                     {t.name, "a virtual slot needs a pointer to a virtual structure first"});
+                     {t.name, "a virtual slot needs a pointer to a HUC structure first"});
     }
     if (sig.calling == Convention::C && !c_signature(sig.result))
         d.report(D::err_c_signature, site, {types[sig.result].name, "result"});
@@ -284,7 +322,14 @@ SymbolId Checker::foreign_name(const syntax::Name &n) {
     if (!id)
         return {};
     auto &fact = c.decl(id);
-    auto key = std::tuple(fact.unit, n.text, fact.type);
+    if (fact.weak && fact.thread_local_storage) {
+        d.report(D::err_unsupported, n.span, {"optional C thread-local address", req.target.triple})
+            .explain("an absent thread-local object has no reliable null address")
+            .note(D::note_source, fact.span);
+        return {};
+    }
+    // A later C declaration can change the alignment without changing the type.
+    ImportKey key{fact.unit, n.text, fact.type, fact.alignment};
     auto [entry, added] = imported.try_emplace(key);
     if (added) {
         auto type = foreign_type(fact.type);
@@ -314,9 +359,12 @@ SymbolId Checker::foreign_name(const syntax::Name &n) {
         s.mut = !fact.fixed;
         s.volatile_ = fact.is_volatile;
         s.thread_local_storage = fact.thread_local_storage;
+        s.weak = fact.weak;
+        s.foreign_alias = fact.alias;
         s.constant = kind == SymbolKind::Constant;
         s.value = fact.constant;
-        s.alignment = types[type].align;
+        s.alignment = kind == SymbolKind::Global ? fact.alignment : types[type].align;
+        s.under_aligned = s.alignment < types[type].align;
         entry->second = sym;
         if (type == error_type) {
             refer(n.span, sym); // Tools can still go to the C declaration.
@@ -352,10 +400,7 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         break;
     case FK::Signed:
     case FK::Unsigned:
-        if (ct.pointer_sized && ct.size == 8)
-            mapped = ct.kind == FK::Signed ? builtin(Builtin::ISize) : usize_type;
-        else
-            mapped = types.integer(ct.size, ct.kind == FK::Signed);
+        mapped = types.integer(ct.size, ct.kind == FK::Signed);
         break;
     case FK::Pointer: {
         auto elem = foreign_type(ct.element);
@@ -372,6 +417,7 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         mapped = types.array(elem, ct.count);
         auto &t = types[mapped];
         t.complete = ct.count != 0;
+        t.open = !ct.count;
         t.size = ct.size;
         t.align = ct.align;
         t.representation = id;
@@ -391,6 +437,10 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
         t.align = ct.align;
         for (auto &f : ct.fields) {
             auto elem = foreign_type(f.type);
+            // A union can end in any member. In a structure only the
+            // last field can extend beyond the declared layout.
+            const bool tail = ct.is_union || &f == &ct.fields.back();
+            t.open |= tail && types[elem].open;
             if (f.width && elem == char_type)
                 elem = types.integer(1, types[char_type].is_signed);
             if (f.anonymous && types[elem].kind == Kind::Record) {
@@ -408,6 +458,14 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
                         copy.alignment /= 2;
                     copy.under_aligned = copy.alignment < types[copy.type].align;
                     auto sym = symbols.add(std::move(copy));
+                    if (types[symbols[nested].type].open) {
+                        auto limit = p.fixed_member_sizes.find(nested);
+                        if (limit != p.fixed_member_sizes.end())
+                            p.fixed_member_sizes.emplace(sym, limit->second);
+                        else if (!tail)
+                            p.fixed_member_sizes.emplace(sym, types[elem].size -
+                                                                  symbols[nested].bit_offset / 8);
+                    }
                     t.fields.push_back(sym);
                     if (!symbols[sym].name.empty())
                         t.members[symbols[sym].name] = sym;
@@ -416,6 +474,8 @@ TypeId Checker::foreign_type(foreign::TypeId id) {
             }
             auto sym = symbols.add(
                 {SymbolKind::Field, f.name, t.name + "." + f.name, f.declaration, elem, module});
+            if (!tail && types[elem].open)
+                p.fixed_member_sizes.emplace(sym, types[elem].size);
             auto &s = symbols[sym];
             s.owner = mapped;
             if (s.span)

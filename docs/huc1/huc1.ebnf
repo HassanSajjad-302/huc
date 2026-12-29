@@ -378,8 +378,8 @@ permission-1      = "mut" | "mut?" | "mut", "<", expression-1, ">" ;
    angle list (HUC1 specification section 5.13.9).
 
    "auto" is valid only in the type of a let that has an initializer: a
-   local, a let1, a field, or a global. There it may stand as a type, as an
-   argument of a family, or as an array count
+   local, a let1, or a global, but not a field. There it may stand as a
+   type, as an argument of a family, or as an array count
    (HUC1 specification section 5.2.1). A phase binder's "auto" is the binder
    kind, not this form. type_of is a reserved name; it is valid in a body
    only (HUC1 specification section 5.14). *)
@@ -543,7 +543,7 @@ postfix-expression-1
                     | ".", "[", identifier, "]"
                     | "->", name } ;
 
-(* x.[active] names the active flag of a local, as in HUC0: it stands only
+(* x.[active] accepts the same direct paths as drop. It stands only
    as the whole destination of an assignment statement whose right side is
    the literal true or false (HUC0 specification section 7.7). *)
 argument-list-1   = "(", [ ( old-operand-1

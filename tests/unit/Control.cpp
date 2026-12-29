@@ -94,7 +94,8 @@ TEST(switch_integer_domain) {
     Fixture("fn f(x:u64)->void{switch(x){case " + all + "18446744073709551615u64{}}}")
         .expect(D::err_switch_coverage);
     Fixture("fn f(x:i8)->void{switch(x){case -128,127{}else{}}}").valid();
-    Fixture("fn f(x:i32)->void{switch(x){case -128i8{}else{}}}").expect(D::err_literal_range);
+    Fixture("fn f(x:i32)->void{switch(x){case -128i8{}else{}}}").valid();
+    Fixture("fn f(x:i32)->void{switch(x){case -129i8{}else{}}}").expect(D::err_literal_range);
     Fixture("fn f(x:u16)->void{switch(x){case 256u8{}else{}}}").expect(D::err_literal_range);
     Fixture("fn f(x:u8)->void{switch(x){case -1{}else{}}}").expect(D::err_literal_range);
     Fixture("fn f(x:bool)->void{switch(x){case true{}}}").expect(D::err_switch_coverage);

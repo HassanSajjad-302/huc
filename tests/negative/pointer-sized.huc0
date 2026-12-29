@@ -1,0 +1,22 @@
+module negative.pointer_sized;
+
+type usize = u32;                       //~ err-reserved-name
+fn read(n: usize) -> u64;
+fn read(n: u32) -> u64 { return 0; }    //~ err-forward-mismatch
+fn read(n: u64) -> usize { return n; }
+
+struct Pick {
+    fn init(&mut self, n: usize) {}
+    fn init(&mut self, n: u64) {}       //~ err-duplicate-name
+    fn init(&mut self, n: u32) {}
+    fn init(&mut self, n: isize*) {}
+    fn init(&mut self, n: i64*) {}      //~ err-duplicate-name
+    fn init(&mut self, n: mut i64*) {}
+}
+
+fn addresses(p: u64*, n: u64) -> void {
+    ptr_as<i64>(p);                     //~ err-pointer-cast
+    ptr_as<u32>(p);                     //~ err-pointer-cast
+    ptr_as<u64*>(as<i64>(n));           //~ err-pointer-cast
+    ptr_as<u64*>(n);
+}

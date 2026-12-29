@@ -1,0 +1,231 @@
+Loops that build one element and use another, and flags that differ between two ways.
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Pair {
+    let mut a: Item;
+    let mut b: Item;
+    fn [fieldwise] init(&mut self, a: Item, b: Item);
+}
+fn pick() -> usize { return 1; }
+fn f(p: mut Item*, all: mut Item[3]*, mut i: usize, mut n: i32, b: bool, c: bool,
+     pairs: mut Pair[3]*) -> i32 {
+    let mut x: Item = Item(1);
+    let px: mut Item* = &x;
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept build_the_next_element
+drop_at(all);
+i = 0;
+while (i < 2) {
+    if (i > 0) { sum += (*all)[i].n; }
+    init_at(&(*all)[i + 1], Item(1));
+    i += 1;
+}
+--- accept build_after_a_picked_element
+drop_at(all);
+while (n > 0) {
+    n -= 1;
+    i = pick();
+    if (b) { sum += (*all)[i].n; }
+    init_at(&(*all)[i + 1], Item(1));
+}
+--- accept build_before_a_picked_element
+drop_at(all);
+while (n > 0) {
+    n -= 1;
+    i = pick();
+    if (b) { sum += (*all)[i].n; }
+    init_at(&(*all)[i - 1], Item(1));
+}
+--- accept use_the_element_before
+drop_at(all);
+while (i < 3) {
+    if (i > 0) { sum += (*all)[i - 1].n; }
+    init_at(&(*all)[i], Item(1));
+    i += 1;
+}
+--- accept end_another_element_each_round
+while (n > 0) {
+    n -= 1;
+    drop_at(&p[i]);
+    i += 1;
+    sum += p[i].n;
+}
+--- accept end_a_picked_element_each_round
+while (n > 0) {
+    n -= 1;
+    i = pick();
+    drop_at(&p[i]);
+}
+--- accept pointer_steps_through_new_elements
+let mut q: mut Item* = p;
+while (n > 0) {
+    n -= 1;
+    if (b) { sum += q->n; }
+    drop_at(q);
+    init_at(q + 1, Item(1));
+    q = q + 1;
+}
+--- reject use_what_the_same_round_ended
+while (n > 0) {
+    n -= 1;
+    drop_at(&p[i]); // cause
+    sum += p[i].n; // error
+    i += 1;
+}
+--- reject nothing_is_built_in_the_loop
+drop_at(all); // cause
+while (i < 3) {
+    sum += (*all)[i].n; // error
+    i += 1;
+}
+--- reject end_the_same_element_each_round
+drop_at(&p[i]); // cause
+while (n > 0) {
+    n -= 1;
+    drop_at(&p[i]); // error
+}
+--- reject step_forward_and_back
+drop_at(&p[i]); // cause
+i += 1;
+i -= 1;
+sum += p[i].n; // error
+--- cleanup off_on_one_way_and_gone_on_the_other
+if (b) { x.[active] = false; } else { drop_at(px); } // cause
+--- cleanup off_on_two_of_three_ways
+if (b) { x.[active] = false; } else if (c) { x.[active] = false; } else { drop_at(px); } // cause
+--- accept off_where_it_is_gone
+if (b) { drop_at(px); x.[active] = false; }
+--- accept off_on_one_way_and_there_on_the_other
+if (b) { x.[active] = false; drop_at(px); } else { drop_at(px); init_at(px, Item(2)); }
+--- accept ended_and_built_while_it_is_off
+if (b) {
+    x.[active] = false;
+    drop_at(px);
+    init_at(px, Item(2));
+    x.[active] = true;
+}
+--- accept sliding_window
+drop_at(all);
+i = 0;
+while (i < 2) {
+    if (i > 0) { sum += (*all)[i].n; } else { init_at(&(*all)[i], Item(1)); }
+    init_at(&(*all)[i + 1], Item(10));
+    drop_at(&(*all)[i]);
+    i += 1;
+}
+--- accept sliding_window_with_moves
+drop_at(all);
+i = 0;
+while (i < 2) {
+    if (i > 0) { let t: Item = (*all)[i]; } else { init_at(&(*all)[i], Item(1)); drop_at(&(*all)[i]); }
+    init_at(&(*all)[i + 1], Item(10));
+    i += 1;
+}
+--- reject the_next_element_twice
+drop_at(&p[i + 1]); // cause
+sum += p[i + 1].n; // error
+--- reject the_next_element_of_an_array_twice
+let t: Item = (*all)[i + 1]; // cause
+let u: Item = (*all)[i + 1]; // error
+--- reject the_element_before_twice
+drop_at(&(*all)[i - 1]); // cause
+drop_at(&(*all)[i - 1]); // error
+--- reject an_index_that_the_inner_loop_keeps
+while (i < 3) {
+    drop_at(&p[i]); // cause
+    let mut j: i32 = 0;
+    while (j < n) {
+        sum += p[i].n; // error
+        j += 1;
+    }
+    i += 1;
+}
+--- accept an_index_that_the_inner_loop_changes
+while (i < 3) {
+    drop_at(&p[i]);
+    let mut j: i32 = 0;
+    while (j < n) {
+        i += 1;
+        sum += p[i].n;
+        j += 1;
+    }
+    i += 1;
+}
+--- reject a_pointer_that_the_inner_loop_keeps
+let mut q: mut Item* = p;
+while (n > 0) {
+    n -= 1;
+    drop_at(q); // cause
+    let mut j: i32 = 0;
+    while (j < 3) {
+        sum += q->n; // error
+        j += 1;
+    }
+    q = q + 1;
+}
+--- reject only_fields_are_stored_in_the_loop
+drop_at(all); // cause
+i = 0;
+while (i < 3) {
+    (*all)[i].n = 2;
+    i += 1;
+}
+drop_at(all); // error
+--- reject only_fields_are_built_in_the_loop
+drop_at(pairs); // cause
+i = 0;
+while (i < 3) {
+    init_at(&(*pairs)[i].a, Item(1));
+    init_at(&(*pairs)[i].b, Item(1));
+    i += 1;
+}
+drop_at(pairs); // error
+--- accept the_loop_builds_the_missing_field_again
+drop_at(&(*pairs)[0].a);
+i = 0;
+while (i < 3) {
+    init_at(&(*pairs)[i].a, Item(1));
+    i += 1;
+}
+drop_at(pairs);
+--- accept the_loop_builds_all_elements
+drop_at(pairs);
+i = 0;
+while (i < 3) {
+    init_at(&(*pairs)[i], Pair(Item(1), Item(2)));
+    i += 1;
+}
+drop_at(pairs);
+--- accept the_loop_builds_the_element_of_an_earlier_round
+i = 0;
+while (i < 2) {
+    drop_at(&(*pairs)[i].a);
+    if (i > 0) { init_at(&(*pairs)[i - 1].a, Item(1)); }
+    i += 1;
+}
+init_at(&(*pairs)[1].a, Item(1));
+drop_at(pairs);
+--- accept a_number_is_built_again_in_the_loop
+i = 0;
+while (i < 3) {
+    init_at(&(*all)[i].n, 5);
+    i += 1;
+}
+drop_at(all);
+--- reject the_field_is_lost_before_a_loop_that_builds_the_other
+drop_at(&(*pairs)[0].a); // cause
+i = 0;
+while (i < 3) {
+    (*pairs)[i].b.n = 2;
+    i += 1;
+}
+drop_at(pairs); // error

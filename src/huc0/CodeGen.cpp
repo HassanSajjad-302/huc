@@ -99,7 +99,14 @@ void CodeGen::declare(const mir::Unit &unit) {
             // callers that precede the constructor in the source.
             if (body.blocks.size() == 1 && fieldwise_init(body.symbol)) {
                 const auto &entry = body.blocks[mir::BlockId{0}];
-                if (entry.instructions.empty() && entry.end.kind == mir::End::Return)
+                // A borrowed receiver can have entry and return checks
+                // even when no initialization remains for the callee.
+                auto self = body.params.front();
+                bool empty = std::ranges::all_of(entry.instructions, [&](const auto &op) {
+                    return op.dest == self && !op.flag_only &&
+                           (op.code == mir::Code::Activate || op.code == mir::Code::Observe);
+                });
+                if (empty && entry.end.kind == mir::End::Return)
                     empty_fieldwise_inits.insert(body.symbol);
             }
             continue;

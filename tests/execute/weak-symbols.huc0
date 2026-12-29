@@ -1,0 +1,65 @@
+module native.weak_symbols;
+
+// The C file defines `hook` and `value`. Nothing defines the missing ones.
+extern "C" {
+    __attribute__((weak)) int hook(void);
+    __attribute__((weak)) int missing(void);
+    extern int value __attribute__((weak));
+    extern int missing_row[4];
+    #pragma weak missing_row
+    __attribute__((weak)) int fallback(void) { return 7; }
+    _Thread_local int local __attribute__((weak)) = 9;
+    int source(void) { return 10; }
+    #pragma weak alternative=source
+    static int private_source(void) __attribute__((alias("source")));
+    static int datum;
+    static int private_datum __attribute__((alias("datum")));
+    int report(void);
+    int late(void);
+    extern int late_value;
+}
+
+// A later declaration in the same C unit supplies the linkage.
+let absent: bool = c::late == null && &c::late_value == null;
+extern "C" {
+    int late(void) __attribute__((weak));
+    #pragma weak late_value
+}
+
+type Hook = fn [callconv(c)] () -> i32;
+fn [callconv(c)] other() -> i32 { return 3; }
+fn [export, callconv(c)] report() -> i32 { return 5; }
+let alias: bool = c::alternative == c::source;
+let same_private: bool = c::private_source == c::source && &c::datum == &c::private_datum;
+let same: bool = ptr_as<usize>(report) == ptr_as<usize>(c::report);
+
+// A plain address is data. A test for null has to wait for the linker.
+let hooks: Hook[2] = [c::hook, c::missing];
+let places: mut i32*[2] = [&c::value, &c::missing_row[0]];
+let code: usize = ptr_as<usize>(c::missing);
+let chosen: Hook[2] = [
+    c::hook != null ? c::hook : other,
+    c::missing != null ? c::missing : other,
+];
+let present: bool[4] = [
+    c::hook != null,
+    c::missing != null,
+    !(&c::value == null),
+    &c::missing_row[0] && true,
+];
+let defined: bool = c::fallback != null;
+
+fn main() -> i32 {
+    if (hooks[0] == null || hooks[1] != null || code != 0) { return 1; }
+    if (places[0] != &c::value || places[0] == null || places[1] != null) { return 2; }
+    if (chosen[0]() != 42 || chosen[1]() != 3) { return 3; }
+    if (!present[0] || present[1] || !present[2] || present[3] || !defined) { return 4; }
+    if (c::missing != null) { return c::missing(); }
+    if (&c::missing_row[0] != null) { return c::missing_row[0]; }
+    if (c::hook == null || c::hook() != 42) { return 5; }
+    if (&c::value == null || c::value != 42) { return 6; }
+    if (!absent || c::late != null || &c::late_value != null) { return 7; }
+    if (c::local != 9) { return 8; }
+    if (!same || !alias || !same_private || c::alternative() != 10) { return 9; }
+    return c::fallback() - 7;
+}

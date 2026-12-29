@@ -7,9 +7,9 @@ are separate alternatives unless shown as a single program.
 
 | If you see | Start here |
 |---|---|
-| A warning about an expression, pointer or cleanup | [Default warnings](#default-warnings) |
-| A constant index, undefined startup operation, virtual base or conditional move | [Other warnings](#other-warnings) |
-| A possible overlap, alias or ownership mistake | [Optional warnings](#optional-warnings) |
+| An address, storage or initialization warning | [Default warnings](#default-warnings) |
+| An undefined operation, constant index, virtual base or conditional move | [Other warnings](#other-warnings) |
+| A null pointer, a shallow copy or a comparison that never changes | [Optional warnings](#optional-warnings) |
 | A required error | [Errors by subject](#errors-by-subject) |
 | A second location or an explanation | [Related locations](#related-locations) |
 
@@ -19,24 +19,36 @@ never changes evaluation order, object lifetime or cleanup. A **note**
 explains one report and follows its primary message. Silence gives no
 lifetime guarantee.
 
+Code that a constant condition or `switch` selector skips gives no
+warning, such as the first arm of `1 == 2 ? &self : null`. On x86-64
+Linux the same holds for the code after
+`if (size_of<usize>() == 8) { return n; }` and for `case 4` of
+`switch (size_of<usize>())`. One constant operand can decide `&&` or
+`||`, as in `if (ready() && false)`. A number outside the type of the
+other operand decides a comparison, as in `if (byte < 300)`. The
+[constant rules](huc0-specification.md#223-constant-initializers) decide
+which values are constant. The other declarations in the program make no
+difference.
+
+If `stop()` returns `never`, the second argument of `f(stop(), a[4])`
+cannot run. In `f(stop(), (old a[4]))` the index is checked because
+the `old` operand runs first.
+
 ## Reading a report
 
 ```text
-example.huc0:8:24: warning [warn-old-move]
-  moving 'self.buffer' may leave it empty at assignment cleanup
-    self.buffer = grow(old self.buffer);
-                           ^^^^^^^^^^^
-  note [note-cleanup] 'self.buffer' is scheduled for cleanup here
-    self.buffer = grow(old self.buffer);
-                ^
+error [err-empty-slot] cannot destroy 'p->buffer' because a required value is missing
+    p->buffer = grow(old p->buffer);
+              ^
+note [note-moved] 'p->buffer' was moved here
+    p->buffer = grow(old p->buffer);
+                         ^^^^^^^^^
 ```
 
-Read the underlined move first. In an Advanced assignment the field
-must hold a live value when the assignment tries to destroy it. Here
-`grow` has not run yet. For an exact field left empty, use
-`init_at(&self.buffer, grow(old self.buffer));`. If another operand
-could refill the field, check what that operand does before changing
-the operation.
+For a fixed pointer `p`, assignment tries to destroy the field before
+`grow` runs. Use `init_at(&p->buffer, grow(old p->buffer));`. A direct
+field of `self` follows automatic cleanup state, so the corresponding
+`self.buffer = grow(old self.buffer);` is valid.
 
 The [specification](huc0-specification.md) defines the rules.
 [Compiler messages](../../include/huc/common/Diagnostics.td) supply
@@ -46,90 +58,20 @@ and assume surrounding declarations.
 
 ## Default warnings
 
-A compiler should enable these ten warnings by default
+A compiler should enable these five warnings by default
 ([section 8.4](huc0-specification.md#84-warnings-and-checking-builds)). The
 examples assume live, writable inputs and relocatable Advanced owners unless
 stated otherwise.
-
-### warn-read-after-drop
-
-> '{place}' may be read after assignment destroys '{destination}'
-
-An Advanced assignment reads an untracked destination or part of it outside
-`old`. A borrowed method can read the old object too. Point at the read and
-the assignment. An earlier element or field of the new value can already be
-live. Skip a proven valid or unreachable read.
-
-```huc
-self.name = Text(self.name.size());      // size reads the old name
-```
-
-Save the input before cleanup. A separate statement also works if
-the eventual read is conditional.
-
-```huc
-let n: usize = self.name.size();
-self.name = Text(n);
-```
-
-Members of the same [native union](huc0-specification.md#412-native-unions)
-overlap. In `u.text = format(u.code);` warn at `u.code`.
-Even an early read cannot make the destination a live `Text`.
-Use `init_at(&u.text, format(old u.code));` to switch from a
-live integer to text.
-
-**Notes** [note-cleanup](#note-cleanup)
-
-### warn-init-at-read
-
-> initializer may read '{place}' after 'init_at' ends its lifetime
-
-Look for a read of the supplied slot or an inline part in the initializer
-outside `old`. This applies even to Basic types. Taking an address alone reads
-no value.
-
-```huc
-init_at(&item, Item(item.id));       // the old id is gone
-init_at(&item, Item(old item.id));   // read the id first
-```
-
-Use the second form only when skipping cleanup of the old value is
-intended. For an owning value that still needs cleanup, save the input
-and use ordinary assignment.
-
-When replacing a union member, include every inline part of the
-old member, even beyond the new member's size. Warn at `u.code` in
-`init_at(&u.text, format(u.code));`. A saved pointer can still lead
-to a late read. Distinct unions and unaffected siblings are independent.
-
-**Notes** [note-ended](#note-ended)
-
-### warn-take-after-drop
-
-> 'take' may use '{source}' after cleanup of '{destination}' invalidates it
-
-A `take` runs after destination cleanup and uses that destination or a source
-reached through it. Even different slot addresses can depend on the same
-owner.
-
-```huc
-*head = take head->node->next;
-```
-
-If the old head frees the node, save the next link while it is live.
-With a stable destination and an independent next link, write
-`*head = (old take head->node->next);`. The node then contains the
-default link when it is destroyed.
-
-**Notes** [note-cleanup](#note-cleanup)
 
 ### warn-self-address
 
 > address of '{place}' may become stale when '{type}' moves
 
-An `init` of a relocatable type stores `&self` or the address of an inline
-part in a field, a global, or through a pointer. A call can hand over the
-result even when both addresses happen to compare equal.
+An `init` or a field default of a relocatable type stores `&self` or the
+address of an inline part in a field, a global, or through a pointer. This
+includes `init_at` and `volatile_store`. Follow the stored value as in
+[warn-return-local-address](#warn-return-local-address). A call can hand
+over the result even when both addresses happen to compare equal.
 
 For example, `self.start = &self.bytes[0];` makes a pointer into the
 object itself. Store an offset and compute the address when needed.
@@ -144,9 +86,11 @@ Simply passing `&self` to an observer need not publish it.
 > '{callee}' receives an independent pointer to its result slot '{place}'
 
 A call returning a relocatable non-scalar receives an address into its own
-reserved destination. Passing or comparing it is legal. Access through that
-independent pointer during the call is undefined. Use the actual result
-destination, including whether a Basic assignment uses a separate result.
+reserved destination. Follow each argument as in
+[warn-return-local-address](#warn-return-local-address). Passing or comparing
+the address is legal. Access through that independent pointer during the call
+is undefined. Use the actual result destination, including whether a Basic
+assignment uses a separate result.
 
 ```huc
 table = rebuild(old &table);        // address of the destination
@@ -158,31 +102,6 @@ The last two alternatives work for a mutable tracked local when
 `rebuild` reads its input and returns an independent result.
 
 **Notes** [note-result](#note-result)
-
-### warn-old-move
-
-> moving '{place}' may leave it empty at assignment cleanup
-
-An `old` operand moves from an untracked destination before an Advanced
-assignment attempts cleanup. Include visible moves into by-value arguments and
-owned receivers. Check every marker. A later call can refill the field.
-Suppress the warning for a proven refill, an unreachable move, a copy, a
-borrowed read, or a successful `take`.
-
-```huc
-self.buffer = grow(old self.buffer);     // cleanup before grow
-self.buffer = (old grow(self.buffer));   // grow before cleanup
-```
-
-Both moves empty the field if `grow` consumes the old buffer and
-leaves its slot empty. For that exact field in stable storage, use
-`init_at(&self.buffer, grow(old self.buffer));`. With a suitable
-default, `self.buffer = grow(old take self.buffer);` leaves that default
-for cleanup. A whole local in `buffer = grow(old buffer);` becomes
-Inactive and has no pending cleanup. See the
-[conditional repair](guidelines.md#23-check-what-old-saves).
-
-**Notes** [note-moved](#note-moved), [note-cleanup](#note-cleanup)
 
 ### warn-global-order
 
@@ -208,41 +127,12 @@ early reads. Forming the address uses only the storage of `ring`.
 
 **Notes** [note-call](#note-call), [note-declaration](#note-declaration)
 
-### warn-empty-cleanup
-
-> cleanup of '{place}' reaches an empty slot
-
-A direct `drop_at` or field extraction leaves an Advanced local, parameter, or
-inline field empty on a path to destruction. Follow that slot through fixed
-pointer bindings, explicit drops, assignment and scope exit. An opaque call
-that might repair it ends this proof. Report a visible move in `old` at most
-once.
-
-```huc
-fn close(mut file: File) -> void {
-    drop_at(&file);    // ends the File
-}                     // scope exit still tries to destroy it
-```
-
-If a whole-union store provably leaves an owner with a stale tag,
-point from the invalid cleanup to that store. Prefer this warning
-over an optional self-assignment warning for the same hazard.
-
-Write `drop file;` to close it once. For an extracted field, rebuild
-with `init_at` or use `take`. Clearing a local's active flag cancels
-the pending cleanup. Setting it back without rebuilding can enable
-the warning again.
-
-**Notes** [note-ended](#note-ended), [note-moved](#note-moved),
-[note-cleanup](#note-cleanup), [note-branch](#note-branch),
-[note-active-flag](#note-active-flag)
-
 ### warn-byte-slot
 
 > cannot access '{type}' at byte offset {offset} in '{slot}'
 
 The target size exceeds the space remaining in a byte array, or the known base
-alignment and offset prove misalignment. Check `init_at`, `drop_at`, and
+alignment and offset prove misalignment. Check `init_at`, Advanced `drop_at`, and
 scalar loads and stores. Attach a separate reason for each failure. A cast or
 the end pointer alone uses no bytes.
 
@@ -266,6 +156,9 @@ Offset 4 fails only alignment, offset 8 fits exactly, and offset 16
 leaves zero bytes. A weak alignment guarantee alone does not prove
 a bad address.
 
+For an integer address `n`, `n | n` and `n & n` keep the same byte
+offset. A fixed copy of `n` on either side works across imports too.
+
 **Notes** [note-storage](#note-storage), [note-capacity](#note-capacity),
 [note-alignment](#note-alignment)
 
@@ -273,11 +166,17 @@ a bad address.
 
 > address of '{place}' will outlive its storage if returned
 
-The returned pointer comes from a local, by-value parameter, owned receiver,
-hidden `old` local, or an inline field or element of one. Follow parentheses,
-casts, fixed pointer bindings and value arms of `?:`. Stop at indirection. The
-warning marks the escape. Access after the lifetime ends is the invalid
-operation.
+The returned value carries the address of a local, by-value parameter, owned
+receiver, hidden `old` local, or an inline field or element of one. Follow
+parentheses, casts, `old`, arithmetic, fixed bindings, the value arms of
+`?:`, and the parts of an array literal or a fieldwise construction. Stop at
+indirection and at an ordinary `init`. The warning marks the escape. Access
+after the lifetime ends is the invalid operation.
+
+An integer as wide as a pointer can carry an address too. Adding an offset,
+setting a tag bit or clearing low bits keeps it, as in `address & ~7usize`. The
+distance between two addresses, a remainder and the low bits alone, as in
+`address & 7usize`, are ordinary numbers.
 
 ```huc
 fn address(n: i32) -> i32* { return &n; }   // callee's slot
@@ -294,40 +193,72 @@ an owned parameter. A method returning a view may hide the dependency.
 
 These recommendations have no specified default setting. See
 [array bounds](huc0-specification.md#474-indexing-and-addresses) and
-[lifetime warnings](huc0-specification.md#84-warnings-and-checking-builds).
+[checking builds](huc0-specification.md#84-warnings-and-checking-builds).
 
-### warn-startup-undefined
+### warn-undefined-operation
 
-> {reason} has undefined behavior at startup
+> {reason} has undefined behavior
 
-A [runtime initializer](huc0-specification.md#222-globals) reaches an
-operation of constant form whose operands make it undefined. For example,
-`let pair: u8[2] = [as<u8>(256.0), next_byte()];` requires startup
-because of the call. Warn at the cast, with the value and target type.
+The known operands make an operation undefined whenever it runs. This
+covers signed overflow, a zero integer divisor, an invalid shift count
+and a conversion such as `as<u8>(256.0)`. A computed `enum_as` value with
+no matching enumerator is an invalid conversion. For known addresses it
+covers the order of unrelated pointers, arithmetic beyond the end pointer
+and access through a null or misaligned pointer.
 
-Report each reached operation once. This covers signed overflow, a
-zero integer divisor, invalid shifts and conversions, ordering unrelated
-pointers and pointer arithmetic beyond the end pointer. A computed
-`enum_as` value with no matching enumerator is an invalid conversion.
+```huc
+fn mix(high: i32, mut byte: u8) -> i32 {
+    byte %= 255u8 + 1;        // the divisor wraps to zero
+    return high << 32u32;     // an `i32` has 32 bits
+}
+```
 
-Skip operations with unknown operands, on an untaken path or guarded by
-a runtime choice. During [required constant evaluation](#constant-initializers)
-give only the error. For an out-of-range index outside required constant
-evaluation, use only [warn-array-bounds](#warn-array-bounds).
+Compute in a wider type, as in `as<u64>(high) << 32`. For a division, a
+remainder and a shift the right operand is enough, also in `%=` and `<<=`
+or when the linker supplies the left operand's address bits.
+
+Check the pointer used by `volatile_load`, `volatile_store`, `init_at` and
+Advanced `drop_at` as for a dereference. A Basic `drop_at` only evaluates
+the pointer. If this warning reports a null access, omit the optional
+[warn-null-dereference](#warn-null-dereference) at the same site.
+
+The [constant rules](huc0-specification.md#223-constant-initializers)
+decide which operands are known. A read of `let zero: i32 = 0;` is not.
+For a pointer into a local object, its offset inside the object is enough.
+The same holds for a field behind any pointer, as in `&p->items[0] + 9`.
+If `header` is the first field of `Packet`, then
+`ptr_as<Packet*>(&box.packet.header)` has the same bounds as
+`&box.packet`. The same holds after subtracting a later field's
+[byte offset in `usize`](huc0-specification.md#223-constant-initializers).
+Neither cast gives access to the next field of `box`.
+An integer offset can also move an address beyond an unnamed
+pointee, as with a second block of device registers. If the storage
+there is unknown, omit the warning. A named object's limits still apply.
+The warning applies in functions and in
+[runtime initializers](huc0-specification.md#222-globals), also behind a
+runtime condition. During
+[required constant evaluation](#constant-initializers) give only the
+error. A constant index gets only [warn-array-bounds](#warn-array-bounds)
+and a scalar access to a byte array only
+[warn-byte-slot](#warn-byte-slot).
 
 ### warn-array-bounds
 
 > index {index} is outside the valid range {range} for '{array}'
 
 Warn at a constant index outside `0 <= i < N` for an element or `0 <= i <= N`
-for a direct address. Use the length of the indexed dimension.
+for a direct address. Use the length of the indexed dimension. An array that C
+declares without a length ends where its object ends. If that is unknown, it
+has only a lower bound. In an array of structures, each flexible member
+ends within its own element. The element size is known even if the index
+that selects the structure is computed at runtime.
 An invalid index reached during
 [required constant evaluation](#constant-initializers) is an error.
-Give only the error. In a global initializer, omit the warning
-for an operand known to be skipped.
+Give only the error.
 
 For `let mut a: i32[4];` use `&a[4]` for the end. Reading `a[4]` or forming
-`&a[5]` or `&a[-1]` exceeds the applicable bound.
+`&a[5]` or `&a[-1]` exceeds the applicable bound. The same holds for
+`(&a[0])[4]`.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -378,17 +309,6 @@ An implementation may report the following hazards when it has useful
 evidence. A warning alone is never a required error. See
 [value semantics](value-semantics.md#15-required-diagnostics).
 
-### warn-dangling
-
-> '{pointer}' may refer to storage whose lifetime has ended
-
-A pointer or view outlives its owner or is kept across a relocation. For
-`let p: File* = &first; let second: File = first;` obtain `&second` before
-observing the file. A saved pointer cannot follow a move.
-
-**Notes** [note-source](#note-source), [note-moved](#note-moved),
-[note-ended](#note-ended)
-
 ### warn-null-dereference
 
 > '{pointer}' may be null here
@@ -397,37 +317,6 @@ A dereference can be reached with a known null pointer. For `p->ready()`,
 guard the call with `p != null && p->ready()` when null means absent.
 
 **Notes** [note-source](#note-source), [note-branch](#note-branch)
-
-### warn-inactive-access
-
-> '{operation}' may use an inactive slot through '{pointer}'
-
-An unchecked pointer reaches an ended slot. For `drop_at(p); inspect(p);`
-rebuild before reading. A tracked root read by name has separate required
-checks.
-
-**Notes** [note-ended](#note-ended), [note-moved](#note-moved)
-
-### warn-overlap
-
-> source '{source}' may overlap destination '{destination}'
-
-An Advanced assignment or `take` can use overlapping slots. If indices can
-coincide in `items[i] = copy items[j];`, guard them or first complete an
-independent copy with `(old copy items[j])`. Prefer the specific cleanup
-warning when applicable.
-
-**Notes** [note-source](#note-source), [note-cleanup](#note-cleanup)
-
-### warn-result-cleanup
-
-> cleanup may access '{place}' after its return
-
-A later cleanup retains access to a relocatable `[result]` local. For a guard
-holding `&record`, finish the guard before `return record;` if it needs the
-record. A non-relocatable result remains in its final place.
-
-**Notes** [note-return](#note-return), [note-cleanup](#note-cleanup)
 
 ### warn-shallow-copy
 
@@ -439,36 +328,18 @@ alone can be valid.
 
 **Notes** [note-declaration](#note-declaration)
 
-### warn-field-drop
+### warn-constant-comparison
 
-> manual destruction of '{field}' may be followed by automatic cleanup
+> '{comparison}' is always {result} for '{type}'
 
-A `drop` body calls `drop_at(&self.file);` while the field still has automatic
-cleanup. Leave the field for that cleanup, or explicitly rebuild it before
-cleanup reaches it.
+A literal-only number lies outside the type of the other operand, so every
+value of that type gives the same answer. For `i: u8`, the test `i < 256`
+cannot end a loop. Use a wider type for `i`, or another limit. With `n: u64`,
+`n == -1` is always false. The largest `u64` is `~0`.
 
-**Notes** [note-cleanup](#note-cleanup)
-
-### warn-partial-cleanup
-
-> cleanup of '{owner}' may reach the extracted part '{part}'
-
-A field or element was moved out and the enclosing object can still clean it
-up. For `let f: File = files[i];` restore the slot or use `take files[i]` if a
-default is appropriate. Prefer [warn-empty-cleanup](#warn-empty-cleanup) for a
-proven empty slot.
-
-**Notes** [note-moved](#note-moved), [note-cleanup](#note-cleanup)
-
-### warn-self-relocation
-
-> relocating '{type}' may invalidate an address stored inside it
-
-For example, `listeners.push(Listener(&bus));` can move a registered listener
-into a growing container. If the bus keeps an address, use a non-relocatable
-listener in stable storage and store pointers in the array.
-
-**Notes** [note-source](#note-source), [note-moved](#note-moved)
+Generated code can compare like this on purpose, so the warning is optional.
+Give none if the number has an explicit type, as in `i < 256i32`, or if
+both values are known at translation, as in `5u8 + 1 < 300`.
 
 ## Errors by subject
 
@@ -718,7 +589,13 @@ A second declaration conflicts with an existing one. An ordinary method
 or static function permits only one forward across the type and all its
 `impl` blocks. A matching module-scope function forward may repeat.
 
-**Notes** [note-declaration](#note-declaration)
+Two inits with the same parameter types are one init declared twice. On
+x86-64 Linux that includes one for `usize` and one for `u64`. Add
+[note-target-alias](#note-target-alias) when only such an alias makes the
+types the same.
+
+**Notes** [note-declaration](#note-declaration),
+[note-target-alias](#note-target-alias)
 
 ### err-forward-mismatch
 
@@ -766,9 +643,10 @@ entries is wrong. A private root `main` is sufficient.
 A build without a runtime entry would need startup or shutdown code. A
 [constant initializer](huc0-specification.md#223-constant-initializers)
 with no cleanup can be emitted as data. Show the first runtime step,
-such as a stored pointer read, a relocation unsupported by the target
-or an address of a C thread-local object. For a self-link such as
-`&ring[which()]`, point to the call that computes the index.
+such as a stored pointer read, a relocation unsupported by the target,
+an address of a C thread-local object or `self` in a field default. For a
+self-link such as `&ring[which()]`, point to the call that computes the
+index.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -834,7 +712,7 @@ statement instead of `(old log());`.
 
 > cannot {operation} '{place}' while it is {state}
 
-A tracked local or by-value parameter is Inactive or MaybeActive where used.
+A tracked root or direct field is Inactive or MaybeActive where used.
 Check named reads, address-taking, selection, and further transfers. Show the
 move or branch that left it unavailable. Assignment to the whole mutable root
 can initialize it.
@@ -851,6 +729,40 @@ the size before assignment or write `x = Text(old x.size());`.
 **Notes** [note-moved](#note-moved), [note-ended](#note-ended),
 [note-branch](#note-branch), [note-declaration](#note-declaration)
 
+### err-partial-object
+
+> cannot {operation} '{place}' while '{part}' is {state}
+
+A whole-object operation needs a field that is Inactive or MaybeActive.
+After `let first: Item = box.inner.left;`, the sibling `box.inner.right`
+is usable. Rebuild `left` before passing `box` by value, borrowing
+`inner`, returning a borrowed receiver or running a user `drop` that
+requires it. If a default replacement is suitable, use `take`.
+
+**Notes** [note-moved](#note-moved), [note-ended](#note-ended),
+[note-branch](#note-branch), [note-declaration](#note-declaration)
+
+### err-empty-slot
+
+> cannot {operation} '{place}' because a required value is missing
+
+Every path reaching this operation requires a value that was moved
+or destroyed. The [lifetime check](huc0-specification.md#lifetime-evidence)
+includes implicit cleanup. A flag write alone never restores a value.
+
+```huc
+drop_at(&x);
+x = Item(1);                     // error, assignment tries to destroy x
+```
+
+For a mutable local or direct field, use `drop x;` to cancel automatic
+cleanup as well. Rebuild manual storage with `init_at`. An in-place
+constructor cannot read the old fields. Save them with `old`.
+`init_at(&n, n + 1);` for an integer and `init_at(&p, p);` for a Basic
+pair both finish reading before replacement.
+
+**Notes** [note-moved](#note-moved), [note-ended](#note-ended)
+
 ### err-destination-root
 
 > '{root}' must stay active until the store to '{destination}' completes
@@ -859,21 +771,22 @@ A store to a field or element consumes its containing tracked root, as in
 `x.count = consume_and_count(x);`. The same rule applies to recognized aliases
 such as `(&x)->count`.
 
-**Notes** [note-moved](#note-moved)
+**Notes** [note-moved](#note-moved), [note-ended](#note-ended),
+[note-branch](#note-branch), [note-declaration](#note-declaration)
 
 ### err-receiver-moved
 
-> call arguments move the borrowed receiver '{root}'
+> the move of '{root}' overlaps the borrowed receiver
 
-An argument transfers the root needed by a borrowed receiver. In
-`x.part.absorb(wrap(x))` the nested call transfers `x`. Pass an independent
-input.
+An argument transfers the borrowed receiver, an ancestor or a part.
+Both `x.part.absorb(wrap(x))` and `x.put(x.part)` conflict. Use an
+independent input.
 
 **Notes** [note-moved](#note-moved), [note-source](#note-source)
 
 ### err-argument-address
 
-> call both takes the address of '{root}' and moves it
+> this address overlaps the move of '{root}' in the same call
 
 One argument passes the direct address of a tracked root or inline field while
 another consumes the root. Both `f(&x, x)` and `f(x, (old &x))` fail.
@@ -936,20 +849,22 @@ only reads.
 
 ### err-drop-target
 
-> 'drop' requires a mutable named local or by-value parameter
+> 'drop' requires a mutable local, by-value parameter or direct field
 
-Reject `drop self.file;`, `drop *p;`, and a fixed binding. For an eligible
-root check that it is Active too. Manual destruction leaves automatic cleanup
-due.
+Use a writable direct path, such as `drop self.file;` in a method
+taking `&mut self`. An element, a union member, a global, `*p` or a fixed
+binding is ineligible. Use `drop_at(p);` for manual storage.
 
 **Notes** [note-declaration](#note-declaration)
 
 ### err-active-target
 
-> only a mutable named local or by-value parameter has a writable active flag
+> a writable active flag requires a mutable local, by-value parameter or
+> direct field
 
-A field, global, borrowed `self` or indirect place cannot have its cleanup
-changed this way. An owned `mut self` is eligible.
+Use a writable direct path such as `box.inner.left.[active] = false;`.
+A borrowed receiver permits its fields only. An owned `mut self` also
+permits its own flag. Elements, union members and globals have no flag.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1038,8 +953,9 @@ A binding or field requires a complete runtime object type. For example,
 
 A field, variable, call or operation needs a complete type at its use.
 After `struct Node;`, `size_of<Node*>()` works. Move `size_of<Node>()`,
-`p->value` and `p + 1` below the definition. An inline method body sees
-the complete structure. A field default still sees the unfinished type.
+`p->value`, `p + 1` and `Node::read(p)` below the definition. A virtual
+call needs the definition too, also through a `fn [virtual]` type. An
+inline method body and a field default see their complete structure.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1073,7 +989,8 @@ appears in a value context. Use a separate statement.
 > cannot use this {kind} literal as '{type}'
 
 Integer and floating literal kinds do not cross implicitly. Write
-`let x: f32 = 1.0;` instead of using `1`.
+`let x: f32 = 1.0;` instead of using `1`. An integer expression such as
+`-1` or `1 + 2` counts as one literal.
 
 **Notes** [note-required-type](#note-required-type)
 
@@ -1081,9 +998,17 @@ Integer and floating literal kinds do not cross implicitly. Write
 
 > value {value} does not fit '{type}'
 
-Check the exact result of unsuffixed literal-only integer arithmetic.
-`let n: u8 = 200 + 100;` fails, while `200 + 100 - 50` fits. A candidate
-eliminated by this test need not produce an error if another overload wins.
+Unsuffixed integer literals form one exact number. Check only its final
+value: `let n: u8 = 200 + 100;` fails, while `200 + 100 - 50` fits. A minus
+directly before a signed literal counts, so `-128i8` fits and `-129i8` fails.
+A candidate eliminated by this test need not produce an error if another
+overload wins.
+
+For a shift that would fit with a typed left operand, suggest that form. In
+`let sign: i32 = 1 << 31;` the message ends with "write 1i32 << 31 to keep
+only the low 32 bits". For the mask in `let high: u8 = ~0 << 4;` it suggests
+`~0u8 << 4`. Give no such hint for `1 << 32`, whose count is too large for an
+`i32`.
 
 Check each floating literal after rounding to its suffixed or inferred
 type. `1e200f32` would round to infinity and is an error. Rounding to a
@@ -1095,17 +1020,22 @@ finite value, including a subnormal or zero, is valid. For instance,
 
 ### err-literal-division
 
-> zero divisor in a literal-only integer expression
+> the divisor of '{operator}' is zero
 
-The divisor of integer `/` or `%` is zero, as in `4 / (1 - 1)`. A division
-executed on runtime operands follows the runtime arithmetic rules.
+The divisor of integer `/`, `%`, `/=` or `%=` is made only of literals and
+is zero, as in `4 / (1 - 1)` and `n / 0`. With `~` it can depend on the type:
+the divisor of `1 / (~0 + 1)` is zero in an `i32` and 256 in a `u8`. A typed
+divisor such as `0i32` follows the runtime arithmetic rules.
 
 ### err-literal-shift
 
-> shift count {amount} is outside the range for '{type}'
+> shift count {amount} is outside 0 through {last}, the range for {operand}
 
-For a literal-only shift the count must be nonnegative and smaller than the
-inferred width. For example, `let b: u8 = 1 << 8;` fails.
+Check a count that is made only of literals. After a typed left operand it
+must be below the width of that operand, so `1u8 << 8` fails with a range of
+0 through 7. Between literals the limit is 127 for every destination, as in
+`1 << 128`. The count in `let b: u8 = 1 << 8;` is valid. Its value 256 gives
+[err-literal-range](#err-literal-range).
 
 ### err-common-type
 
@@ -1186,8 +1116,9 @@ The access operator is wrong for the receiver. Use `p->field` for a pointer,
 > '{type}' has no visible member named '{member}'
 
 There is no matching field or method when lookup takes place. An inline
-method sees all members in its structure. To use a method defined in a
-later `impl`, add a forward in the structure or in an earlier `impl`. For an
+method and a field default see all members of their structure. To use a
+method defined in a later `impl`, add a forward in the structure or in an
+earlier `impl`. For an
 [`offset_of`](huc0-specification.md#674-target-layout-queries) path,
 point to the first missing name. A base part has no member name.
 
@@ -1246,7 +1177,7 @@ only in a build without `main`. A comparison such as
 `&"abc"[1] == &"bc"[0]` needs startup even when the compiler stores
 the literals separately. For a runtime operation with known invalid
 operands see
-[warn-startup-undefined](#warn-startup-undefined).
+[warn-undefined-operation](#warn-undefined-operation).
 
 ### err-constant-conversion
 
@@ -1271,7 +1202,10 @@ In `&grid[2][0]` the first index is already out of range.
 Use this error when no more specific one applies. Show the operation,
 operand values and types. Examples include signed overflow, a zero
 integer divisor, an invalid shift count, ordering unrelated pointers
-and arithmetic beyond the end pointer. In a constant global,
+and arithmetic beyond the end pointer. For a
+[constant address](huc0-specification.md#223-constant-initializers)
+outside its known bounds, point to the cast from `usize` back to a
+pointer, even if the initializer only stores it. In a constant global,
 `1i32 / 0i32` fails here. Literal-only expressions keep
 [err-literal-division](#err-literal-division) and
 [err-literal-shift](#err-literal-shift).
@@ -1464,9 +1398,9 @@ selector, `case -1u8, 255` repeats the value 255. The note points to
 
 The [case](huc0-specification.md#731-switch-statements) requires a
 permitted literal or constant for the selector type. A fixed global
-or a member of another enum fails this check. For `case -128i8`
-report [err-literal-range](#err-literal-range) at `128i8`. For
-`case -1` on a `u8` selector show the whole signed value.
+or a member of another enum fails this check. A number outside its range
+gives [err-literal-range](#err-literal-range), with its sign: −129 for
+`case -129i8`, and −1 for `case -1` on a `u8` selector.
 
 ## Closed enums
 
@@ -1616,7 +1550,8 @@ takes exactly its written arguments. No receiver is inserted.
 
 No eligible candidate accepts the supplied argument types, count, permissions
 or literal values. Show why each relevant candidate failed, including the
-offending argument.
+offending argument. For a calculated number add its value. With inits for
+`u8` and `u16`, `Small(1 << 16)` shows "because its value is 65536" twice.
 
 **Notes** [note-candidate](#note-candidate),
 [note-required-type](#note-required-type)
@@ -1625,8 +1560,11 @@ offending argument.
 
 > call to '{callee}' is ambiguous
 
-Two or more viable candidates tie. For inits taking `u8` and `u16`, `V(1)`
-ties. `V(1u8)` names the intended argument type.
+No candidate wins against all others
+([section 7.5](huc0-specification.md#75-overload-resolution)). For inits
+taking `u8` and `u16`, `V(1)` fits both equally well. `V(1u8)` names the
+intended argument type. A bare `null` fits every pointer type equally
+well. `as<Node*>(null)` names one.
 
 **Notes** [note-candidate](#note-candidate)
 
@@ -1637,6 +1575,8 @@ ties. `V(1u8)` names the intended argument type.
 Use a list of parameter types, an explicit result, and only permitted
 attributes. Reject names and binding permissions inside the list and
 `mut fn(...)`. A writable pointer to a function slot uses a pointer layer.
+The first parameter of a `fn [virtual]` type is a pointer to a HUC
+structure, which can be incomplete.
 
 ### err-function-value
 
@@ -1663,9 +1603,10 @@ cannot be exchanged.
 
 > invalid virtual function slot for '{name}' because {reason}
 
-A virtual function type requires a pointer receiver to a virtual structure, no
-simultaneous calling convention, and a matching virtual method. A free
-function supplies no slot.
+Only a method marked `[virtual]`, `[abstract]` or `[override]` supplies a
+slot. Any other method and a free or static function supply none. A call
+through a `fn [virtual]` type needs a virtual structure as its receiver.
+For a plain structure the type can hold only `null`.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1902,12 +1843,13 @@ requirement. Increase the cap or store an indirect object.
 
 ### err-packed-field
 
-> cannot {operation} under-aligned field '{field}'
+> cannot {operation} under-aligned place '{field}'
 
-Taking its address, using a method receiver, constructing directly on it, or
-storing an Advanced field there requires alignment the field lacks. For a
-Basic value use an aligned local and copy by value. The fieldwise init rule
-provides that copy for a supplied argument.
+A packed field or a C variable can have less alignment than its type
+requires. Taking its address, calling a method on it, constructing
+directly there or storing an Advanced field there needs the full
+alignment. For a Basic value use an aligned local and copy by value.
+The fieldwise init rule provides that copy for a supplied argument.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -2091,10 +2033,12 @@ Construction and fieldwise copying of a base part remain available.
 
 > '{method}' has no implementation in '{type}'
 
-A qualified direct call, a plain callback, or a direct call from the abstract
-structure's own init or drop requests a missing implementation. A virtual slot
-may still name the method. If indirect dispatch reaches the abstract slot
-during `init` or `drop`, the result is a
+A qualified direct call, a plain callback, or a call on `self` in the
+abstract structure's own `init`, `drop` or field default requests a missing
+implementation. On `self`, the calls `self.area()`, `(&self)->area()` and
+`Shape::area(&self)` are the same, also with `as<Shape*>(&self)`. A virtual
+slot may still name the method. If any other call reaches it during `init`
+or `drop`, the result is a
 [fatal runtime error](huc0-specification.md#65-destruction-order).
 
 **Notes** [note-declaration](#note-declaration)
@@ -2398,6 +2342,14 @@ appear in one list.
 
 Point to the declaration that fixes the type, permission, or lifetime. For a
 duplicate, show the first declaration.
+
+### note-target-alias
+
+> '{alias}' is '{type}' on this target
+
+Point to the `usize` or `isize` that makes two parameter lists the same on
+this target. With another pointer width they would differ. Look through type
+aliases, and leave the note out when both lists use the same name.
 
 ### note-candidate
 

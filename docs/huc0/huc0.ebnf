@@ -178,7 +178,9 @@ builtin-type      = "bool" | "c8"
                   | "u8" | "u16" | "u32" | "u64" | "usize"
                   | "f32" | "f64" | "void" | "never" ;
 
-(* Pointer and array suffixes wrap the preceding type left to right.
+(* usize and isize are aliases of the target's pointer-sized u32 and i32 or
+   u64 and i64 (HUC0 specification section 4).
+   Pointer and array suffixes wrap the preceding type left to right.
    T[4][3] is an array of three arrays of four T values. mut qualifies the
    pointee of the last *. Parentheses give an inner pointer type its own mut
    (HUC0 specification section 4.4). & remains an expression operator. Array counts
@@ -286,11 +288,10 @@ for-updates-0     = expression-0, { ",", expression-0 }, [ "," ] ;
 for-statement-0   = for-header-0, block-0 ;
 return-statement-0
                   = "return", [ expression-0 ], ";" ;
-end-statement     = "drop", ( identifier | "self" ), ";" ;
+end-statement     = "drop", ( identifier | "self" ), { ".", identifier }, ";" ;
 
-(* drop is a reserved statement keyword. The operand names one local or
-   by-value parameter; HUC0 specification section 7.6 gives the remaining
-   rules. *)
+(* The operand names a mutable local, by-value parameter or direct field.
+   Borrowed self permits writable fields only (HUC0 specification section 7.6). *)
 expression-statement-0
                   = expression-0, ";" ;
 
@@ -326,7 +327,7 @@ postfix-expression-0
                     | "->", member-path-0 } ;
 member-path-0     = name, { "::", name } ;
 
-(* x.[active] names the active flag of a local; it is not a member. It
+(* x.[active] accepts the same direct paths as drop. It
    stands only as the whole destination of an assignment statement whose
    right side is the literal true or false, as in x.[active] = false;.
    active is the only name that the brackets accept, and it is not a
@@ -383,8 +384,8 @@ binary-op         = "||" | "&&"
    "take" is a reserved unary keyword. Its operand must be a place. For Basic
    types it is an ordinary read; for Advanced types it requires writable access
    and T(), extracts the old value, then constructs T() in the source slot.
-   Direct Advanced field and element sources use unchecked extraction, with
-   the same permissions as *(&place) and no automatic cleanup-state changes.
+   A direct Advanced field move cancels the field's cleanup. Extraction
+   through a pointer, element or union member leaves cleanup due.
    "old" is a reserved keyword too. It stands only right after the opening
    parenthesis of a parenthesized expression or of an argument list, and its
    operand is the whole expression up to the matching closing parenthesis:
@@ -405,14 +406,17 @@ binary-op         = "||" | "&&"
    enum_as takes one value of the enum's exact representation type.
    HUC0 specification section 5.5 defines the membership precondition.
    ptr_as takes one value. It converts between raw pointers, between plain
-   function values, or between either kind and usize. It never converts a
-   virtual slot (HUC0 specification section 5.5).
+   function values, or between either kind and usize, which is an alias of
+   the target's unsigned type (HUC0 specification section 4). It never
+   converts a virtual slot (HUC0 specification section 5.5).
    bit_as takes one value, including an old operand, and preserves
    its bits (HUC0 specification section 5.5.1).
    size_of, align_of and offset_of return target usize constants.
    Only offset_of takes a field path (HUC0 specification section 6.7.4).
-   init_at can end an old lifetime without cleanup; drop_at still
-   requires a live pointee. Array literals have contextual or inferred types.
+   init_at ends the old lifetime after a scalar read or plain Basic
+   copy, otherwise before building in place. drop_at requires a
+   live Advanced value. For Basic values only its pointer is evaluated.
+   Array literals have contextual or inferred types.
    volatile_load(pointer) and volatile_store(pointer, value) are compiler-known
    call forms as well; they infer T from the pointer.
    source_file(), source_line(), staged_file(), and staged_line() are
@@ -447,6 +451,10 @@ character-literal = ? character or byte literal token ? ;
    Only a complete float may take a trailing lowercase f32 or f64 suffix.
    Thus 1.f32 and 0x1p0f32 are floats, 0x1f32 is an integer and 1f32 is
    invalid. See HUC0 specification section 3.2.
+
+   A minus is a token of its own. Directly before an integer literal with a
+   signed suffix it belongs to the value, so -128i8 is valid. See HUC0
+   specification section 5.2.1.
 
    A multi-digit integer beginning with 0 is octal unless another base prefix
    is present: 0100 equals 0o100; 089 is invalid. Floating-point literals are

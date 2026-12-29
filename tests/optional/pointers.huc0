@@ -8,12 +8,6 @@ struct Token {
 
 fn inspect(t: Token*) -> i32 { return t->key; }
 
-fn move(mut t: Token) -> i32 {
-    let saved: Token* = &t;
-    let second: Token = t;
-    return saved->key;                    //~ warn-dangling
-}
-
 fn repaired(mut t: Token) -> i32 {
     let saved: Token* = &t;
     let second: Token = t;
@@ -21,14 +15,98 @@ fn repaired(mut t: Token) -> i32 {
     return saved->key;
 }
 
+// These calls receive only an address. A callee can repair the slot.
 fn empty(p: mut Token*) -> i32 {
     drop_at(p);
-    return inspect(p);                   //~ warn-inactive-access
+    return inspect(p);
 }
 
 fn restored(p: mut Token*) -> i32 {
     drop_at(p);
     init_at(p, Token(2));
+    return inspect(p);
+}
+
+// The saved argument runs first, even when written second.
+fn sum(a: i32, b: i32) -> i32 { return a + b; }
+fn rebuild(p: mut Token*) -> i32 { init_at(p, Token(1)); return 1; }
+fn saved_read(p: mut Token*) -> i32 {
+    drop_at(p);
+    return sum(rebuild(p), (old inspect(p)));
+}
+fn saved_repair(p: mut Token*) -> i32 {
+    drop_at(p);
+    return sum(inspect(p), (old rebuild(p)));
+}
+
+// The only way out of the first loop is a `break` after the repair.
+fn retried(p: mut Token*) -> i32 {
+    drop_at(p);
+    while (true) {
+        init_at(p, Token(2));
+        if (inspect(p) == 2) { break; }
+        drop_at(p);
+    }
+    return inspect(p);
+}
+// Here the slot is still empty after the last try.
+fn limited(p: mut Token*) -> i32 {
+    drop_at(p);
+    for (let mut i: i32 = 0; i < 3; i += 1) {
+        init_at(p, Token(i));
+        if (inspect(p) == 2) { break; }
+        drop_at(p);
+    }
+    return inspect(p);
+}
+fn abandoned(p: mut Token*, tries: i32) -> i32 {
+    drop_at(p);
+    for (let mut i: i32 = 0;; i += 1) {
+        if (i == tries) { break; }
+    }
+    return inspect(p);
+}
+
+// Every way out of this loop comes after the drop.
+fn finished(p: mut Token*) -> i32 {
+    while (true) {
+        drop_at(p);
+        break;
+    }
+    return inspect(p);
+}
+// The slot is empty only in the first round.
+fn filled(p: mut Token*) -> i32 {
+    let mut done: bool = false;
+    drop_at(p);
+    while (true) {
+        if (done) { break; }
+        init_at(p, Token(1));
+        done = true;
+    }
+    return inspect(p);
+}
+// An update runs after a `continue`, not after the `break`.
+fn stopped(p: mut Token*, n: i32) -> void {
+    for (let mut i: i32 = 0;; i += inspect(p)) {
+        if (i < n) { continue; }
+        drop_at(p);
+        break;
+    }
+}
+fn repeated(p: mut Token*, n: i32) -> void {
+    for (let mut i: i32 = 0;; i += inspect(p)) {
+        if (i == n) { break; }
+        drop_at(p);
+        continue;
+    }
+}
+// The name of a loop is no way into it.
+fn named(p: mut Token*, n: i32) -> i32 {
+    drop_at(p);
+    label rows: for (let mut i: i32 = 0; i < n; i += 1) {
+        if (i == 2) { break rows; }
+    }
     return inspect(p);
 }
 

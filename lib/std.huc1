@@ -15,8 +15,8 @@ extern "C" {
 
 fn fail(message: c8*) -> never;
 
-// Raw slots start inactive. The caller ends every live element before
-// returning the original pointer and count to deallocate.
+// Slots start inactive. End all Advanced lifetimes before returning
+// the original pointer and count. Release ends remaining Basic lifetimes.
 pub fn allocate<T: auto>(count: usize) -> mut T* {
     if (count == 0) {
         return null;
@@ -79,7 +79,8 @@ pub struct [base] Slice<T: auto> {
     }
 }
 
-// Only slots [0, length) are live. Growth invalidates all existing views.
+// The vector owns [0, length). Basic values can stay live in spare
+// slots until reuse or release. Growth invalidates existing views.
 pub struct Vector<T: auto> {
     if1 (!is_relocatable<T>()) {
         @meta::error("Vector cannot hold " + meta::type_name<T>()
@@ -115,9 +116,6 @@ pub struct Vector<T: auto> {
         let next: mut T* = allocate<T>(count);
         for (let mut i: usize = 0; i < self.length; i += 1) {
             init_at(next + i, self.slots[i]);
-            if1 (is_basic<T>()) {
-                drop_at(self.slots + i);
-            }
         }
         deallocate<T>(self.slots, self.capacity);
         self.slots = next;
@@ -140,11 +138,7 @@ pub struct Vector<T: auto> {
             fail("pop from empty vector");
         }
         self.length -= 1;
-        let [result] mut value: T = self.slots[self.length];
-        if1 (is_basic<T>()) {
-            drop_at(self.slots + self.length);
-        }
-        return value;
+        return self.slots[self.length];
     }
 
     fn clear(&mut self) -> void {

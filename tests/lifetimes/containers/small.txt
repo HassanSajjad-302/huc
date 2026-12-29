@@ -1,0 +1,47 @@
+// A vector with room for four items inside.
+union Room {
+    let mut inside: ITEM[4];
+    let mut far: mut ITEM*;
+}
+struct Small {
+    let mut room: Room;
+    let mut count: usize;
+    let mut big: bool;
+    fn init(&mut self) : count = 0, big = false {}
+    fn data(&mut self) -> mut ITEM* {
+        return self.big ? self.room.far : &self.room.inside[0];
+    }
+    fn push(&mut self, mut x: ITEM) -> void {
+        if (!self.big && self.count == 4) {
+            let far: mut ITEM* = ptr_as<mut ITEM*>(c::malloc(64 * size_of<ITEM>()));
+            for (let mut n: usize = 0; n < 4; n += 1) {
+                init_at(far + n, self.room.inside[n]);
+            }
+            self.room.far = far;
+            self.big = true;
+        }
+        init_at(self.data() + self.count, x);
+        self.count += 1;
+    }
+    fn drop(&mut self) -> void {
+        let p: mut ITEM* = self.data();
+        for (let mut n: usize = 0; n < self.count; n += 1) {
+            drop_at(p + n);
+        }
+        if (self.big) {
+            c::free(ptr_as<mut u8*>(p));
+        }
+    }
+}
+fn main() -> i32 {
+    {
+        let mut s: Small = Small();
+        for (let mut n: i32 = 0; n < 7; n += 1) {
+            s.push(ITEM(n));
+        }
+        if (s.data()[5].read() != 5) {
+            return 2;
+        }
+    }
+    return live;
+}

@@ -1,0 +1,64 @@
+From a part to the structure around it, and back.
+
+let mut live: i32 = 0;
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn drop(&mut self) -> void { live += self.n * 0; } }
+struct Pair { let mut a: Item; let mut b: Item; fn [fieldwise] init(&mut self, a: Item, b: Item); fn read(&self) -> i32 { return self.a.n; } }
+struct Outer { let mut pair: Pair; let mut other: Item; fn [fieldwise] init(&mut self, pair: Pair, other: Item); }
+fn f(k: usize, o: mut Outer*) -> i32 {
+    let mut x: Outer = Outer(Pair(Item(1), Item(2)), Item(3));
+    let mut g: Item[2][2] = [[Item(1), Item(2)], [Item(3), Item(4)]];
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept sibling
+let inner: mut Item* = &x.pair.a;
+drop_at(&x.pair);
+sum = ptr_as<mut Outer*>(inner)->other.n;
+x.[active] = false;
+--- accept rebuild_all
+let inner: mut Item* = &x.pair.a;
+drop_at(&x);
+init_at(ptr_as<mut Outer*>(inner), Outer(Pair(Item(1), Item(2)), Item(3)));
+sum = x.pair.read();
+--- accept rebuild_part
+let inner: mut Item* = &x.pair.a;
+drop_at(&x.pair);
+init_at(ptr_as<mut Pair*>(inner), Pair(Item(1), Item(2)));
+sum = x.pair.read();
+--- accept rebuild_outer
+let inner: mut Item* = &x.pair.a;
+drop_at(&x.pair);
+drop_at(&x.other);
+init_at(ptr_as<mut Outer*>(inner), Outer(Pair(Item(1), Item(2)), Item(3)));
+sum = x.pair.read() + x.other.n;
+--- accept pointer_sibling
+let inner: mut Item* = &o->pair.a;
+drop_at(&o->pair);
+sum = ptr_as<mut Outer*>(inner)->other.n;
+--- accept pointer_rebuild
+let inner: mut Item* = &o->pair.a;
+drop_at(o);
+init_at(ptr_as<mut Outer*>(inner), Outer(Pair(Item(1), Item(2)), Item(3)));
+sum = o->pair.read();
+--- accept next_row_cast
+let all: mut Item* = ptr_as<mut Item*>(&g);
+drop_at(&g[1][0]);
+init_at(all + 2, Item(9));
+sum = g[1][0].n;
+--- accept next_field
+drop_at(&x.pair.b);
+init_at(&x.pair.a + 1, Item(9));
+sum = x.pair.b.n;
+--- reject whole
+drop_at(&x.pair); // cause
+sum = x.pair.a.n;  // error
+--- reject row
+drop_at(&g[1]); // cause
+sum = g[1][0].n;  // error
+--- reject same_cast
+let inner: mut Item* = &x.pair.a;
+drop_at(&x.pair); // cause
+sum = ptr_as<mut Item*>(inner)->n;  // error

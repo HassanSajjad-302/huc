@@ -1,0 +1,33 @@
+// Two items in an arena, used again.
+struct Arena {
+    let mut memory: mut u8*;
+    let mut used: usize;
+    fn init(&mut self) : memory = c::malloc(256), used = 0 {}
+    fn take_room(&mut self, size: usize) -> mut u8* {
+        let p: mut u8* = self.memory + self.used;
+        self.used += size;
+        return p;
+    }
+    fn drop(&mut self) -> void {
+        c::free(self.memory);
+    }
+}
+fn main() -> i32 {
+    {
+        let mut a: Arena = Arena();
+        let x: mut ITEM* = ptr_as<mut ITEM*>(a.take_room(size_of<ITEM>()));
+        init_at(x, ITEM(1));
+        let y: mut ITEM* = ptr_as<mut ITEM*>(a.take_room(size_of<ITEM>()));
+        init_at(y, *x);
+        drop_at(y);
+        a.used = 0;
+        let z: mut ITEM* = ptr_as<mut ITEM*>(a.memory);
+        init_at(z, ITEM(3));
+        let r: i32 = z->read() + x->read();
+        drop_at(z);
+        if (r != 6) {
+            return 2;
+        }
+    }
+    return live;
+}

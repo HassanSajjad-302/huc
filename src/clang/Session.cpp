@@ -391,6 +391,7 @@ bool Session::Impl::build(UnitState &u) {
     if (ci.getDiagnostics().hasErrorOccurred() || u.pcm.empty())
         return false;
     file(u.stem + ".pcm", llvm::StringRef(u.pcm.data(), u.pcm.size()));
+    record_linkage(u);
     u.dependency.configuration = configuration_key(ci);
     return true;
 }

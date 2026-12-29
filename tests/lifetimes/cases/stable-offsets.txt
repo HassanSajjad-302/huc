@@ -1,0 +1,18 @@
+A stable pointer still belongs to its array when the same input offset is added and removed.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+fn f(p:mut Item[4]*,i:usize,k:usize)->i32 {
+    let q:mut Item* = &(*p)[k] + i - i;
+    BODY
+}
+
+--- reject missing_whole
+drop_at(p); // cause
+return q->n; // error
+--- accept rebuild_at_same_element
+drop_at(p);
+init_at(&(*p)[k],Item(7));
+return q->n;

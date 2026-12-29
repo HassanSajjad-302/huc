@@ -1,0 +1,39 @@
+// A binary tree.
+struct Tree {
+    let mut key: i32;
+    let mut left: mut Tree*;
+    let mut right: mut Tree*;
+    let mut item: ITEM;
+    fn init(&mut self, key: i32, mut x: ITEM) : key = key, left = null, right = null, item = x {}
+    fn drop(&mut self) -> void;
+}
+fn free_tree(t: mut Tree*) -> void {
+    if (t == null) {
+        return;
+    }
+    drop_at(t);
+    c::free(ptr_as<mut u8*>(t));
+}
+impl Tree {
+    fn drop(&mut self) -> void {
+        free_tree(self.left);
+        free_tree(self.right);
+    }
+}
+fn insert(root: mut (mut Tree*)*, key: i32, mut x: ITEM) -> void {
+    let mut at: mut (mut Tree*)* = root;
+    while (*at != null) {
+        at = key < (*at)->key ? &(*at)->left : &(*at)->right;
+    }
+    let t: mut Tree* = ptr_as<mut Tree*>(c::malloc(size_of<Tree>()));
+    init_at(t, Tree(key, x));
+    *at = t;
+}
+fn main() -> i32 {
+    let mut root: mut Tree* = null;
+    insert(&root, 5, ITEM(1));
+    insert(&root, 3, ITEM(2));
+    insert(&root, 8, ITEM(3));
+    free_tree(root);
+    return live;
+}

@@ -1,0 +1,56 @@
+Assignments to n cannot replace a construction of a after the switch.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct Row { let mut a: Item; let mut n: i32; }
+fn f(r: mut Row*, k: usize) -> void {
+    BODY
+}
+
+--- accept restore-after-switch
+drop_at(&r->a);
+switch (k) {
+    case 0 { r->n = 0; }
+    case 1 { r->n = 1; }
+    case 2 { r->n = 2; }
+    case 3 { r->n = 3; }
+    case 4 { r->n = 4; }
+    case 5 { r->n = 5; }
+    case 6 { r->n = 6; }
+    case 7 { r->n = 7; }
+    case 8 { r->n = 8; }
+    case 9 { r->n = 9; }
+    case 10 { r->n = 10; }
+    case 11 { r->n = 11; }
+    case 12 { r->n = 12; }
+    case 13 { r->n = 13; }
+    case 14 { r->n = 14; }
+    case 15 { r->n = 15; }
+    else { r->n = 100; }
+}
+init_at(&r->a, Item(7));
+drop_at(r);
+--- reject missing-after-switch
+drop_at(&r->a); // cause
+switch (k) {
+    case 0 { r->n = 0; }
+    case 1 { r->n = 1; }
+    case 2 { r->n = 2; }
+    case 3 { r->n = 3; }
+    case 4 { r->n = 4; }
+    case 5 { r->n = 5; }
+    case 6 { r->n = 6; }
+    case 7 { r->n = 7; }
+    case 8 { r->n = 8; }
+    case 9 { r->n = 9; }
+    case 10 { r->n = 10; }
+    case 11 { r->n = 11; }
+    case 12 { r->n = 12; }
+    case 13 { r->n = 13; }
+    case 14 { r->n = 14; }
+    case 15 { r->n = 15; }
+    else { r->n = 100; }
+}
+drop_at(r); // error

@@ -168,12 +168,11 @@ The destination becomes responsible for cleanup. A type marked `[norelocate]`
 or made non-relocatable by an inline component cannot bind from an existing
 value by relocation; that is an error, not an implicit copy. Constructors,
 direct factory results and supported explicit copies still build it in place.
-`drop name;` destroys a local early, and the name is unusable until it is
-assigned again. `name.[active] = false;` cancels a local's cleanup without
-destroying anything, and `name.[active] = true;` tells the compiler that a
-value is there. `[noinit]` on a `let` skips its initialization. A local then
-has no value until its first assignment, and a use before that is a
-compile-time error.
+`drop name;` ends an Advanced local or direct field early. A write to
+`name.[active]` changes its automatic cleanup state without touching
+the object. For Basic values `drop` does nothing and only a mutable
+`[noinit]` local responds to flag writes. A `[noinit]` local starts
+Inactive until the program supplies a value.
 
 Unconsumed temporaries live until their full expression finishes, usually at
 the semicolon. A temporary used by `print(make_text().view())` stays alive
@@ -222,16 +221,15 @@ fn main() -> i32 {
 }
 ```
 
-HUC intentionally permits dangling raw pointers, null dereferences, unchecked
-pointer arithmetic, access to relocated storage through raw pointers, data
-races, and other forms of undefined behavior. Its goal is lower language
-complexity and low runtime cost, not static memory safety. HUC does require
-one compile-time check: a directly tracked local or parameter cannot be used
-where it may be inactive, even if only one branch leaves it inactive. That
-is after a transfer or a `drop`, and before the first assignment of a
-`[noinit]` local. Assigning it a new value makes it usable again. Pointer
-extraction does not update that tracked state; its lifetime and cleanup
-obligations remain the programmer's responsibility.
+HUC checks [direct transfers and lifetime evidence](docs/huc0/huc0-specification.md#612-checked-use-of-relocated-roots)
+in every compilation mode. A move from `box.inner.left` cancels that
+field's cleanup. Its siblings stay usable. Ordinary assignment rebuilds
+the field. Whole-object operations require every tracked part.
+
+A second check rejects operations that provably require an absent
+value. It never changes cleanup. The program remains responsible for
+raw pointers, bounds, synchronization and lifetime violations that
+these checks cannot establish.
 
 ## Value and pointer assignment
 
@@ -273,11 +271,9 @@ leaving it active. The pointee must be live and accessible in either case.
 ### Permissions and cleanup
 
 - Relocating a named Advanced value requires a writable source slot
-  (`mut` before its name). The compiler manages source cleanup for whole
-  locals, parameters, and fresh results. Extraction through `*pointer` uses
-  programmer-managed source cleanup instead. Direct field and element moves
-  (`value.field`, `p->field`, `items[i]`) use the same unchecked extraction
-  rules. They do not cancel cleanup of the old slot or its enclosing object.
+  (`mut` before its name). Locals, parameters, `self` and their direct
+  fields have automatic cleanup state. Moves through `*pointer`,
+  `p->field`, `items[i]` or a union member leave cleanup due.
 - `take place` extracts an Advanced value and constructs `T()` in its old
   slot, so normal source cleanup remains valid. It requires writable access
   and a zero-argument constructor. For Basic values, `take` simply copies:
@@ -297,12 +293,10 @@ leaving it active. The pointee must be live and accessible in either case.
   whole right side, so the new value is built first. A marker in the
   right operand of `&&` or `||` or a value arm of `?:` is an error.
   A test inside the marker still short-circuits normally.
-- A local in the right side of its own Advanced assignment is a
-  compile-time error, outside an `old` operand. Through a pointer, a right
-  side that reads the old value is undefined behavior, with no implicit
-  alias check or fallback. The
-  [default warnings](docs/huc0/diagnostics.md#default-warnings) flag
-  visible dependencies. Basic self-assignment is valid.
+- A direct use of a tracked Advanced destination on its own right
+  side is an error outside an `old` operand. A proven read after
+  destruction through a pointer is also an error. Hidden overlap
+  remains undefined behavior. Basic self-assignment is valid.
 - Replacing a raw pointer never destroys its old pointee. Initialization has
   no old value to clean up. A constructor initializing a local sees the
   local's address. A fresh relocatable argument is handed over at call
@@ -323,11 +317,13 @@ checks slot reconstruction, source cleanup, Basic copies, and assignment order.
 
 ### Manually managed storage
 
-`init_at(pointer, value)` evaluates its pointer, ends any old value in
-the slot without cleanup, then constructs the replacement there. Only an
-operand marked `old` runs before that.
-It returns `void`. `drop_at(pointer)` destroys a live value and its fields
-without freeing the slot's storage.
+`init_at(pointer, value)` runs any `old` operands and then evaluates its
+pointer once. A scalar or plain Basic copy is read before replacement.
+Other initializers build in place after the old lifetime ends. No old
+cleanup runs.
+It returns `void`. `drop_at(pointer)` evaluates its pointer once.
+It destroys a live Advanced value without freeing storage and leaves
+a Basic value unchanged.
 
 Both infer the type from `mut T*`. Neither changes automatic cleanup state
 through aliases. The programmer supplies valid storage and tracks which
@@ -491,7 +487,7 @@ build/glowtide/bin/glowtide
   error, including its code, named arguments, source range and notes.
   The compiler stops at the first error. The diagnostic catalog controls
   warning defaults. `-Wall` also enables optional warnings,
-  `-Wno-old-move` suppresses one warning, and `-Werror` promotes enabled
+  `-Wno-self-address` suppresses one warning, and `-Werror` promotes enabled
   warnings to errors, which are all reported.
 
 For the full list, run `huc --help`. The compiler can also record the C
@@ -544,7 +540,9 @@ processes. GDB needs permission to debug a child process. The tests check
 the language examples, diagnostics and their source lines, compiler pass
 outputs, generated code, ABI behavior, debug information, and editor
 queries. CTest also checks the documentation, TableGen messages and
-library boundaries.
+library boundaries. The [lifetime suite](tests/lifetimes/README.md) adds
+generated tests. Select `-C Nightly -L lifetimes` or `-C Weekly -L lifetimes`
+with CTest.
 
 For a sanitizer build, use the same host Clang for LLVM and HUC. Keep the
 instrumented LLVM build separate so its allocator settings agree with
@@ -598,4 +596,6 @@ programs are inherently faster than optimized C++.
 
 ## License
 
-HUC is available under the [MIT License](LICENSE).
+HUC is available under the [MIT License](LICENSE). LLVM and other
+third-party components retain their
+[own licenses](docs/compiler-architecture.md#152-llvm-and-target-toolchain).

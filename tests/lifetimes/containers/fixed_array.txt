@@ -1,0 +1,62 @@
+// Shifts, a sort and swaps inside a fixed array.
+struct Bag {
+    let mut items: ITEM[3];
+    let mut used: i32;
+    fn init(&mut self) : items = [ITEM(1), ITEM(2), ITEM(3)], used = 0 {}
+    fn reset(&mut self) -> void {
+        drop_at(&self.items);
+        for (let mut n: usize = 0; n < 3; n += 1) {
+            init_at(&self.items[n], ITEM(0));
+        }
+    }
+    fn renew(&mut self, mut x: ITEM) -> void {
+        drop_at(&self.items[0]);
+        init_at(&self.items[0], x);
+    }
+    fn shift(&mut self, mut x: ITEM) -> ITEM {
+        let mut first: ITEM = self.items[0];
+        init_at(&self.items[0], self.items[1]);
+        init_at(&self.items[1], self.items[2]);
+        init_at(&self.items[2], x);
+        return first;
+    }
+    fn shift_loop(&mut self, mut x: ITEM) -> ITEM {
+        let mut first: ITEM = self.items[0];
+        for (let mut n: usize = 0; n < 2; n += 1) {
+            init_at(&self.items[n], self.items[n + 1]);
+        }
+        init_at(&self.items[2], x);
+        return first;
+    }
+    fn sort(&mut self) -> void {
+        for (let mut a: usize = 1; a < 3; a += 1) {
+            let mut x: ITEM = self.items[a];
+            let mut b: usize = a;
+            while (b > 0 && self.items[b - 1].n > x.n) {
+                init_at(&self.items[b], self.items[b - 1]);
+                b -= 1;
+            }
+            init_at(&self.items[b], x);
+        }
+    }
+    fn swap(&mut self, a: usize, b: usize) -> void {
+        let mut x: ITEM = self.items[a];
+        init_at(&self.items[a], self.items[b]);
+        init_at(&self.items[b], x);
+    }
+}
+fn main() -> i32 {
+    {
+        let mut b: Bag = Bag();
+        let mut a: ITEM = b.shift(ITEM(9));
+        let mut d: ITEM = b.shift_loop(ITEM(4));
+        b.sort();
+        b.swap(0, 2);
+        if (a.read() != 1 || d.read() != 2 || b.items[0].read() != 9) {
+            return 2;
+        }
+        b.reset();
+        b.renew(ITEM(5));
+    }
+    return live;
+}

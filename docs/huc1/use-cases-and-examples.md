@@ -62,7 +62,7 @@ The following syntax and behavior describe language rules, not library proposals
   [`meta` namespace](huc1-specification.md#21-bootstrap-boundary) in every HUC1 file;
 - constructors named `init`;
 - `copy` expressions, `copy` and `drop` methods, the `drop` statement, and
-  the active flag of a local, set as `x.[active] = true;` or
+  the active flag of a local or direct field, set as `x.[active] = true;` or
   `x.[active] = false;`;
 - the `[nocopy]` and `[norelocate]` type attributes, and `[fieldwise]` on
   `init` and on `copy`;
@@ -395,7 +395,8 @@ fn run(input_handle: i32, output_handle: i32) -> void {
 Transferring it moves the whole representation and makes the source and all
 its fields inactive. No source bytes are cleared and no source cleanup runs.
 At scope exit, `destination.output` is destroyed before `destination.input`.
-Ordinary transfer out of an individual Advanced field remains prohibited.
+A move from a writable direct Advanced field cancels only that
+field's cleanup. Restore it before passing the whole session onward.
 
 ### 3.5 Explicit deep copy
 
@@ -756,18 +757,15 @@ a `mut T*`, then update their bookkeeping to exclude that inactive slot from
 cleanup. Extraction does not clear the source bytes or change the pointer
 address. The returned value takes responsibility for the resource.
 
-The compiler does not cancel automatic local or field cleanup through pointer
-aliases. Passing `&local` to an extracting function and then letting that
-inactive local receive automatic cleanup is undefined behavior. Direct
-Advanced moves from writable fields and indexed elements have the same
-unchecked meaning as `*(&place)`. Source cleanup stays with the programmer;
-no partial-lifetime tracking is added.
+A move through a pointer or index leaves cleanup due. Rebuild the
+slot with `init_at` or exclude it from the container's live range.
+In contrast, a direct move from `request.body` cancels that field's
+cleanup. `request.body = Buffer();` builds a replacement in place.
 
-Use `init_at(pointer, value)` to initialize an extracted or otherwise
-inactive slot, and `drop_at(pointer)` to destroy a live element without
-freeing its backing storage. Both require `mut T*` and leave container
-bookkeeping to the programmer. Ordinary indirect assignment instead assumes
-a live destination and destroys its old value before replacement.
+`drop_at(pointer)` destroys a live Advanced element without freeing
+storage. For Basic elements it evaluates the pointer once and leaves
+the value live. Both intrinsics require `mut T*` and leave container
+bookkeeping to the program.
 
 `take place` is useful when a source slot must remain live. For an Advanced
 `T`, it extracts the old value and constructs `T()` directly in that slot.
@@ -779,9 +777,8 @@ let packet: Packet = take packets[index]; // needs Packet()
 let address: Packet* = take pointer; // Basic: pointer is unchanged
 ```
 
-A direct field or element move does not refill the source. Use
-`init_at` to restore it, or adjust the container's live range before
-cleanup. Ordinary assignment would destroy the inactive slot first.
+A direct move from an indexed Advanced element cannot be repaired by
+ordinary assignment. It would try to destroy the empty slot.
 See [the standalone extraction and take example](../huc0/examples/take-and-extraction.huc0).
 
 A future custom relocation hook should be considered only if real
@@ -858,9 +855,9 @@ sources. Copied Basic sources need no cleanup. Allocators must
 honor `align_of<T>()`, and `capacity * size_of<T>()` needs an overflow check.
 Zero capacity can use null; avoid pointer arithmetic on it.
 
-For compiler evaluation, `meta::deallocate` requires every slot to be
-inactive. Containers using that API must explicitly end copied Basic source
-lifetimes too; the runtime reuse example above does not do that bookkeeping.
+For compiler evaluation, `meta::deallocate` rejects any live Advanced
+value, even inside byte storage or a union. Release ends the remaining
+Basic lifetimes without invoking cleanup.
 
 See
 [the complete raw-storage contract](../huc0/huc0-specification.md#675-byte-arrays-as-object-storage)
@@ -1003,7 +1000,7 @@ fn run_incorrectly(transfer: bool) -> i32 {
 }
 ```
 
-The checker does not predict condition results or connect separate conditions.
+The automatic state check does not connect separate conditions.
 It considers both outcomes even if other reasoning could prove that
 `transfer` is false. Adding a separate `if (!transfer)` around the read is
 therefore not enough; use the `else` branch of the original `if`, return from
@@ -1143,13 +1140,10 @@ The standard-library API is not settled, but the intended value behavior is:
 - early returns clean up still-active values.
 - buffers and errors use ordinary value semantics.
 
-The illustrative result-extraction methods must manage their initialized
-payload state explicitly. Pointer extraction can transfer a manually managed
-payload, but it does not disable automatic field cleanup. `init_at` and
-`drop_at` provide payload lifetime operations; allocation and representation
-remain library design choices. Direct Advanced field moves have the same
-unchecked cleanup obligation. `take` is an option only when leaving a default
-replacement is appropriate for that result's representation.
+These result-extraction methods must maintain their payload tag.
+Extraction through a pointer leaves cleanup due. For a direct field
+of a borrowed receiver, restore the field before return, or use
+`take` when a default replacement suits the representation.
 
 ## 4. HUC1 control-flow examples
 
@@ -2973,7 +2967,7 @@ struct SmallVector<T: auto, Inline: usize> {
             self.size -= 1;
             drop_at(self.data() + self.size);
         }
-        // heap_values later frees its allocation; inline_values adds no drops.
+        // Basic slots can remain live until reuse or release.
     }
 }
 
@@ -3020,8 +3014,8 @@ This illustrates the design; it is not a finished, safety-checked container:
 - The compact pointer specialization matches capacity four structurally.
   Other capacities use the primary; there is no property-based candidate filter.
 - The general form contains an inline resource-managing spill buffer.
-- Growth transfers live elements into inactive destination slots; Basic source
-  lifetimes are ended explicitly, and Advanced source cleanup is skipped.
+- Growth transfers live elements into fresh slots. Advanced sources
+  move. Basic sources can remain live until reuse or release.
 - Neither form caches pointers into its own inline region, so whole-container
   relocation does not leave an internal pointer aimed at old storage.
 - HUC does not add bounds or dangling-pointer checks.

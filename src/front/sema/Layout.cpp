@@ -167,6 +167,7 @@ void Checker::layout_record(TypeId id) {
         fields.push_back({representation(t.base)});
     else if (t.dynamic)
         fields.push_back({c.scalar(foreign::Kind::Pointer, 8)});
+    t.open = t.fields.empty() && base.open;
     const size_t first = fields.size();
     uint64_t extent = t.base ? base.size : t.dynamic ? 8 : 0;
     for (auto member : t.fields) {
@@ -196,6 +197,11 @@ void Checker::layout_record(TypeId id) {
             return;
         }
         extent = t.is_union ? std::max(extent, ft.size) : extent + ft.size;
+        // As in C, only the end of a structure can have extra storage.
+        const bool tail = t.is_union || member == t.fields.back();
+        t.open |= tail && ft.open;
+        if (!tail && ft.open)
+            p.fixed_member_sizes.emplace(member, ft.size);
         fields.push_back(
             {ft.representation, field.attrs.align, field.attrs.bits, field.name == "_"});
     }

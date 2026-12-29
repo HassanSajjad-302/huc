@@ -54,7 +54,16 @@ SymbolId Checker::register_function(DeclId key, TypeId signature, Attributes att
         auto &s = symbols[prior];
         if (s.kind != SymbolKind::Function || s.module != module || s.definition ||
             (owner && (!impl || decl.forward))) {
-            duplicate(name, prior);
+            // Only an init can have the same name and another signature.
+            syntax::TypeId alias;
+            if (decl.kind == Decl::Constructor)
+                for (size_t i = 1; i < decl.members.size() && !alias; ++i)
+                    alias = target_alias(tree.decls[tree.decls[s.declaration].members[i]].type,
+                                         tree.decls[decl.members[i]].type);
+            auto &message = duplicate(name, prior);
+            if (alias)
+                message.note(D::note_target_alias, tree.types[alias].span,
+                             {tree.types[alias].name.str(), types[p.type_refs[alias.index]].name});
             return {};
         }
         auto mismatch = [&](std::string part) {
@@ -151,6 +160,19 @@ void Checker::check_exports() {
                 return;
             }
         }
+    }
+
+    // Keep declarations distinct for lookup and navigation, but compare
+    // addresses by link name, including C prototypes of HUC exports.
+    auto linked = exports;
+    for (auto &[key, id] : imported) {
+        auto &sym = symbols[id];
+        auto &name = c.decl(sym.foreign).link_name;
+        if (name.empty())
+            continue;
+        sym.link_symbol = linked.try_emplace(name, id).first->second;
+        if (symbols[sym.link_symbol].attrs.exported)
+            sym.weak = false;
     }
 }
 

@@ -1,0 +1,169 @@
+The examples in the specification, the guidelines and the value semantics.
+
+struct Item { let mut n: i32; fn init(&mut self) : n = 0 {} fn init(&mut self, n: i32) : n = n {} fn copy(&self) -> Item { return Item(self.n); } fn drop(&mut self) -> void {} fn read(&self) -> void {} fn size(&self) -> i32 { return self.n; } fn finish(self) -> i32 { return 1; } }
+struct Inner { let mut left: Item; let mut right: Item; fn init(&mut self) {} }
+struct InnerDrop { let mut left: Item; let mut right: Item; fn init(&mut self) {} fn drop(&mut self) -> void {} }
+struct Box { let mut inner: Inner; let mut left: Item; let mut right: Item; let mut count: i32; fn refresh(&mut self) -> void {} fn put(&mut self, x: Item) -> void {} fn absorb(&mut self, x: Box) -> void {} }
+struct Box2 { let mut inner: InnerDrop; let mut left: Item; }
+struct Pair { let mut a: i32; let mut b: i32; fn [fieldwise] init(&mut self, a: i32, b: i32); }
+struct Node { let mut left: Item; let mut right: Item; let mut next: mut Node*; fn init(&mut self) : next = null {} fn refresh(&mut self) -> void {} }
+fn consume(x: Item) -> void {}
+fn consume_inner(x: InnerDrop) -> void {}
+fn count(x: Box) -> i32 { return 1; }
+fn grow(x: Item) -> Item { return Item(x.n + 1); }
+fn both(p: Inner*, x: Item) -> void {}
+fn side(p: Item*, x: Item) -> void {}
+fn look(p: Box*) -> i32 { return 3; }
+fn use(n: i32, x: Item) -> void {}
+fn repair(p: mut Node*) -> void {}
+fn eat(x: Item) -> void {}
+fn make() -> Item { return Item(9); }
+let mut saved: mut Item*;
+let mut log_file: Item;
+fn f(mut box: Box, mut box2: Box2, mut x: Item, p: mut Item*, q: mut Node*, mut n: i32, mut pr: Pair, mut xs: Item[2], whole: bool, part: bool, i: usize, j: usize) -> void {
+    BODY
+}
+fn main() -> i32 { return 0; }
+
+--- accept example_1
+let first: Item = box.inner.left;
+box.inner.right.read();
+box.inner.left = Item(42);
+box.refresh();
+--- reject example_2 err-partial-object
+let first: Item = box.inner.left;
+box.refresh();  // error
+--- cleanup example_3 err-partial-object
+if (whole) {
+    consume_inner(box2.inner);
+}  else if (part) {
+    consume(box2.inner.left);
+}
+--- accept example_4
+if (whole) {
+    consume_inner(box2.inner);
+}
+--- reject example_5 err-receiver-moved
+box.put(box.left);  // error
+--- reject example_6 err-argument-address
+both(&box.inner, box.inner.left);  // error
+--- accept example_7
+side(&box.right, box.left);
+--- accept example_8
+use(look(&box), box.left);
+--- reject example_9 err-inactive-root
+drop x;
+drop x;  // error
+--- reject example_10
+drop_at(&x); // cause
+x = Item(1);  // error
+--- reject example_11
+drop_at(p); // cause
+drop_at(p);  // error
+--- accept example_12
+drop_at(p);
+init_at(p, Item(0));
+drop_at(p);
+--- accept example_13
+drop_at(&x);
+if (true) {
+    x.[active] = false;
+}
+--- reject example_14 err-destination-root
+box.count = count(box);  // error
+--- reject example_15
+let t: Item = q->left; // cause
+q->refresh();  // error
+--- accept example_16
+let t: Item = q->left;
+repair(q);
+q->refresh();
+--- accept example_17
+saved = &q->left;
+eat(q->left);
+q->refresh();
+--- accept example_18
+box.left = grow(old box.left);
+--- reject example_19
+q->left = grow(old q->left);  // error cause
+--- accept example_20
+init_at(&q->left, grow(old q->left));
+--- reject example_21
+q->left = Item(q->left.size());  // error cause
+--- reject example_22 err-inactive-root
+box.left = Item(box.left.size());  // error
+--- accept example_23
+box.left = Item(old box.left.size());
+--- accept example_24
+let body: Item = box.inner.left;
+box.inner.right.read();
+box.inner.left = Item();
+--- accept example_25
+box.left.finish();
+box.left = Item(2);
+--- accept example_26
+q->left.finish();
+q->left = Item(2);
+--- reject example_27 err-inactive-root
+x = x;  // error
+--- reject example_28 err-inactive-root
+x = take x;  // error
+--- reject example_29
+*p = take *p;  // error cause
+--- reject example_30
+*q = take *q->next;  // error cause
+--- accept example_31
+init_at(&n, n + 1);
+--- accept example_32
+init_at(&pr, pr);
+--- reject example_33
+init_at(&pr, Pair(pr.b, pr.a));  // error cause
+--- accept example_34
+init_at(&pr, (old Pair(pr.b, pr.a)));
+--- accept example_35
+init_at(&pr, Pair(7, pr.a));
+--- reject example_36
+init_at(&x, Item(x.n));  // error cause
+--- accept example_37
+init_at(&x, Item(old x.n));
+--- reject example_38
+drop_at(&x); // cause
+drop x;  // error
+--- reject example_39
+drop_at(&x); // cause
+x.[active] = true;
+drop x;  // error
+--- accept example_40
+let slot: mut Item* = &box.left;
+drop box.left;
+init_at(slot, Item(42));
+box.left.[active] = true;
+--- accept example_41
+drop box.inner.left;
+box.inner.left = Item(3);
+--- accept example_42
+drop n;
+n += 1;
+--- accept example_43
+box.left = grow(old whole ? box.left : make());
+--- accept example_44
+let extracted: Item = box.left;
+box.right.read();
+box.left = Item(1);
+--- accept example_45
+xs[i] = copy xs[j];
+--- reject example_46
+xs[i] = copy xs[i];  // error cause
+--- reject example_47
+*p = Item((*p).n);  // error cause
+--- accept example_48
+let t: Item = log_file;
+init_at(&log_file, Item(3));
+--- reject example_49
+let t: Item = log_file; // cause
+log_file = Item(3);  // error
+--- reject example_50
+let file: Item = Inner().left;  // error cause
+--- accept example_51
+let file: Item = take box.left;
+box.refresh();

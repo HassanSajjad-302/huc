@@ -1,4 +1,6 @@
 #include "support/Fixture.h"
+#include <tuple>
+#include <type_traits>
 
 using namespace huc;
 using test::Fixture;
@@ -47,13 +49,19 @@ TEST(check_literals) {
     Fixture("let x:u8=8 / 0;").expect(D::err_literal_division);
 }
 TEST(check_literal_kind) {
-    Fixture integer("let x: f32 = 1;");
-    integer.expect(D::err_literal_kind);
-    CHECK(integer.diags.all().front().message() == "cannot use this integer literal as 'f32'");
+    for (std::string number : {"1", "-1", "1 + 2", "(old 1)", "(old 1u8)", "-128i8"}) {
+        Fixture integer("let x: f32 = " + number + ";");
+        integer.expect(D::err_literal_kind);
+        CHECK(integer.diags.all().front().message() == "cannot use this integer literal as 'f32'");
+    }
 
-    Fixture floating("let y: i32 = 1.0;");
-    floating.expect(D::err_literal_kind);
-    CHECK(floating.diags.all().front().message() == "cannot use this floating literal as 'i32'");
+    for (std::string number : {"1.0", "-1.0", "(old 1.0)", "+(old -1.0f32)"}) {
+        Fixture floating("let y: i32 = " + number + ";");
+        floating.expect(D::err_literal_kind);
+        CHECK(floating.diags.all().front().message() ==
+              "cannot use this floating literal as 'i32'");
+    }
+    Fixture("fn f(v:f32)->i32{return -(old v);}").expect(D::err_type_mismatch);
 }
 TEST(check_guarded_old) {
     Fixture("fn f(p:i32*) -> bool { return false && (old *p != 0); }").expect(D::err_guarded_old);
@@ -147,6 +155,62 @@ struct Visitor {
     Fixture(defs + "let g:Reader=ptr_as<Reader>(Shape::area);").expect(D::err_abstract_call);
     Fixture(defs + "let a:Slot=Shape::width; let g:Reader=ptr_as<Reader>(a);")
         .expect(D::err_pointer_cast);
+}
+
+// Rank every pair of pointer parameters over three levels, alone and beside
+// a number. The host compiler's overload resolution supplies the answers.
+namespace {
+struct Window {};
+struct Dial : Window {};
+struct Deep : Dial {};
+using Pointers = std::tuple<const Deep *, Deep *, const Dial *, Dial *, const Window *, Window *>;
+const std::string spelled[] = {"Deep*",     "mut Deep*", "Dial*",
+                               "mut Dial*", "Window*",   "mut Window*"};
+const std::string levels = "struct [base] Window{} struct [base] Dial:Window{} struct Deep:Dial{} ";
+
+template <class A, class M, class B, class N> struct Pick {
+    int which;
+    Pick(A, M) : which(1) {}
+    Pick(B, N) : which(2) {}
+};
+template <size_t Case> void compare_choice() {
+    constexpr size_t from = Case % 2, a = Case / 2 % 6, b = Case / 12 % 6, second = Case / 72;
+    if constexpr (a != b || second) {
+        using P = std::tuple_element_t<from, Pointers>;
+        using A = std::tuple_element_t<a, Pointers>;
+        using B = std::tuple_element_t<b, Pointers>;
+        using Host = Pick<A, std::conditional_t<second == 1, long, int>, B,
+                          std::conditional_t<second == 2, long, int>>;
+        auto init = [&](size_t pointer, bool wide) {
+            std::string number = !second ? "" : wide ? ",n:i64" : ",n:i32";
+            return "fn init(&mut self,p:" + spelled[pointer] + number + "){} ";
+        };
+        Fixture f(levels + "struct Pick{" + init(a, second == 1) + init(b, second == 2) +
+                  "} fn f(p:" + spelled[from] + ")->Pick{return Pick(p" + (second ? ",1i32" : "") +
+                  ");}");
+        if constexpr (std::is_constructible_v<Host, P, int>) {
+            f.valid();
+            for (auto &e : f.program.exprs)
+                if (e.op == front::Op::Construct)
+                    CHECK(e.symbol ==
+                          f.program.types[e.type].constructors.at(Host(P{}, 1).which - 1));
+        } else
+            f.expect(std::is_convertible_v<P, A> || std::is_convertible_v<P, B>
+                         ? D::err_ambiguous_call
+                         : D::err_no_match);
+    }
+}
+template <size_t... Case> void compare_choices(std::index_sequence<Case...>) {
+    (compare_choice<Case>(), ...);
+}
+} // namespace
+TEST(pointer_overloads) {
+    compare_choices(std::make_index_sequence<2 * 6 * 6 * 3>());
+    // A bare null prefers no pointer. A typed one has the type of a pointer.
+    const std::string pick = levels + "struct Pick{fn init(&mut self,p:Dial*){} "
+                                      "fn init(&mut self,p:Window*){}} fn f()->Pick{return ";
+    Fixture(pick + "Pick(null);}").expect(D::err_ambiguous_call);
+    Fixture(pick + "Pick(as<Dial*>(null));}").valid();
 }
 
 TEST(check_path_specific_notes) {

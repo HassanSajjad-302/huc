@@ -1,0 +1,142 @@
+module negative.exact_numbers;
+
+struct Byte { fn init(&mut self, n: u8) {} }
+struct Small {
+    fn init(&mut self, n: u8) {}
+    fn init(&mut self, n: u16) {}
+}
+struct Flip {
+    fn init(&mut self, n: i32) {}
+    fn init(&mut self, n: u8) {}
+}
+struct Signed {
+    fn init(&mut self, n: i8) {}
+    fn init(&mut self, n: i32) {}
+}
+struct Pair {
+    fn init(&mut self, a: i64, b: i64) {}
+    fn init(&mut self, a: u64, b: i32) {}
+}
+struct List {
+    fn init(&mut self, n: u8[2]) {}
+    fn init(&mut self, n: u16[2]) {}
+}
+
+fn signed_limits(x: i16) -> void {
+    let a: i8 = 128i8;                      //~ err-literal-range
+    let b: i8 = -129i8;                     //~ err-literal-range
+    let c: i8 = 0i8 - 128i8;                //~ err-literal-range
+    let d: i8 = -(128i8 + 0i8);             //~ err-literal-range
+    let e: u8 = -256u8;                     //~ err-literal-range
+    let f: i64 = -9223372036854775809i64;   //~ err-literal-range
+    let g: isize = 9223372036854775808isize; //~ err-literal-range
+    switch (x) {
+        case -128i8, 127i8 {}
+        case -128 {}                        //~ err-duplicate-case
+        case -129i8 {}                      //~ err-literal-range
+        else {}
+    }
+}
+enum Delta : i16 {
+    low = -128i8,
+    same = -128,                            //~ err-enum-value
+    under = -129i8,                         //~ err-literal-range
+}
+
+fn shift_counts(x: u8, mut y: u8, yes: bool) -> void {
+    x << ~0;                                //~ err-literal-shift
+    x << (1 | 8);                           //~ err-literal-shift
+    x << (1 << 64);                         //~ err-literal-shift
+    x << (old 8);                           //~ err-literal-shift
+    y >>= (old ~0);                         //~ err-literal-shift
+    x >> 8;                                 //~ err-literal-shift
+    y <<= 8;                                //~ err-literal-shift
+    y >>= -1;                               //~ err-literal-shift
+    0i32 << 32;                             //~ err-literal-shift
+    1 << 128;                               //~ err-literal-shift
+    1 >> 128;                               //~ err-literal-shift
+    1 << -1;                                //~ err-literal-shift
+    1 << (1 << 64);                         //~ err-literal-shift
+    yes ? 1 : 1 << 128;                     //~ err-literal-shift
+    false && 1 << 128 == 0;                 //~ err-literal-shift
+    Small(1 << 128);                        //~ err-literal-shift
+    Flip(~0 << ~0);                         //~ err-literal-shift
+    List([1 << 64, 1 >> 128]);              //~ err-literal-shift
+    Pair(1 << 80, x << ~0);                 //~ err-literal-shift
+}
+
+fn divisors() -> void {
+    let a: i32 = 4 / (1 & 0);               //~ err-literal-division
+    let b: i32 = 1 / (~0 + 1);              //~ err-literal-division
+    let c: i32 = true ? 1 : 4 % (1 & 0);    //~ err-literal-division
+    let d: i32 = true ? 1 : 1 / (~0 + 1);   //~ err-literal-division
+    1 / (~0 + 1) == 1;                      //~ err-literal-division
+    Flip(4 / (1 & 0));                      //~ err-literal-division
+    List([70000, 4 / (1 & 0)]);             //~ err-literal-division
+    Signed(1 / (~0 + 1));                   //~ err-no-match
+    // A count has no unsigned context, even inside an overloaded call.
+    let e: u64 = 2 / (1 << (1 / (~0 + 1))); //~ err-literal-division
+    Small(1 << (1 / (~0 + 1)));             //~ err-literal-division
+    Small((true ? 1 : 2) << (1 / (~0 + 1))); //~ err-literal-division
+    Pair(1 << 80, (true ? 1 : 2) << (4 / (1 & 0))); //~ err-literal-division
+    Pair(1 << 80, (4 / (1 & 0) == 0) ? 1 : 2); //~ err-literal-division
+}
+
+fn typed_divisors(x: i32, mut y: u8, yes: bool) -> void {
+    x / 0;                                  //~ err-literal-division
+    x % (1 - 1);                            //~ err-literal-division
+    x / (~0 + 1);                           //~ err-literal-division
+    y / (~0 - 255);                         //~ err-literal-division
+    y /= 0;                                 //~ err-literal-division
+    y %= ~0 - 255;                          //~ err-literal-division
+    x / (old 0);                            //~ err-literal-division
+    x % ((old 1) - 1);                      //~ err-literal-division
+    y /= (old ~0 - 255);                    //~ err-literal-division
+    false && x / (old 1) == 0;              //~ err-guarded-old
+    1 << x / 0;                             //~ err-literal-division
+    false && x / 0 == 1;                    //~ err-literal-division
+    (yes ? 1 : 2) / 0;                      //~ err-literal-division
+    Small((yes ? 1 : 2) / 0);               //~ err-literal-division
+    Small((yes ? 1 : 2) / (old 0));         //~ err-literal-division
+    Byte((yes ? 1 : 2) / (~0 - 255));       //~ err-literal-division
+    // Inferring u64 preserves the zero computed without a destination.
+    (yes ? 1 << 63 : 2) / (~0 + 1);         //~ err-literal-division
+    (yes ? 1 << 63 : 2) % (~0 + 1);         //~ err-literal-division
+    // An explicit u64 destination gives the complement a width instead.
+    let bad: u64 = (yes ? 8 : 4) / (1 - (~0 >> 63)); //~ err-literal-division
+}
+
+fn ranges(x: f64) -> void {
+    let a: i32 = 1 << 31;                   //~ err-literal-range
+    let b: i32 = 0xff << 24;                //~ err-literal-range
+    let c: u8 = 1 << 8;                     //~ err-literal-range
+    let d: u8 = ~0 << 4;                    //~ err-literal-range
+    let e: u8 = ~(1 << 8);                  //~ err-literal-range
+    let f: u64 = 1 << 64;                   //~ err-literal-range
+    let g: i32 = false ? 1 << 31 : 0;       //~ err-literal-range
+    let mut h: i32 = 0;
+    h |= 1 << 31;                           //~ err-literal-range
+    as<f64>(1 << 64);                       //~ err-literal-range
+    x < (1 << 64);                          //~ err-literal-range
+    Byte(1 << 16);                          //~ err-literal-range
+    let i: u8 = (1u8 << 8) - 1;             //~ err-literal-shift
+}
+
+fn choices(yes: bool) -> void {
+    Small((1 << 8) - 1);                    //~ err-ambiguous-call
+    Small(255);                             //~ err-ambiguous-call
+    Pair(2147483648 | 0, 1);                //~ err-ambiguous-call
+    Small(1 << 16);                         //~ err-no-match
+    Small(~(1 << 16));                      //~ err-no-match
+    Small(yes ? 1 : 1 << 16);               //~ err-no-match
+    Flip(1 / (~0 + 1) + (1 << 8));          //~ err-no-match
+    List([1, 1 << 16]);                     //~ err-no-match
+    as<i64>(yes ? -1 : 1 << 63);            //~ err-common-type
+}
+
+let a: i32 = as<i32>(-128i8 % -1i8);        //~ err-constant-operation
+let b: i32 = as<i32>(-(-128i8));            //~ err-constant-operation
+let c: i32 = as<i32>(1u8 << 8u8);           //~ err-constant-operation
+let d: i32 = true ? 1 : as<i32>(-128i8 % -1i8);
+let e: i32 = as<i32>(-128i8 % -1i16);
+let f: i32 = true ? 1 : 1 << 31;            //~ err-literal-range

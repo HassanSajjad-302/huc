@@ -1,4 +1,5 @@
 #include "front/sema/Checker.h"
+#include <array>
 
 namespace huc::front {
 using syntax::Expr;
@@ -8,6 +9,15 @@ TypeId Checker::unary(ExprId id, TypeId expected) {
     auto &h = p.expr(id);
     auto arg = e.args.front();
     auto &op = e.op.text;
+    if (negative_literal(id)) {
+        auto n = syntax::parse_number(tree.exprs[arg].op.text);
+        auto t = types.named(n.suffix);
+        auto value = Integer(n.digits, n.base).negate();
+        if (!value.fits(types[t].size * 8, true))
+            d.report(D::err_literal_range, e.span, {value.str(), types[t].name});
+        mark_exact(id, t, value.low_bits());
+        return t;
+    }
     auto t = expression(arg, op == "&" || op == "*" || op == "!" ? TypeId{} : expected);
     auto &v = p.expr(arg);
     auto &ty = types[t];
@@ -62,42 +72,42 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
     auto lhs = e.args[0], rhs = e.args[1];
     auto &op = e.op.text;
     h.op = Op::Binary;
-    if (op == "&&" || op == "||") {
+    if (e.short_circuit_binary()) {
         condition(lhs);
         condition(rhs);
         return bool_type;
     }
-    int order = syntax::precedence(op);
-    bool compare = order == 8 || order == 9;
-    bool shift = order == 10;
+    const bool compare = e.comparison(), shift = e.shift();
+    const bool equality = op == "==" || op == "!=";
     auto left_hint = hint(lhs), right_hint = hint(rhs);
     auto context = compare ? TypeId{} : expected;
+    if (!context && !compare && !shift && !left_hint && !right_hint)
+        context = default_type(e.args, UseDefault::Bind);
+    std::optional<Integer> numbers[2];
     auto infer = [&](ExprId id, TypeId hint, TypeId other) {
         if (hint)
             return expression(id);
-        if (other && types[other].numeric()) {
-            if (compare && types[other].kind == Kind::Integer) {
-                if (auto v = exact(id);
-                    v && !v->fits(types[other].size * 8, types[other].is_signed))
-                    return expression(id);
-            }
-            return expression(id, other);
+        if (compare && literal_only(id)) {
+            auto &number = numbers[id == rhs] = compared(id, other);
+            return number ? p.expr(id).type : error_type;
         }
-        return expression(id, other && compare ? other : context);
+        return expression(id, other && (compare || types[other].numeric()) ? other : context);
     };
-    // The literal null has no type. A name beside it takes the default
-    // slot type first, which then supplies the type of the null.
-    auto is_null = [&](ExprId id) {
+    // The literal null has no type, and `~` takes that of the other operand.
+    // So an operand beside them gets its default type first.
+    auto open = [&](ExprId id) {
         auto &node = tree.exprs[id];
-        return node.kind == Expr::Literal && node.op.text == "null";
+        return literal_only(id) || (node.kind == Expr::Literal && node.op.text == "null");
     };
     if (compare && !left_hint && !right_hint) {
-        if (is_null(lhs) && !is_null(rhs))
+        if (open(lhs) && !open(rhs))
             right_hint = expression(rhs);
-        if (is_null(rhs) && !is_null(lhs))
+        if (open(rhs) && !open(lhs))
             left_hint = expression(lhs);
     }
     auto l = shift ? expression(lhs, context) : infer(lhs, left_hint, right_hint);
+    if (shift)
+        check_shift(rhs, l);
     auto r = shift ? expression(rhs) : infer(rhs, right_hint, left_hint);
     auto &lt = types[l], &rt = types[r];
     if (l == error_type || r == error_type)
@@ -106,12 +116,27 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
         return never_type;
     check_read(lhs);
     check_read(rhs);
-    if (lt.numeric() && rt.numeric()) {
-        if (shift && lt.kind == Kind::Integer && rt.kind == Kind::Integer) {
-            if (auto k = exact(rhs); k && (!k->fits(32, false) || k->low_bits() >= 8 * lt.size))
-                d.report(D::err_literal_shift, where(rhs), {k->str(), lt.name});
-            return l;
+    auto outside = [](const std::optional<Integer> &number, const Type &other) {
+        return number && other.kind == Kind::Integer &&
+               !number->fits(other.size * 8, other.is_signed);
+    };
+    if (!l || !r || outside(numbers[0], rt) || outside(numbers[1], lt)) {
+        // The number lies beyond every value of the other operand, so its
+        // sign already decides.
+        auto wide = l ? 1 : 0;
+        if (auto other = l ? l : r; other && types[other].kind != Kind::Integer) {
+            d.report(D::err_literal_range, where(e.args[wide]), {numbers[wide]->str(), "u64"});
+            return error_type;
         }
+        Integer other("0");
+        h.constant = true;
+        h.bits =
+            holds(op, (numbers[0] ? *numbers[0] : other).compare(numbers[1] ? *numbers[1] : other));
+        return bool_type;
+    }
+    if (lt.numeric() && rt.numeric()) {
+        if (shift && lt.kind == Kind::Integer && rt.kind == Kind::Integer)
+            return l;
         if (compare && lt.kind == Kind::Integer && rt.kind == Kind::Integer)
             return bool_type;
         auto common = types.common(l, r);
@@ -121,6 +146,7 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
         }
         if (lt.kind == Kind::Integer || compare || op == "+" || op == "-" || op == "*" ||
             op == "/") {
+            check_divisor(id, r);
             convert(lhs, common);
             convert(rhs, common);
             return compare ? bool_type : common;
@@ -136,7 +162,7 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
     }
     if (lt.pointer() && rt.pointer() && lt.element == rt.element && op == "-") {
         require_object(lt.element, e.span, "pointer subtraction", true);
-        return builtin(Builtin::ISize);
+        return isize_type;
     }
     if (compare && (lt.kind == Kind::Enum || rt.kind == Kind::Enum)) {
         if (l != r)
@@ -144,10 +170,10 @@ TypeId Checker::binary(ExprId id, TypeId expected) {
         return bool_type;
     }
     if (compare) {
-        if (lt.pointer() && rt.pointer() && (order == 8 || lt.element == rt.element) &&
+        if (lt.pointer() && rt.pointer() && (equality || lt.element == rt.element) &&
             types.common(l, r) != error_type)
             return bool_type;
-        if (order == 8 && l == r && (lt.kind == Kind::Bool || lt.callable()))
+        if (equality && l == r && (lt.kind == Kind::Bool || lt.callable()))
             return bool_type;
         if (lt.callable() || rt.callable()) {
             d.report(D::err_function_comparison, e.op.span, {lt.name, rt.name, op});
@@ -166,6 +192,8 @@ TypeId Checker::conditional(ExprId id, TypeId expected) {
     requirements[left.index] = requirements[right.index] = requirements[id.index];
     auto a = hint(left), b = hint(right);
     auto target = a && a != never_type ? a : b && b != never_type ? b : expected;
+    if (!target && !a && !b)
+        target = default_type(std::array{left, right}, UseDefault::Bind);
     auto l = expression(left, target), r = expression(right, target);
     auto common = types.common(l, r);
     if (common == error_type) {
@@ -190,11 +218,7 @@ TypeId Checker::assignment(ExprId id) {
     if (left.kind == Expr::Active) {
         h.op = Op::SetActive;
         auto target = left.args.front();
-        expression(target);
-        auto root = p.expr(target).root;
-        h.symbol = root;
-        if (!root || tree.exprs[target].kind != Expr::Symbol || !symbols[root].mut)
-            d.report(D::err_active_target, left.span);
+        h.symbol = lifetime_target(target, D::err_active_target);
         if (id != active_statement || op != "=" || left.op.text != "active" ||
             right.kind != Expr::Literal || right.literal != syntax::TokenKind::Keyword ||
             (right.op.text != "true" && right.op.text != "false") || right.parenthesized)
@@ -215,7 +239,10 @@ TypeId Checker::assignment(ExprId id) {
     if (op == "=") {
         transfer(rhs, t);
     } else {
-        auto rhs_type = expression(rhs, types[t].numeric() ? t : TypeId{});
+        const bool shift = op == "<<=" || op == ">>=";
+        if (shift)
+            check_shift(rhs, t);
+        auto rhs_type = expression(rhs, types[t].numeric() && !shift ? t : TypeId{});
         if (t == error_type || rhs_type == error_type)
             return error_type;
         if (types[t].pointer() && (op == "+=" || op == "-=") &&
@@ -224,15 +251,14 @@ TypeId Checker::assignment(ExprId id) {
         } else if (!types[t].numeric() || (types[t].kind == Kind::Float && op != "+=" &&
                                            op != "-=" && op != "*=" && op != "/=")) {
             d.report(D::err_operator, e.op.span, {op, types[t].name});
-        } else if (op == "<<=" || op == ">>=") {
+        } else if (shift) {
             if (types[rhs_type].kind != Kind::Integer)
                 d.report(D::err_operator, e.op.span,
                          {op, types[t].name + " and " + types[rhs_type].name});
-            if (auto k = exact(rhs);
-                k && (!k->fits(32, false) || k->low_bits() >= 8 * types[t].size))
-                d.report(D::err_literal_shift, where(rhs), {k->str(), types[t].name});
-        } else
+        } else {
             convert(rhs, t);
+            check_divisor(id, rhs_type);
+        }
     }
     return types[t].advanced ? void_type : t;
 }
@@ -303,7 +329,7 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
             if (tree.exprs[operand].kind == Expr::Old)
                 operand = tree.exprs[operand].args[0];
             auto &node = tree.exprs[operand];
-            if (node.kind == Expr::Literal ||
+            if (literal_only(operand) || node.kind == Expr::Literal ||
                 (node.kind == Expr::Unary && node.op.text == "-" &&
                  tree.exprs[node.args.front()].kind == Expr::Literal)) {
                 auto n = literal_value(operand);

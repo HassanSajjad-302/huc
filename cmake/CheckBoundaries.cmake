@@ -15,10 +15,12 @@ function(check_includes root forbidden)
     endforeach()
 endfunction()
 
-check_includes(include/huc "llvm/|clang/|front/|analysis/|huc0/|driver/")
+# Public and private headers may use LLVM. Keep Clang and HUC implementation
+# headers behind their respective library interfaces.
+check_includes(include/huc "clang/|front/|analysis/|huc0/|driver/")
 check_includes(src/common "clang/|huc/(clang|front|huc0|analysis)/|front/|huc0/|analysis/|driver/")
 check_includes(src/clang "huc/(front|analysis|huc0)/|front/|analysis/|huc0/|driver/")
-check_includes(src/front "llvm/|clang/|huc/(analysis|huc0)/|analysis/|huc0/|driver/")
-check_includes(src/analysis "llvm/|clang/|huc/huc0/|huc0/|driver/")
+check_includes(src/front "clang/|huc/(analysis|huc0)/|analysis/|huc0/|driver/")
+check_includes(src/analysis "clang/|huc/huc0/|huc0/|driver/")
 check_includes(src/huc0 "clang/|driver/")
-check_includes(src/driver "llvm/|clang/|front/|analysis/|huc0/")
+check_includes(src/driver "clang/|front/|analysis/|huc0/")

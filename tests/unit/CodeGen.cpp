@@ -91,6 +91,20 @@ TEST(fieldwise_init_calls) {
     CHECK(called("Ordinary::init.0"));
 }
 
+TEST(init_at_basic_copy_no_array_temporary) {
+    test::Program p(OptimizationLevel::O0);
+    p.request.require_entry = false;
+    p.source(R"(module snapshots;
+pub fn [callconv(c), export] replace(p:mut u8[1048576]*, src:u8[1048576]*) -> void {
+    init_at(p, *src);
+})");
+    auto result = p.compile();
+    auto ir = test::read(*result.find(ArtifactKind::IR));
+    CHECK(ir.find("alloca [1048576 x i8]") == ir.npos);
+    auto copy = ir.find("call void @llvm.memmove");
+    CHECK(copy != ir.npos);
+    CHECK(ir.find("call void @llvm.memmove", copy + 1) == ir.npos);
+}
 TEST(native_abi) {
     test::Program p(OptimizationLevel::O0);
     p.request.root = HUC_TEST_ROOT "/tests/execute/aggregate-abi.huc0";
@@ -353,6 +367,32 @@ TEST(native_abi_cleanup) {
     };
     check_cleanup(handles, "pass_box", "use_box", "@int_free(");
     check_cleanup(buffers, "existing", "consume", "@buffer_free(");
+}
+TEST(weak_c_references) {
+    // The C units may disagree in either order. Only the app refers to
+    // the data from HUC. The side unit also reads it in a C body.
+    auto declarations = [](bool weak) {
+        const std::string attr = weak ? " __attribute__((weak))" : "";
+        return "int hook(void)" + attr + "; extern int value" + attr + ";";
+    };
+    for (bool app_weak : {false, true})
+        for (bool side_weak : {false, true}) {
+            test::Program p(OptimizationLevel::O0);
+            p.source("module app; import side; extern \"C\" {" + declarations(app_weak) +
+                     "} fn main() -> i32 { return c::hook != null && &c::value != null ? "
+                     "c::value + side::call() : 0; }");
+            p.request.overlays[p.tmp.path / "side.huc0"] =
+                "module side; extern \"C\" {" + declarations(side_weak) +
+                "int read_value(void) { return value; } } pub fn call() -> i32 { return c::hook(); "
+                "}";
+            CompiledIR module(p.compile());
+            bool optional = app_weak && side_weak;
+            CHECK(module.get("hook").hasExternalWeakLinkage() == optional);
+            auto *value = module.module->getNamedGlobal("value");
+            CHECK(value && value->hasExternalWeakLinkage() == optional);
+            if (optional)
+                CHECK(p.run().empty());
+        }
 }
 TEST(native_abi_result_placement) {
     test::Program p(OptimizationLevel::O2);

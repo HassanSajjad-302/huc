@@ -68,8 +68,8 @@ pub fn error<>(message: Text) -> never;
 // Show a message of the build, and go on.
 pub fn log<>(message: Text) -> void;
 
-// The compiler's memory. The slots start inactive. End every live element
-// before returning the original pointer and count to deallocate. Memory
-// that is never returned is an error.
+// Slots start inactive. Transfer or destroy every live Advanced value
+// before deallocation, including payloads in bytes or unions. Release
+// ends Basic lifetimes. Return the original pointer and count exactly once.
 pub fn allocate<T: auto>(count: usize) -> mut T*;
 pub fn deallocate<T: auto>(slots: mut T*, count: usize) -> void;

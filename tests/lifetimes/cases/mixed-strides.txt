@@ -1,0 +1,21 @@
+The three enclosing strides are 12, 32 and 68 bytes. Only the middle one is a power of two.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct Row { let mut a: Item; let mut b: Item; let mut n: i32; }
+struct Strip { let mut rows: Row[2]; let mut pad: i32[2]; }
+struct Sheet { let mut strips: Strip[2]; let mut tag: i32; }
+fn f(all: mut Sheet[2]*, i: usize, j: usize, k: usize) -> i32 {
+    BODY
+}
+
+--- reject different-field-at-inner-level
+drop_at(&(*all)[0].strips[0].rows[0].a); // cause
+(*all)[i].strips[j].rows[k].n = 2;
+return (*all)[0].strips[0].rows[0].a.n; // error
+--- accept repair-at-inner-level
+drop_at(&(*all)[0].strips[0].rows[0].a);
+init_at(&(*all)[i].strips[j].rows[k].a, Item(2));
+return (*all)[0].strips[0].rows[0].a.n;

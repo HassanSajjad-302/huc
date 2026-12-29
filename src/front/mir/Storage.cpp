@@ -5,6 +5,33 @@ namespace huc::mir {
 using front::Kind;
 using front::Op;
 
+// A field declaration, unlike a source expression or byte offset, is
+// unambiguous across repeated projections. The base has its own level.
+PlaceId Body::part(const Program &p, PlaceId owner, SymbolId field, Span site) {
+    if (field)
+        while (places[owner].type != p.symbols[field].owner)
+            owner = part(p, owner, {}, site);
+    auto &id = parts[owner][field];
+    if (id)
+        return id;
+    auto &parent = places[owner];
+    auto type = field ? p.symbols[field].type : p.types[parent.type].base;
+    auto align = std::min(parent.align, p.types[type].align);
+    id = places.add({type, Storage::Projection, site, field, align});
+    places[id].parent = owner;
+    places[id].is_volatile = parent.is_volatile || (field && p.symbols[field].volatile_);
+    return id;
+}
+
+std::string Body::name(const Program &p, PlaceId slot) const {
+    auto &s = places[slot];
+    if (s.parent) {
+        auto prefix = name(p, s.parent);
+        return s.symbol ? prefix + "." + p.symbols[s.symbol].name : prefix;
+    }
+    return s.symbol ? p.symbols[s.symbol].name : "temporary";
+}
+
 PlaceId Builder::variable(SymbolId id, Span where) {
     if (auto it = body.bindings.find(id); it != body.bindings.end())
         return it->second;
@@ -47,14 +74,16 @@ PlaceId Builder::field(PlaceId base, SymbolId member, Span site) {
     slot.is_volatile |= s.volatile_;
     return id;
 }
-PlaceId Builder::indexed(PlaceId base, PlaceId n, Span site, bool ptr) {
+PlaceId Builder::indexed(PlaceId base, PlaceId n, Span site, bool ptr, ExprId subscript) {
     auto element = types[type(base)].element;
     auto id = add(element, Storage::Projection, site);
     if (!ptr) {
         body.places[id].align = std::min(body.places[base].align, types[element].align);
         body.places[id].is_volatile = body.places[base].is_volatile;
     }
-    emit(Code::Index, site, id, base, n).bits = ptr;
+    auto &op = emit(Code::Index, site, id, base, n);
+    op.bits = ptr;
+    op.subscript = subscript;
     return id;
 }
 
@@ -73,13 +102,25 @@ PlaceId Builder::place(ExprId id, bool whole) {
     case Op::Deref:
         return indirect(value(arg()), e.span);
     case Op::Field: {
-        auto parent = h.arrow ? indirect(value(arg()), e.span) : place(arg());
+        if (h.arrow)
+            return field(indirect(value(arg()), e.span), h.symbol, e.span);
+        auto parent = place(arg(), true);
+        if (direct(parent))
+            emit(Code::Select, span(arg()), parent).text = "select a field of";
+        auto &base = body.places[parent];
+        if (direct(parent) && base.storage != Storage::Temporary && types[base.type].advanced &&
+            types[h.type].advanced) {
+            auto slot = body.part(p, parent, h.symbol, e.span);
+            if (!whole)
+                emit(Code::Use, e.span, slot).text = "use";
+            return slot;
+        }
         return field(parent, h.symbol, e.span);
     }
     case Op::Index: {
         auto parent = h.arrow ? value(arg()) : place(arg());
         auto n = value(e.args[1]);
-        return indexed(parent, n, e.span, h.arrow);
+        return indexed(parent, n, e.span, h.arrow, e.args[1]);
     }
     default:
         return value(id); // materialize a temporary for observation
@@ -182,6 +223,8 @@ void Builder::initialize_fields(SymbolId id) {
     auto &f = p.symbols[id];
     auto &t = types[f.owner];
     auto self = body.params.front();
+    if (t.self)
+        body.bindings.emplace(t.self, self);
     if (!t.base)
         set_table(self, f.span);
     for (auto &entry : f.initializers) {

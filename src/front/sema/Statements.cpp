@@ -143,14 +143,7 @@ void Checker::statement(StmtId id, bool scope) {
         break;
     }
     case Stmt::Drop: {
-        auto root = lookup(syntax::Path{{s.root}});
-        if (root) {
-            auto &v = symbols[root];
-            if (!v.tracked() || !v.mut || v.borrowed())
-                d.report(D::err_drop_target, s.root.span)
-                    .note(D::note_declaration, v.span, {v.name});
-            info.symbol = root;
-        }
+        info.symbol = lifetime_target(s.expr, D::err_drop_target);
         break;
     }
     case Stmt::Expression:

@@ -1,0 +1,142 @@
+Independent repairs to nested fields and arrays.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+struct [nocopy] Row {
+    let mut a: Item;
+    let mut b: Item;
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, a: Item, b: Item, n: i32);
+}
+BODY
+
+--- reject stride-28-other-field
+struct Grid { let mut rows: Row[2]; let mut tail: Item; }
+fn f(g: mut Grid*, i: usize, k: usize) -> i32 {
+    drop_at(&g[0].rows[1].a); // cause
+    g[i].rows[k].n = 3;
+    return g[0].rows[1].a.n; // error
+}
+--- accept stride-28-repair
+struct Grid { let mut rows: Row[2]; let mut tail: Item; }
+fn f(g: mut Grid*, i: usize, k: usize) -> i32 {
+    drop_at(&g[0].rows[1].a);
+    init_at(&g[i].rows[k].a, Item(4));
+    return g[0].rows[1].a.n;
+}
+--- reject stride-32-other-field
+struct Grid { let mut rows: Row[2]; let mut tail: Item; let mut pad: i32; }
+fn f(g: mut Grid*, i: usize, k: usize) -> i32 {
+    drop_at(&g[0].rows[1].a); // cause
+    g[i].rows[k].n = 3;
+    return g[0].rows[1].a.n; // error
+}
+--- accept stride-32-repair
+struct Grid { let mut rows: Row[2]; let mut tail: Item; let mut pad: i32; }
+fn f(g: mut Grid*, i: usize, k: usize) -> i32 {
+    drop_at(&g[0].rows[1].a);
+    init_at(&g[i].rows[k].a, Item(4));
+    return g[0].rows[1].a.n;
+}
+--- reject 1-choices-incomplete
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a); // cause
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    drop_at(r); // error
+}
+--- accept 1-choices-repaired
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a);
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    init_at(&r->a, Item(3));
+    drop_at(r);
+}
+--- reject 2-choices-incomplete
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a); // cause
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    drop_at(r); // error
+}
+--- accept 2-choices-repaired
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a);
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    init_at(&r->a, Item(3));
+    drop_at(r);
+}
+--- reject 5-choices-incomplete
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a); // cause
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 4usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 8usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 16usize) != 0) { r->n = 1; } else { r->n = 2; }
+    drop_at(r); // error
+}
+--- accept 5-choices-repaired
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a);
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 4usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 8usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 16usize) != 0) { r->n = 1; } else { r->n = 2; }
+    init_at(&r->a, Item(3));
+    drop_at(r);
+}
+--- reject 8-choices-incomplete
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a); // cause
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 4usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 8usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 16usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 32usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 64usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 128usize) != 0) { r->n = 1; } else { r->n = 2; }
+    drop_at(r); // error
+}
+--- accept 8-choices-repaired
+fn f(r: mut Row*, flags: usize) -> void {
+    drop_at(&r->a);
+    if ((flags & 1usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 2usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 4usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 8usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 16usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 32usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 64usize) != 0) { r->n = 1; } else { r->n = 2; }
+    if ((flags & 128usize) != 0) { r->n = 1; } else { r->n = 2; }
+    init_at(&r->a, Item(3));
+    drop_at(r);
+}
+--- accept record-one-field-is-restored
+fn f(p: mut Row*, flags: usize) -> void {
+    drop_at(&(*p).a);
+    if ((flags & 1usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    if ((flags & 2usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    if ((flags & 4usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    if ((flags & 8usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    if ((flags & 16usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    if ((flags & 32usize) != 0) { (*p).n = 1; } else { (*p).n = 2; }
+    init_at(&(*p).a, Item(3));
+    drop_at(p);
+}
+--- accept array-one-field-is-restored
+fn f(p: mut Row[2]*, flags: usize) -> void {
+    drop_at(&(*p)[0].a);
+    if ((flags & 1usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    if ((flags & 2usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    if ((flags & 4usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    if ((flags & 8usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    if ((flags & 16usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    if ((flags & 32usize) != 0) { (*p)[0].n = 1; } else { (*p)[0].n = 2; }
+    init_at(&(*p)[0].a, Item(3));
+    drop_at(p);
+}

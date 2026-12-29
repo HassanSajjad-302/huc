@@ -23,21 +23,19 @@ constexpr bool consistent_table() {
 
 static_assert(consistent_table());
 static_assert(std::count_if(std::begin(messages), std::end(messages),
-                            [](const Message &m) {
-                                return m.kind == Kind::DefaultWarning;
-                            }) == 10);
+                            [](const Message &m) { return m.kind == Kind::DefaultWarning; }) == 5);
 
-constexpr auto &move = lookup(Id::warn_old_move);
-static_assert(move.code == "warn-old-move");
-static_assert(move.phase == Phase::Shared && move.kind == Kind::DefaultWarning);
-static_assert(move.arguments.size() == 1 && move.arguments[0] == "place");
-static_assert(std::find(move.notes.begin(), move.notes.end(), Id::note_cleanup)
-              != move.notes.end());
+constexpr auto &empty = lookup(Id::err_empty_slot);
+static_assert(empty.code == "err-empty-slot");
+static_assert(empty.phase == Phase::Shared && empty.kind == Kind::Error);
+static_assert(empty.arguments.size() == 2 && empty.arguments[1] == "place");
+static_assert(std::find(empty.notes.begin(), empty.notes.end(), Id::note_ended) !=
+              empty.notes.end());
 
 constexpr auto &guard = lookup(Id::err_guarded_old);
 static_assert(guard.kind == Kind::Error && guard.phase == Phase::Shared);
-static_assert(guard.arguments.size() == 2 && guard.arguments[0] == "operand"
-              && guard.arguments[1] == "operator");
+static_assert(guard.arguments.size() == 2 && guard.arguments[0] == "operand" &&
+              guard.arguments[1] == "operator");
 
 constexpr auto &executed = lookup(Id::err_eval_empty_drop);
 static_assert(executed.kind == Kind::Error);

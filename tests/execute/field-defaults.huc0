@@ -1,0 +1,91 @@
+module native.field_defaults;
+
+let mut events: i32;
+fn note(n: i32) -> i32 {
+    events = events * 10 + n;
+    return n;
+}
+
+struct Button {
+    let id: i32;
+    let code: i32 = self.id * 2;
+    let mut on_click: fn(Button*) -> i32 = Button::report; // Declared below.
+
+    fn [fieldwise] init(&mut self, id: i32);
+    fn init(&mut self) : id = 4 {}
+    fn init(&mut self, id: i32, step: i32);
+    fn report(&self) -> i32 { return self.code; }
+}
+impl Button {
+    fn init(&mut self, id: i32, step: i32) : id = id + step { self.on_click = null; }
+}
+
+// A fieldwise argument is built before the defaults run. The other init
+// runs every default and entry in field order.
+struct Pair {
+    let sum: i32 = note(1) + self.right;
+    let right: i32 = note(2);
+    fn [fieldwise] init(&mut self, right: i32);
+}
+struct Order {
+    let first: i32 = note(1);
+    let second: i32;
+    let third: i32 = note(3) + self.first + self.second;
+    let size: usize = size_of<Order>();
+    fn init(&mut self) : second = note(2) { note(4); }
+}
+
+struct [virtual] Shape {
+    let sides: i32 = 3;
+    let kind: i32 = self.read();
+    fn [fieldwise] init(&mut self);
+    fn [virtual] read(&self) -> i32 { return 10; }
+    fn [abstract] area(&self) -> i32;
+}
+fn read(s: Shape*) -> i32 { return s->read(); }
+
+// The defaults of `Shape` run first and reach its own method. Those of
+// `Square` reach the overrides below them, in every spelling.
+struct Square : Shape {
+    let extra: i32 = self.sides + 1;
+    let calls: i32 = self.area() + (&self)->area() * 10 + Shape::area(&self) * 100;
+    let reads: i32 = read(&self);
+    let exact: fn(Square*) -> i32 = Square::read;
+    let base: Shape* = &self;
+    fn [fieldwise] init(&mut self);
+    fn [override] read(&self) -> i32 { return 20; }
+    fn [override] area(&self) -> i32 { return self.extra; }
+}
+
+struct Link {
+    let mut next: Link* = &self;
+    let number: i32 = false ? self.other : 42;
+    let mut other: i32;
+    fn [fieldwise] init(&mut self);
+}
+let link: Link = Link(); // Its address goes into the default at startup.
+
+fn main() -> i32 {
+    let button: Button = Button(21);
+    if (button.on_click(&button) != 42 || Button().code != 8) { return 1; }
+    let quiet: Button = Button(5, 2);
+    if (quiet.code != 14 || quiet.on_click) { return 2; }
+
+    if (Pair(note(5)).sum != 6 || events != 51) { return 3; }
+    events = 0;
+    let order: Order = Order();
+    if (events != 1234 || order.third != 6 || order.size != size_of<Order>()) { return 4; }
+
+    let square: Square = Square();
+    if (square.kind != 10 || square.extra != 4 || square.calls != 444) { return 5; }
+    if (square.reads != 20 || square.exact(&square) != 20) { return 6; }
+    if (square.base != &square || square.base->read() != 20) { return 7; }
+    if (link.next != &link || link.number != 42) { return 8; }
+
+    // Each object in a function has a `self` of its own.
+    let links: Link[2] = [Link(), Link()];
+    let buttons: Button[2] = [Button(1), Button(2)];
+    if (links[0].next != &links[0] || links[1].next != &links[1]) { return 9; }
+    if (buttons[0].code != 2 || buttons[1].code != 4) { return 10; }
+    return 0;
+}

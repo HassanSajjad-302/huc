@@ -1,0 +1,126 @@
+Negative and narrow steps from a pointer.
+
+let mut live: i32 = 0;
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn drop(&mut self) -> void { live += self.n * 0; } }
+let K: usize = 1;
+let N: i32 = -1;
+fn f(k: usize, q: mut Item*) -> i32 {
+    let mut xs: Item[3] = [Item(1), Item(2), Item(3)];
+    let one: mut Item* = &xs[1];
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept minus_i32
+drop_at(&xs[0]);
+init_at(one + -1, Item(3));
+sum = xs[0].n;
+--- accept minus_i64
+drop_at(&xs[0]);
+init_at(one + -1i64, Item(3));
+sum = xs[0].n;
+--- accept minus_isize
+drop_at(&xs[0]);
+init_at(one + -1isize, Item(3));
+sum = xs[0].n;
+--- accept minus_i8
+drop_at(&xs[0]);
+init_at(one + -1i8, Item(3));
+sum = xs[0].n;
+--- accept index_i32
+drop_at(&xs[0]);
+init_at(&one[-1], Item(3));
+sum = xs[0].n;
+--- accept index_i64
+drop_at(&xs[0]);
+init_at(&one[-1i64], Item(3));
+sum = xs[0].n;
+--- accept index_i8
+drop_at(&xs[0]);
+init_at(&one[-1i8], Item(3));
+sum = xs[0].n;
+--- accept global
+drop_at(&xs[0]);
+init_at(one + N, Item(3));
+sum = xs[0].n;
+--- accept global_index
+drop_at(&xs[0]);
+init_at(&one[N], Item(3));
+sum = xs[0].n;
+--- accept expr
+drop_at(&xs[0]);
+init_at(one + (0 - 1), Item(3));
+sum = xs[0].n;
+--- accept expr_index
+drop_at(&xs[0]);
+init_at(&one[1 - 2], Item(3));
+sum = xs[0].n;
+--- accept cast
+drop_at(&xs[0]);
+init_at(one + as<isize>(-1), Item(3));
+sum = xs[0].n;
+--- accept cast_index
+drop_at(&xs[0]);
+init_at(&one[as<isize>(-1)], Item(3));
+sum = xs[0].n;
+--- accept left
+drop_at(&xs[0]);
+init_at(-1 + one, Item(3));
+sum = xs[0].n;
+--- accept minus
+drop_at(&xs[0]);
+init_at(one - 1, Item(3));
+sum = xs[0].n;
+--- accept minus_minus
+drop_at(&xs[0]);
+init_at((one + 1) - 2, Item(3));
+sum = xs[0].n;
+--- accept two
+drop_at(&xs[0]);
+init_at((one + 1) + -2, Item(3));
+sum = xs[0].n;
+--- accept u8
+drop_at(&xs[2]);
+init_at(one + 1u8, Item(3));
+sum = xs[2].n;
+--- accept const
+drop_at(&xs[2]);
+init_at(one + K, Item(3));
+sum = xs[2].n;
+--- accept fixed_local
+let m: i32 = -1;
+drop_at(&xs[0]);
+init_at(one + m, Item(3));
+sum = xs[0].n;
+--- accept fixed_local_i8
+let m: i8 = -1;
+drop_at(&xs[0]);
+init_at(&one[m], Item(3));
+sum = xs[0].n;
+--- accept pointer
+drop_at(q);
+init_at((q + 1) + -1, Item(3));
+sum = q->n;
+--- accept pointer_index
+drop_at(q);
+init_at(&(q + 1)[-1], Item(3));
+sum = q->n;
+--- accept pointer_two
+drop_at(&q[-1]);
+init_at(&q[-1i64], Item(3));
+sum = q[-1i8].n;
+--- accept mixed_width
+drop_at(&q[-1]);
+init_at(q - 1, Item(3));
+sum = q[-1].n;
+--- reject minus_i32_bad
+drop_at(&xs[0]); // cause
+sum = (one + -1)->n;  // error
+--- reject index_i32_bad
+drop_at(&xs[0]); // cause
+sum = one[-1].n;  // error
+--- reject pointer_bad
+drop_at(&q[-1]); // cause
+sum = q[-1i8].n;  // error

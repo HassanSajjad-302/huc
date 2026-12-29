@@ -13,7 +13,7 @@ fn ended() -> Owner {
 fn stopped() -> i32 {
     let [result] mut value: i32 = 42;
     value.[active] = false;
-    return value;                        //~ err-inactive-root
+    return value; // Basic values stay live after a flag write.
     for (;;) {}
 }
 fn missing(c: bool) -> Owner {

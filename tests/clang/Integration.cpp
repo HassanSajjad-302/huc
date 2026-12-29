@@ -148,6 +148,24 @@ TEST(clang_layout_only_record) {
         CHECK(actual.fields[i].bit_offset == expected.fields[i].bit_offset);
 }
 
+TEST(clang_variable_alignment) {
+    Probe p(OptimizationLevel::O0);
+    auto unit = p.parse("layout", {R"(
+typedef short __attribute__((aligned(1))) Low;
+extern Low low;
+extern Low items[];
+extern short regular[];
+extern short raised[] __attribute__((aligned(8)));
+)"});
+    p.require_valid();
+    for (auto [name, alignment] :
+         {std::pair{"low", 1u}, {"items", 1u}, {"regular", 2u}, {"raised", 8u}}) {
+        auto &var = p.session.decl(p.session.lookup({unit, 1}, name, {}));
+        CHECK(var.alignment == alignment);
+        CHECK(p.session.type(var.type).align == 2);
+    }
+}
+
 TEST(clang_history_against_source_prefixes) {
     // Ask C at the end of each prefix, before C's end-of-unit rules
     // complete tentative arrays. The main session parses all blocks once.

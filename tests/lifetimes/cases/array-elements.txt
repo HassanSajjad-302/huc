@@ -1,0 +1,93 @@
+Arrays that are filled again one element after the other.
+
+let mut last: i32 = 0;
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn drop(&mut self) -> void { last = self.n; } }
+struct Box { let mut items: Item[3]; let mut at: usize; fn [fieldwise] init(&mut self, items: Item[3], at: usize); }
+fn eat(x: Item) -> void {}
+fn all(x: Item[3]*) -> void {}
+fn f(p: mut Item[3]*, b: mut Box*, k: usize) -> i32 {
+    let mut xs: Item[3] = [Item(1), Item(2), Item(3)];
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept loop_cleanup
+drop_at(&xs);
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&xs[n], Item(4));
+}
+--- accept three_cleanup
+drop_at(&xs);
+init_at(&xs[0], Item(4));
+init_at(&xs[1], Item(4));
+init_at(&xs[2], Item(4));
+--- accept loop_read
+drop_at(&xs);
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&xs[n], Item(4));
+}
+sum = xs[1].n;
+--- accept three_read
+drop_at(&xs);
+init_at(&xs[0], Item(4));
+init_at(&xs[1], Item(4));
+init_at(&xs[2], Item(4));
+sum = xs[1].n;
+--- accept loop_whole
+drop_at(&xs);
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&xs[n], Item(4));
+}
+drop_at(&xs);
+xs.[active] = false;
+--- accept pointer_loop
+drop_at(p);
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&(*p)[n], Item(4));
+}
+drop_at(p);
+--- accept pointer_three
+drop_at(p);
+init_at(&(*p)[0], Item(4));
+init_at(&(*p)[1], Item(4));
+init_at(&(*p)[2], Item(4));
+drop_at(p);
+--- accept pointer_step
+drop_at(p);
+let q: mut Item* = &(*p)[0];
+init_at(q, Item(4));
+init_at(q + 1, Item(4));
+init_at(q + 2, Item(4));
+drop_at(p);
+--- accept field_loop
+drop_at(&b->items);
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&b->items[n], Item(4));
+}
+drop_at(b);
+--- accept moved_loop
+let ys: Item[3] = *p;
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&(*p)[n], Item(4));
+}
+drop_at(p);
+--- accept elements_loop
+for (let mut n: usize = 0; n < 3; n += 1) {
+    eat(xs[n]);
+}
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&xs[n], Item(4));
+}
+--- accept noinit
+let [noinit] mut zs: Item[3];
+zs.[active] = true;
+for (let mut n: usize = 0; n < 3; n += 1) {
+    init_at(&zs[n], Item(4));
+}
+--- reject only_two
+drop_at(p); // cause
+init_at(&(*p)[0], Item(4));
+init_at(&(*p)[1], Item(4));
+drop_at(p);  // error

@@ -10,6 +10,13 @@
 
 namespace huc::foreign {
 using namespace clang;
+
+std::string link_name(const NamedDecl *decl) {
+    if (auto *label = decl->getMostRecentDecl()->getAttr<AsmLabelAttr>())
+        return label->getLabel().str();
+    return decl->getNameAsString();
+}
+
 namespace {
 struct Binding {
     UnitState *owner;
@@ -79,10 +86,20 @@ bool equivalent(const Binding &left, const Binding &right) {
     return cross_unit.IsEquivalent(l, r) && layouts(cross_unit);
 }
 
-std::string link_name(const NamedDecl *decl) {
-    if (auto *label = decl->getAttr<AsmLabelAttr>())
-        return label->getLabel().str();
-    return decl->getNameAsString();
+// A later declaration in this C unit can supply weak linkage to an
+// earlier one. A weak attribute inherited solely from an imported unit
+// does not make a plain declaration in this unit weak.
+bool optional_symbol(const UnitState &unit, const ValueDecl &decl) {
+    if (!decl.isWeak())
+        return false;
+    if (auto *attr = decl.getMostRecentDecl()->getAttr<WeakAttr>(); attr && attr->isInherited()) {
+        auto &sm = unit.ci->getSourceManager();
+        if (sm.isLoadedSourceLocation(sm.getExpansionLoc(attr->getLocation())))
+            return false;
+    }
+    if (auto *fn = llvm::dyn_cast<FunctionDecl>(&decl))
+        return !fn->isDefined();
+    return llvm::cast<VarDecl>(decl).hasDefinition() == VarDecl::DeclarationOnly;
 }
 
 auto origin(const Binding &b) {
@@ -144,6 +161,28 @@ std::map<Key, Binding> declarations(UnitState &unit) {
     return out;
 }
 } // namespace
+
+void Session::Impl::record_linkage(UnitState &unit) {
+    for (auto &[name, history] : unit.facts)
+        for (auto &fact : history) {
+            auto *nd = fact.decl;
+            if (!llvm::isa<FunctionDecl, VarDecl>(nd) || !nd->isExternallyVisible())
+                continue;
+            auto *var = llvm::dyn_cast<VarDecl>(nd);
+            auto kind = !var                                     ? Linkage::Function
+                        : var->getTLSKind() == VarDecl::TLS_None ? Linkage::Object
+                                                                 : Linkage::ThreadLocal;
+            auto [it, added] = linkage.try_emplace(link_name(nd));
+            auto &binding = it->second;
+            if (added) {
+                binding.kind = kind;
+                binding.first = unit.location(nd->getLocation());
+            } else if (binding.kind != kind && !binding.conflict)
+                binding.conflict = unit.location(nd->getLocation());
+            binding.optional &= optional_symbol(unit, *llvm::cast<ValueDecl>(nd));
+            binding.alias |= nd->hasAttr<AliasAttr>();
+        }
+}
 
 void Session::check_imports() {
     auto &s = *impl_;

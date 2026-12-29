@@ -1,0 +1,196 @@
+module negative.empty_slots;
+
+struct A {
+    let mut n: i32;
+    fn init(&mut self) : n = 0 {}
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void { self.n = 0; }
+    fn read(&self) -> i32 { return self.n; }
+    fn end(self) -> i32 { return self.n; }
+}
+struct H {
+    let mut a: A;
+    let mut b: A;
+    let mut size: i32;
+    fn init(&mut self) : a = A(1), b = A(2), size = 2 {}
+    fn count(&self) -> i32 { return self.size; }
+    fn refill(&mut self) -> void { init_at(&self.a, A(3)); }
+    fn deep(&mut self) -> void { self.refill(); }
+    fn save(&mut self) -> void;
+    fn number(&mut self) -> usize { return ptr_as<usize>(&self.a); }
+
+    fn grow(&mut self) -> i32 {
+        let last: A = self.a;
+        let n: i32 = last.read();
+        self.a = A(n + 1);
+        return n;
+    }
+    fn swap(&mut self) -> void {
+        let mut last: A = self.a;
+        self.a = self.b;
+        self.b = last;
+    }
+    fn release(&mut self) -> A { return self.a; } //~ err-partial-object
+}
+fn look(p: A*) -> i32 { return p->n; }
+fn refill(p: mut A*) -> void { init_at(p, A(4)); }
+fn known() -> bool;
+
+// Direct extraction cancels field cleanup. A raw operation leaves it due.
+fn direct(mut h: H) -> void {
+    let t: A = h.a;
+    look(&h.b);
+    h.count();                         //~ err-partial-object
+}
+fn through(p: mut H*, q: mut A*) -> void {
+    drop_at(&p->a);
+    p->count();                        //~ err-empty-slot
+    p->a = A(1);                       //~ err-empty-slot
+    drop_at(q);
+    drop_at(q);                        //~ err-empty-slot
+}
+fn whole(mut h: H) -> void {
+    let t: A = h.b;
+    h = H();
+}
+fn skipped(mut h: H) -> void {
+    // No destructor is called on h.a, so only the skipped call can save it.
+    let taken: A = *(&h.a);
+    if (false) { h.save(); }
+    known();
+    return;                            //~ err-empty-slot
+    h.a.[active] = false;
+}
+fn some_ways(mut h: H, n: i32) -> void {
+    switch (n) {
+        case 1 { drop_at(&h.a); }
+        case 2 { return; }
+        else { h.count(); }
+    }
+} // No proof on every path.
+
+// An unnamed temporary still owns all its fields.
+struct Single {
+    let mut item: A;
+    fn [fieldwise] init(&mut self, item: A);
+}
+fn temporary() -> void {
+    let t: A = H().a;                  //~ err-empty-slot
+    Single(A(1)).item.end();           //~ err-empty-slot
+    let u: A = take H().a;
+}
+
+struct Owner {
+    let mut a: A;
+    fn init(&mut self) : a = A(1) {}
+    fn drop(&mut self) -> void { let t: A = self.a; } //~ err-partial-object
+}
+struct [base] Repairs {
+    let mut a: A;
+    fn init(&mut self) : a = A(1) {}
+    fn drop(&mut self) -> void { init_at(&self.a, A(2)); }
+}
+struct Derived : Repairs {
+    let mut b: A;
+    fn init(&mut self) : b = A(1) {}
+    fn drop(&mut self) -> void { let t: A = self.a; } //~ err-partial-object
+}
+
+// A free function can repair a slot. A method requires its receiver.
+fn repaired(mut g: H, mut h: H, p: mut H*) -> void {
+    let t: A = g.a;
+    g.deep();                         //~ err-partial-object
+    let slot: mut A* = &h.a;
+    let u: A = h.a;
+    refill(slot);
+    h.a.[active] = true;
+    drop_at(&p->a);
+    p->deep();                        //~ err-empty-slot
+}
+struct Guard {
+    let slot: mut A*;
+    fn [fieldwise] init(&mut self, slot: mut A*);
+    fn drop(&mut self) -> void { init_at(self.slot, A(5)); }
+}
+struct Holder {
+    let guard: Guard;
+    fn init(&mut self, slot: mut A*) : guard = Guard(slot) {}
+}
+fn guarded(mut g: H, mut h: H) -> void {
+    let first: Guard = Guard(&g.a);
+    drop_at(&g.a);
+    let second: Holder = Holder(&h.a);
+    drop_at(&h.a);
+}
+
+// A pointer does not always lead to one place.
+fn moved_on(mut g: H, mut h: H) -> void {
+    let mut p: mut A* = &g.a;
+    p = &h.a;
+    drop_at(p);
+    init_at(&h.a, A(1));
+}
+fn choice(mut g: H, mut h: H, b: bool) -> void {
+    drop_at(&g.a);
+    drop_at(&h.a);
+    init_at(b ? &g.a : &h.a, A(1));
+    init_at(b ? &h.a : &g.a, A(1));
+}
+fn flag(mut h: H) -> void {
+    let mut moved: bool = false;
+    if (known()) { drop_at(&h.a); moved = true; }
+    look(&h.b);
+    if (moved) { init_at(&h.a, A(1)); }
+}
+
+// Other code knows the address. It can rebuild the slot in any later call.
+let mut saved: mut A*;
+fn restore() -> void { init_at(saved, A(6)); }
+fn restore_at(address: usize) -> void { init_at(ptr_as<mut A*>(address), A(7)); }
+fn keep(p: mut A*) -> mut A* { return p; }
+fn published(mut g: H, mut h: H, mut i: H, p: mut A*) -> void {
+    g.save();
+    drop_at(&g.a);
+    restore();
+    let address: usize = h.number();
+    drop_at(&h.a);
+    restore_at(address);
+    let kept: mut A* = keep(&i.a);
+    drop_at(&i.a);
+    init_at(kept, A(1));
+    drop_at(p);
+    restore();
+    drop_at(p);
+}
+struct [norelocate] Registered {
+    let mut a: A;
+    fn init(&mut self) : a = A(1) { saved = &self.a; }
+}
+fn registered() -> void {
+    let mut r: Registered = Registered();
+    drop_at(&r.a);
+    restore();
+}
+
+impl H { fn save(&mut self) -> void { saved = &self.a; } }
+fn known() -> bool { return saved != null; }
+
+// The label reserves its block before the branch builds the pointer.
+fn labelled(mut h: H, b: bool) -> void {
+    if (b) { h.count(); }
+    let p: mut A* = &h.a;
+    if (b) { goto finish; }
+    label finish: drop_at(p);
+    return;                            //~ err-empty-slot
+    h.a.[active] = false;
+}
+fn conditional(mut h: H, b: bool, again: bool) -> void {
+    if (b) { drop_at(&h.a); }
+    if (again) { for (;;) {} }
+} // Cleanup may still see a live value.
+
+fn dropped_on_both(mut h: H, b: bool) -> void {
+    if (b) { drop_at(&h.a); } else { drop_at(&h.a); }
+    return;                            //~ err-empty-slot
+    h.a.[active] = false;
+}

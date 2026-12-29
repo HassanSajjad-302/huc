@@ -568,7 +568,7 @@ class Parser {
             s.binding = binding(Decl::Variable);
         } else if (eat("drop")) {
             s.kind = Stmt::Drop;
-            s.root = at("self") ? name(advance()) : identifier();
+            s.expr = unary();
             require(";");
         } else if (eat("return")) {
             s.kind = Stmt::Return;
@@ -781,8 +781,10 @@ class Parser {
 File parse(Tree &t, FileId id, Sources &s, Diagnostics &d, Language l, std::stop_token c) {
     File file{id};
     lex(file, s, d, c);
+    file.expr_begin = t.exprs.size();
     if (!d.stopped())
         Parser(t, file, s, d, l, c).parse_file();
+    file.expr_end = t.exprs.size();
     return file;
 }
 } // namespace huc::syntax

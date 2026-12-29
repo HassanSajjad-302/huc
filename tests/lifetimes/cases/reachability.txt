@@ -1,0 +1,71 @@
+A repair must reach the use on a path whose guards permit that use.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+fn f(p: mut Item*, q: mut Item*, b: bool) -> void {
+    BODY
+}
+
+--- reject returning-repair
+drop_at(p); // cause
+if (b) { init_at(p, Item(1)); return; }
+drop_at(p); // error
+--- reject else-repair
+drop_at(p); // cause
+if (b) {
+    drop_at(p); // error
+} else {
+    init_at(p, Item(1));
+}
+--- reject later-repair
+drop_at(p); // cause
+if (b) { return; }
+drop_at(p); // error
+init_at(p, Item(1));
+--- accept other-route
+drop_at(p);
+if (b) { init_at(p, Item(1)); }
+drop_at(p);
+--- accept alias-route
+drop_at(p);
+if (b) { init_at(q, Item(1)); }
+drop_at(p);
+--- reject two-ends
+init_at(p, Item(1));
+if (b) { drop_at(p); } else { drop_at(p); } // cause
+drop_at(p); // error
+--- accept returning-else
+drop_at(p);
+if (b) { init_at(p, Item(1)); } else { return; }
+drop_at(p);
+--- cleanup guard-off
+let mut x: Item = Item(1);
+let px: mut Item* = &x;
+drop_at(px); // cause
+if (b) { init_at(px, Item(2)); x.[active] = false; }
+--- accept guard-on
+let mut x: Item = Item(1);
+let px: mut Item* = &x;
+drop_at(px);
+if (b) { init_at(px, Item(2)); } else { x.[active] = false; }
+--- reject incoming
+drop_at(p); if (b) { init_at(p, Item(2)); drop_at(p); } // cause
+drop_at(p); // error
+--- accept only-loop
+drop_at(p);
+for (let mut n: i32 = 0; n < 1; n += 1) { init_at(p, Item(3)); }
+drop_at(p);
+--- reject same-block-after-repair
+init_at(p, Item(1));
+drop_at(p); // cause
+drop_at(p); // error
+--- accept guard-possible
+let mut x: Item = Item(1);
+let px: mut Item* = &x;
+if (b) { drop_at(px); x.[active] = false; }
+--- cleanup inactive-route
+let mut x: Item = Item(1);
+let px: mut Item* = &x;
+if (b) { drop_at(px); } else { x.[active] = false; } // cause

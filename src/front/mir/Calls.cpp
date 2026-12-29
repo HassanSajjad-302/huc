@@ -1,21 +1,46 @@
 #include "front/mir/Builder.h"
+#include <algorithm>
 
 namespace huc::mir {
 
-SymbolId Builder::access_root(ExprId id) const {
-    auto &e = tree.exprs[id];
+// Resolve direct addresses for the source-level call and store checks.
+// This does not turn a raw pointer access into a tracked field.
+std::vector<SymbolId> Builder::access_path(ExprId id) const {
     auto &h = p.expr(id);
-    if (h.root)
-        return h.root;
-    if (h.op == Op::Field && !h.arrow)
-        return access_root(e.args.front());
-    if (h.op != Op::Deref && !(h.op == Op::Field && h.arrow))
+    auto &args = tree.exprs[id].args;
+    if (h.op == Op::Variable && p.symbols[h.symbol].tracked())
+        return {h.symbol};
+    bool member = h.op == Op::Field || (h.op == Op::Function && h.member_call);
+    if (!member && h.op != Op::Deref && h.op != Op::Index)
         return {};
-    auto operand = e.args.front();
-    while (p.expr(operand).op == Op::Cast || p.expr(operand).op == Op::Old)
-        operand = tree.exprs[operand].args.front();
-    return p.expr(operand).op == Op::Address ? access_root(tree.exprs[operand].args.front())
-                                             : SymbolId{};
+    auto base = args.front();
+    if (h.op == Op::Deref || h.arrow) {
+        while (p.expr(base).op == Op::Cast || p.expr(base).op == Op::Old)
+            base = tree.exprs[base].args.front();
+        if (p.expr(base).op != Op::Address)
+            return {};
+        base = tree.exprs[base].args.front();
+    }
+    auto path = access_path(base);
+    if (!path.empty() && h.op == Op::Field)
+        path.push_back(h.symbol);
+    return path;
+}
+
+PlaceId Builder::store_owner(ExprId id) {
+    auto path = access_path(id);
+    if (path.empty())
+        return {};
+    auto parent = body.bindings.at(path.front());
+    for (size_t i = 1; i < path.size(); ++i) {
+        auto field = path[i];
+        auto &t = types[type(parent)];
+        if (!t.advanced || !types[p.symbols[field].type].advanced ||
+            !types.derived(type(parent), p.symbols[field].owner))
+            break;
+        parent = body.part(p, parent, field, span(id));
+    }
+    return parent;
 }
 
 // The two call restrictions recognize direct syntax only. A call consuming
@@ -24,7 +49,7 @@ void Builder::inspect_call(ExprId id) {
     auto &e = tree.exprs[id];
     auto &h = p.expr(id);
     struct Borrow {
-        SymbolId root;
+        std::vector<SymbolId> path;
         Span site;
         size_t index;
     };
@@ -32,19 +57,22 @@ void Builder::inspect_call(ExprId id) {
     if (h.member_call && p.symbols[h.symbol].borrowed()) {
         auto method = e.args[0];
         auto recv = tree.exprs[method].args[0];
-        auto root = access_root(method);
+        auto root = access_path(method);
         if (!p.expr(method).arrow)
-            root = access_root(recv);
-        if (root)
+            root = access_path(recv);
+        if (!root.empty())
             borrows.push_back({root, span(recv), 0});
     }
     auto visit = [&](auto &&visit, ExprId arg, size_t index, bool direct) -> void {
         auto &a = p.expr(arg);
         auto &node = tree.exprs[arg];
-        if (a.transfer == front::Transfer::Relocate && a.op == Op::Variable && a.root)
-            moves.push_back({a.root, node.span, index});
+        if (a.transfer == front::Transfer::Relocate && p.direct_root(arg)) {
+            auto path = access_path(arg);
+            if (!path.empty())
+                moves.push_back({std::move(path), node.span, index});
+        }
         if (a.op == Op::Address && direct) {
-            if (auto root = access_root(node.args.front()))
+            if (auto root = access_path(node.args.front()); !root.empty())
                 borrows.push_back({root, node.span, index});
         }
         for (size_t j = 0; j < node.args.size(); ++j) {
@@ -55,10 +83,15 @@ void Builder::inspect_call(ExprId id) {
     };
     for (size_t i = 1; i < e.args.size(); ++i)
         visit(visit, e.args[i], i, true);
+    auto overlaps = [](const auto &a, const auto &b) {
+        auto [x, y] = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
+        return x == a.end() || y == b.end();
+    };
     for (auto &m : moves)
         for (auto &b : borrows)
-            if (m.root == b.root && m.index != b.index) {
-                auto &conflict = emit(Code::Conflict, b.site, body.bindings.at(m.root));
+            if (m.index != b.index && overlaps(m.path, b.path)) {
+                auto &conflict = emit(Code::Conflict, b.site, body.bindings.at(m.path.front()));
+                conflict.text = std::string(sources.text(m.site));
                 conflict.bits = b.index == 0;
                 conflict.related = m.site;
                 break;

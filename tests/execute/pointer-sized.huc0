@@ -1,0 +1,75 @@
+module native.pointer_sized;
+
+// On a target with 64-bit pointers `usize` is `u64` and `isize` is `i64`.
+extern "C" {
+    #include <stddef.h>
+    typedef size_t (*Visit)(size_t index, size_t *value);
+    static size_t each(Visit visit, size_t *values, size_t count) {
+        size_t sum = 0;
+        for (size_t i = 0; i < count; ++i) { sum += visit(i, &values[i]); }
+        return sum;
+    }
+    static ptrdiff_t back(ptrdiff_t n) { return -n; }
+}
+
+fn [callconv(c)] grow(index: u64, value: mut u64*) -> u64 {
+    *value += index;
+    return *value;
+}
+fn add(a: u64, b: i64) -> usize;
+fn add(a: usize, b: isize) -> u64 { return a + as<u64>(b); }
+fn ready() -> i32 { return 9; }
+
+struct Pick {
+    let tag: i32;
+    fn init(&mut self, x: u64*) : tag = 1 {}
+    fn init(&mut self, x: mut usize*) : tag = 2 {}
+}
+struct Count {
+    let tag: i32;
+    fn init(&mut self, n: i32) : tag = 1 {}
+    fn init(&mut self, n: usize) : tag = 2 {}
+}
+
+fn choices() -> bool {
+    let mut n: u64 = 1;
+    let p: u64* = &n;
+    return Pick(&n).tag == 2 && Pick(p).tag == 1 && Count(3).tag == 1 && Count(3usize).tag == 2 &&
+        Count(3u64).tag == 2 && Count(1 << 31).tag == 2 && Count(1i32 << 31).tag == 1;
+}
+
+// A pointer or a plain function can become either name's integer.
+fn addresses() -> bool {
+    let mut n: usize = 5;
+    let same: mut u64* = &n;
+    *same += 1;
+    let at: u64 = ptr_as<u64>(same);
+    let entry: u64 = ptr_as<u64>(ready);
+    let call: fn() -> i32 = ptr_as<fn() -> i32>(entry);
+    let far: i64 = (same + 1) - same;
+    return at == ptr_as<usize>(same) && *ptr_as<usize*>(at) == 6 && call() == 9 && far == 1 &&
+        size_of<usize>() == 8 && offset_of<Count>(.tag) == 0u64;
+}
+
+// `c8` beside a byte of the same range gives the byte type.
+fn bytes(c: c8, b: i8, first: bool) -> bool {
+    let mut a: i8* = null;
+    let list: i8[2] = [c, b];
+    let turned: i8[2] = [b, c];
+    let sum: i8 = c + b;
+    let other: i8 = b + c;
+    let one: i8 = first ? c : b;
+    let two: i8 = first ? b : c;
+    let both: c8 = c + c;
+    a = &list[0];
+    return *a == c && turned[1] == c && sum == other && one == 'a' && two == b && both == -62;
+}
+
+fn main() -> i32 {
+    let mut values: u64[3] = [1, 2, 3];
+    if (c::each(grow, &values[0], 3) != 9 || values[2] != 5 || c::back(4) != -4i64) { return 1; }
+    if (add(2, 3) != 5usize || !choices()) { return 2; }
+    if (!addresses()) { return 3; }
+    if (!bytes('a', 3, true)) { return 4; }
+    return 0;
+}

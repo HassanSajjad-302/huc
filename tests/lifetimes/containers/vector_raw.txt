@@ -1,0 +1,34 @@
+// A vector that moves its items with memmove.
+struct Vec {
+    let mut data: mut ITEM*;
+    let mut count: usize;
+    fn init(&mut self) : data = ptr_as<mut ITEM*>(c::malloc(16 * size_of<ITEM>())), count = 0 {}
+    fn push(&mut self, mut x: ITEM) -> void {
+        init_at(self.data + self.count, x);
+        self.count += 1;
+    }
+    fn erase(&mut self, at: usize) -> void {
+        drop_at(self.data + at);
+        c::memmove(ptr_as<mut u8*>(self.data + at), ptr_as<u8*>(self.data + at + 1), (self.count - at - 1) * size_of<ITEM>());
+        self.count -= 1;
+    }
+    fn drop(&mut self) -> void {
+        for (let mut n: usize = 0; n < self.count; n += 1) {
+            drop_at(&self.data[n]);
+        }
+        c::free(ptr_as<mut u8*>(self.data));
+    }
+}
+fn main() -> i32 {
+    {
+        let mut v: Vec = Vec();
+        v.push(ITEM(1));
+        v.push(ITEM(2));
+        v.push(ITEM(3));
+        v.erase(0);
+        if (v.data[0].read() != 2) {
+            return 2;
+        }
+    }
+    return live;
+}

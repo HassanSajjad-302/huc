@@ -1,0 +1,111 @@
+Regression cases for earlier versions of the lifetime check.
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+struct Pair {
+    let mut a: Item;
+    let mut b: Item;
+    fn [fieldwise] init(&mut self, a: Item, b: Item);
+}
+fn turn(i: mut usize*) -> void {}
+fn tick() -> void {}
+fn f(p: mut Item*, q: mut Pair*, mut i: usize, mut n: i32, b: bool, c: bool) -> i32 {
+    let mut x: Item = Item(1);
+    let mut two: Pair = Pair(Item(1), Item(2));
+    let mut xs: Item[3] = [Item(1), Item(2), Item(3)];
+    let mut ys: Item[3] = [Item(1), Item(2), Item(3)];
+    let mut sum: i32 = 0;
+    BODY
+    return sum;
+}
+fn main() -> i32 { return 0; }
+
+--- accept flag_off_and_on_again
+let px: mut Item* = &x;
+if (b) {
+    x.[active] = false;
+    x.[active] = true;
+} else {
+    drop_at(px);
+}
+--- accept address_given_away_later_in_the_loop
+while (n > 0) {
+    n -= 1;
+    let a: mut Item* = &p[i];
+    tick();
+    drop_at(&p[i]);
+    if (n < 3) {
+        sum += a->n;
+    }
+    init_at(&p[i], Item(1));
+    turn(&i);
+}
+--- accept address_through_an_integer
+let u: usize = ptr_as<usize>(&xs[0]);
+let v: usize = ptr_as<usize>(&ys[0]);
+let y: mut Item* = &ys[0];
+drop_at(y);
+init_at(ptr_as<mut Item*>(u + (v - u)), Item(3));
+sum = y->n;
+--- accept integer_with_an_unknown_step
+let u: usize = ptr_as<usize>(&xs[0]);
+let v: usize = ptr_as<usize>(&ys[0]);
+let r: mut Item* = ptr_as<mut Item*>(u + i);
+let y: mut Item* = &ys[0];
+drop_at(y);
+init_at(r, Item(3));
+sum = y->n;
+--- accept filled_before_the_address_was_known
+init_at(&two.b, Item(5));
+let r: mut Item* = ptr_as<mut Item*>(ptr_as<usize>(&two) + 4usize);
+{
+    let t: Item = *r;
+}
+init_at(r, Item(6));
+--- accept part_filled_before_the_loop
+drop_at(&q->b);
+while (b) {
+    init_at(&q->b, Item(1));
+    drop_at(q);
+}
+--- accept moved_out_before_the_loop
+{
+    let t: Item = q->b;
+}
+init_at(&q->b, Item(1));
+while (b) {
+    drop_at(q);
+    init_at(&q->a, Item(1));
+    init_at(&q->b, Item(1));
+}
+--- reject whole_dropped_in_a_loop_without_the_part
+drop_at(&q->b); // cause
+while (b) {
+    drop_at(q);  // error
+    init_at(&q->b, Item(1));
+}
+--- reject element_after_the_whole_array
+let r: mut Item* = &xs[0];
+let all: mut Item[3]* = &xs;
+xs.[active] = false;
+drop_at(all); // cause
+i += 1;
+sum = r[i].n;  // error
+--- reject whole_array_after_an_unknown_element
+let r: mut Item* = &xs[0];
+let all: mut Item[3]* = &xs;
+xs.[active] = false;
+drop_at(&r[i]); // cause
+drop_at(all);  // error
+--- accept other_element_of_the_same_array
+let r: mut Item* = &xs[0];
+xs.[active] = false;
+drop_at(&r[i]);
+i += 1;
+sum = r[i].n;
+--- reject assignment_with_cleanup_still_on
+drop_at(&x); // cause
+x = Item(2);  // error

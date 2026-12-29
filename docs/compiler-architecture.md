@@ -238,8 +238,15 @@ tests/
 The implementation language is C++20. Standard containers, RAII, value types,
 and explicit ownership are preferred. Arenas and stable ID-indexed tables
 remain useful where they simplify AST/IR lifetime and deterministic output. The
-LLVM integration stays behind a narrow backend interface, with a pinned
-supported LLVM version and explicit target configuration.
+compiler uses a pinned LLVM version and explicit target configuration.
+
+**LLVM headers.** Compiler sources and public HUC headers may include
+any header from the pinned LLVM build. For example,
+[`Integer`](../include/huc/common/Numbers.h) stores an `llvm::APInt`.
+The `huc_common` CMake target passes the LLVM include directories and
+`LLVMSupport` to its consumers. A [client](../tests/unit/Client.cpp)
+that links `huc0` inherits both. Keep Clang headers inside `huc_clang`.
+Section 15.2 covers linking and distribution.
 
 The logical libraries are:
 
@@ -259,9 +266,9 @@ The logical libraries are:
 
 The libraries depend on each other in one direction only:
 
-- `huc_front` and `huc_interp` include no LLVM or Clang header. They reach C
-  through the interface of `huc_clang`, which shows HUC IDs and plain records
-  only. An upgrade of the pinned Clang then changes one library.
+- `huc_front` and `huc_interp` reach C through the interface of
+  `huc_clang`, which exposes HUC IDs and plain records. The Clang AST
+  and its headers stay inside `huc_clang`.
 - LLVM IR is built only in the backend part of `huc0`.
 - `huc1` uses `huc_front`, `huc_interp`, and `huc_clang`. It does not use
   `huc0`, so staging and compile-time evaluation never depend on LLVM IR
@@ -469,17 +476,18 @@ calls (section 8.4.1) is reached first.
 
 **Diagnostic codes.** [Diagnostics.td](../include/huc/common/Diagnostics.td)
 owns the stable codes, named message templates, reporting phase,
-warning status, and related notes. The record `warn_old_move` supplies
-the public code [warn-old-move](huc0/diagnostics.md#warn-old-move).
+warning status, and related notes. The record `err_empty_slot` supplies
+the public code [err-empty-slot](huc0/diagnostics.md#err-empty-slot).
 Keep that name stable when the wording changes. The
 [runtime reference](huc0/diagnostics.md) and
 [staging reference](huc1/diagnostics.md) give the triggers and examples.
 
 Run LLVM TableGen at build time. The [generator](../tools/diagnostics.py)
 reads its resolved records and writes a C++20 header for `huc_common`.
-`huc::diag::lookup(huc::diag::Id::warn_old_move)` provides the template,
+`huc::diag::lookup(huc::diag::Id::err_empty_slot)` provides the template,
 argument names, and possible notes. Enum ordinals are build-local.
-Persist the public codes. No LLVM header enters the shared checker.
+Persist the public codes. The generated catalog itself uses only
+standard C++ headers.
 See the [generation commands](README.md#diagnostic-messages).
 
 **One report.** The checker supplies the code, primary range, named
@@ -763,8 +771,8 @@ depth and stops at the limit of section 4.3.
 - Address-taking uses unary `&`.
 
 **Reserved words.** `take` is a reserved unary keyword in both languages, with
-`copy`'s precedence. `drop` is a reserved statement keyword that takes one
-name. Because `copy` and `drop` are reserved, the lifecycle method
+`copy`'s precedence. The statement keyword `drop` takes a local,
+parameter or direct field path. The lifecycle methods
 declarations `fn copy()` and `fn drop()` use their own grammar form, like
 `fn init`. `old` is reserved in both languages too. The parser accepts it
 only right after the opening parenthesis of a parenthesized expression or of
@@ -774,8 +782,8 @@ parenthesis: `(old e)` and `f(old e)`. So `old` has no precedence of its own.
 **The active flag.** `active` is not reserved. The parser accepts the
 postfix form `.[name]` after any postfix expression. Semantic analysis then
 accepts it only as the whole destination of `x.[active] = true;` or
-`x.[active] = false;`, where `x` names a mutable local or by-value
-parameter (HUC0 specification section 7.7). Every other use, and every
+`x.[active] = false;`, with the same writable paths as `drop`
+(HUC0 specification section 7.7). Every other use, and every
 other name in the brackets, is a diagnostic.
 
 **Angle postfix.** The parser preserves an ambiguous angle postfix when syntax
@@ -963,12 +971,17 @@ written as whole-file passes could not do that, and HUC1 would need a second
 checker that drifts from the first.
 
 **Structure completion.** Read each type body twice, using the same
-syntax IDs. First register fields and headers in source order and check
-field defaults. Compute the layout and value properties at the closing
-brace. Then check inline bodies in order, with the parameters bound to
-their original symbols. All fields and methods are visible. Limit lookup
-of named constructor targets and fieldwise parameters to the fields
-preceding the constructor. Its entry expressions see all members.
+syntax IDs. First register fields and headers in source order. Compute
+the layout and value properties at the closing brace. Then check the
+field defaults in field order and the inline bodies in source order, with
+the parameters bound to their original symbols. All fields and methods
+are visible. Limit lookup of named constructor targets and fieldwise
+parameters to the fields preceding the constructor. Its entry expressions
+see all members.
+
+Several inits can share one default, so check it once. The defaults of a
+structure have a `self` symbol of their own. Each `init` that runs them
+binds this symbol to its receiver.
 
 Check object uses, transfers, alignment and the complete path of
 `offset_of` at the use. There is no pending layout or constructor lookup
@@ -979,8 +992,10 @@ static functions permit one forward across the type and its `impl`
 blocks. Keep the original declaration and definition spans on one symbol.
 
 **After an error.** A structure, union or enum with an error in its own
-definition gets no layout. Members, references and complete layouts found
-before the error stay available to tools (section 4.3).
+definition gets no layout. A field default and an inline body are checked
+after the layout, so an error there leaves it available. Members, references
+and complete layouts found before the error stay available to tools
+(section 4.3).
 
 **Name resolution.** Name resolution uses one global declaration registry but a
 separate lookup environment per source file.
@@ -1024,15 +1039,19 @@ constant form. Diagnose undefined behavior there even if another
 part of the initializer needs startup. Continue only along a path
 selected at translation.
 
+Resolve external C linkage by link name across all units. Keep distinct
+declarations for navigation. A strong declaration or a definition makes
+the symbol present. Otherwise leave presence tests to run time. Keep
+the same linkage when joining C and HUC references. A C alias can give
+two different link names the same address.
+
 Classify the whole initializer, including arrays, `old`, defaults
 and Basic fieldwise inits. A stored global read or ordinary
 constructor requires startup. For an undefined operation, keep
 the source range and operands until classification is complete.
 Reject it during required constant evaluation. In a runtime
-initializer apply the
-[startup warning](huc0/diagnostics.md#constant-initializers) to
-each such operation, independently of element order. Use the
-evaluator's target representation for constant `bit_as`
+initializer leave it to the [warnings](#1211-evidence-for-default-warnings).
+Use the evaluator's target representation for constant `bit_as`
 (section 6.2).
 
 For an address, carry the symbol, exact byte offset, type, permissions,
@@ -1044,6 +1063,16 @@ startup, such as equality between one object's end and another's
 start. Preserve the distinction between a pointer difference and
 wrapping subtraction of two `usize` values. Never use host addresses
 to decide a target comparison.
+
+For a cast to an aggregate pointer, find the requested type at the
+target offset in the object's layout. Include bases, union members
+and typed views of storage. A field offset subtracted in
+`usize` must lead back to the element containing that field.
+Only then restore the array's range. The flexible tail of an
+element still ends within that element, even for a runtime index.
+An integer offset beyond all known views of an unnamed pointee
+leaves the new storage unknown. Check the cast itself during
+required constant evaluation. Runtime code needs no added check.
 
 The x86-64 compiler pools identical literal bytes across a translation
 unit. Use the same storage for data initializers and runtime expressions.
@@ -1181,9 +1210,9 @@ types. See the
 **Receivers.**
 
 - Encode receiver kind separately from ordinary parameter types.
-- Borrowed self is an untracked place. Owned self is a tracked first
-  parameter. Bind it before other arguments and apply the by-value
-  handover rule at call entry (section 13.3).
+- Track borrowed `self` and its direct fields inside the method. Require
+  a whole receiver on return and leave cleanup to the caller. Owned
+  `self` is the first by-value parameter (section 13.3).
 - Mutability controls onward relocation, `drop`, and an assignment to
   `self.[active]`.
 - Pointer-owned calls use ordinary unchecked extraction.
@@ -1233,9 +1262,9 @@ and C signature checks. The representation determines layout and
 native scalar transport. Imported C enumeration constants keep their
 existing integer mapping.
 
-**Case sets.** Check a suffixed literal in its own type before applying
-any leading minus in that type. Negate unsuffixed integers exactly.
-For example, `-1u8` gives 255 and `-128i8` fails at `128i8`. Check that
+**Case sets.** Evaluate a case value like any other number, as described
+under "Numeric literals" below. For example, `-1u8` gives 255, `-128i8`
+gives −128 and `-129i8` fails. Check that
 the value fits the selector, then normalize it to the selector type
 and remember the first source range for each value. Reject a second occurrence,
 including aliases. Check complete coverage without enumerating a
@@ -1323,10 +1352,9 @@ operands and `drop_at` one.
   not as an ordinary call parameter. Apply normal built-in conversions,
   Basic/Advanced classification, source permissions, and relocation-state
   checks.
-- Both intrinsics return `void`. Capacity, alignment, and source lifetime
-  preconditions are unchecked.
-- `init_at` ends an existing destination lifetime without cleanup;
-  `drop_at` requires a live value.
+- Both intrinsics return `void`. `init_at` uses the lifetime boundary
+  of HUC0 specification section 6.7.1. Only Advanced `drop_at`
+  requires a live pointee. Evaluate the pointer once in either case.
 
 **Arrays.** Intern `T[N]` by canonical element type and count.
 
@@ -1338,6 +1366,12 @@ operands and `drop_at` one.
 - There is no implicit conversion between existing array values of different
   element types.
 
+**Target aliases.** Resolve the names `usize` and `isize`, also as literal
+suffixes, to the fixed-width types of the target. They are never types of
+their own, so identity, layout, overload choice and symbols see only the
+fixed-width type. For [note-target-alias](huc0/diagnostics.md#note-target-alias)
+compare the types of the two parameter lists as they are written.
+
 **Numeric literals.**
 
 - Keep unsuffixed numeric literals untyped until context or their default
@@ -1347,11 +1381,38 @@ operands and `drop_at` one.
   its selected type, to nearest with ties to even, before any widening.
   Keep subnormal results and rounded zeros. Reject a literal that would
   round to infinity (HUC0 specification section 5.2.1).
-- Fold maximal literal-only integer arithmetic exactly, then check the
-  result's fit; bit operations use inferred widths.
+- Compute each maximal expression of unsuffixed integers as one number of
+  unlimited width, then check only that number. Use one evaluator for a known
+  type, the default type, comparisons and candidate ranking. The type matters
+  only below `~`.
+- Report a shift count outside 0 through 127 when the expression is first
+  seen, and also a zero divisor without `~`. No candidate can change either
+  one. The limit on the count and the limit on nesting bound every number.
+- Record whether each integer expression is literal-only and whether
+  its value depends on a contextual `~`. A shift count is independent of
+  the parameter. Keep the values used to infer a shared default type.
+  Ranking an overload must leave them free for the selected parameter.
+- Attach the value to the whole expression only. Its parts have types for
+  editor queries but no values. Fold `old` inside an exact number after
+  checking its position. Keep storage for a place such as `&(old 1)`.
+- After a typed left operand, check a literal-only shift count against
+  the width of that operand. Check the bound value of a literal-only
+  divisor for zero. Recomputing `~` in an inferred unsigned type can
+  change that value.
+- In a comparison, type the operand beside a literal-only number first,
+  also if only a default fixes that type. A `~` in the number needs it.
+- A comparison with a number outside the type of the other operand has
+  a known result if both operands return. Preserve their effects in
+  order. The number needs no MIR storage. If no type holds it,
+  `type_at` gives no type on its span. Mark the comparison as constant,
+  so [warn-constant-comparison](huc0/diagnostics.md#warn-constant-comparison)
+  repeats no range check.
+- Take a minus together with a signed literal directly behind it.
 - Find lossless common numeric types, handle mixed-sign integer comparisons
   without lossy conversion, and type shift amounts independently.
-- Literal overload candidates must pass fit and count checks before ranking.
+- Before the candidates of an init are ranked, look at every argument once.
+  This finds each error that no parameter can change. Then a literal
+  candidate must pass its fit and count checks.
 - No inference crosses statement boundaries.
 
 **`[noinit]`.** Accept `[noinit]` on a `let` with no initializer: a local
@@ -1560,8 +1621,11 @@ The resolver implements only the ranking specified by the language:
 
 1. exact match;
 2. lossless built-in numeric promotion;
-3. permission-dropping pointer conversion, and conversion of a pointer to a
-   base pointer.
+3. pointer conversions: fewer steps up to a base first, then keeping `mut`.
+
+The selected candidate is at least as good as each other one for every
+argument, and better for at least one. Never add up the ranks of the
+arguments.
 
 Values and pointers do not implicitly convert to each other. A derived value
 never matches a parameter of a base type: that conversion is the explicit
@@ -1845,7 +1909,7 @@ LogicalCopy(value)
 ConstructInPlace(destination, constructor, arguments)
 InitializeAt(pointer, initializer)
 DestructAt(pointer)
-DropLocal(root)
+DropLocal(path)
 SetActive(root, value)
 Call(function, arguments)
 Replace(destination, initializer)
@@ -1935,27 +1999,17 @@ dereference, or a direct subobject.
   `mut`. Direct construction in the destination remains preferred and creates
   no such temporary.
 
-**Relocation.** Relocation accepts a whole tracked local, parameter,
-temporary, or result, or an explicit dereference `*pointer` through `mut T*`,
-or a writable field or element. These forms transfer the whole source value.
-HIR records the cleanup mode: a tracked root updates compiler-managed source
-state, while pointer, field, and element extraction rely on the programmer to
-prevent cleanup of the inactive source slot. Evaluate the source place once
-without changing any pointer's address value.
+**Relocation.** Evaluate the writable source once. HIR preserves the
+distinction between direct field selection and addressing through a
+pointer, index or union. A direct Advanced transfer from a local,
+parameter, `self` or any nested or inherited field cancels cleanup
+for that place. In particular `value.field` and `*(&value.field)`
+have different cleanup behavior. Neither inlining nor a known address
+changes it.
 
-**Field and element sources.** Direct `value.field`, `items[i]`, and
-`pointer->field` sources lower with the same permissions and cleanup mode as
-`*(&place)`. Evaluate the place once.
-
-- HUC does not track partially inactive aggregates; extraction does not
-  suppress the enclosing object's field/element cleanup.
-- Do not reject a typed runtime program solely because extraction leaves an
-  inactive slot for later use or cleanup. Section 12.1 covers the
-  warnings. Existing whole-root and permission errors remain.
-- Neither pointer provenance nor stack/heap allocation selects the cleanup
-  mode. In particular, `*(&local)` does not acquire the direct local's cleanup
-  behavior.
-- Preserve this distinction through inlining and other optimizations.
+A pointer, element, global, union member or field of a temporary has no
+separate flag. The lifetime check in section 12.1 can reject a proven
+second use or cleanup without altering any of these obligations.
 
 **Indirect destinations.** Indirect destinations may be replaced when their
 validity and activity preconditions hold. Containers manage their backing
@@ -1987,19 +2041,16 @@ evaluate the pointer once, then initialize its slot from the second operand
 using `Copy`, `LogicalCopy`, `Relocate`, or destination construction. The
 result is `void`. Do not create a by-value initializer parameter or drop an
 old destination. Evaluate nothing of the second operand before the pointer,
-except its `old` operands. `DestructAt` performs complete destruction at a
-retained pointer, without deallocation. Both leave automatic cleanup state of
-aliased
-roots unchanged. A directly tracked source consumed by `Relocate` still
-updates its own state normally.
+except its `old` operands. `DestructAt` evaluates its pointer once.
+Only an Advanced pointee is destroyed. Both operations leave aliased
+cleanup flags unchanged. A directly moved source updates its own
+state normally.
 
-**`DropLocal` and `SetActive`.** `DropLocal` represents the `drop` statement
-on a tracked root. It performs the same complete destruction as scope exit
-and makes the root Inactive, like a transfer, so scope exit skips it and
-later named uses are rejected. `SetActive(root, value)` represents
-`x.[active] = true;` and `x.[active] = false;`. It sets the tracked state of
-the root to Active or Inactive, and it does nothing else: no construction,
-no destruction, no store into the object, and no lifetime change.
+**`DropLocal` and `SetActive`.** Both use a writable direct path.
+`DropLocal` destroys an Advanced place now and makes it Inactive.
+`SetActive` updates the cleanup state of the selected subtree without
+accessing the object or changing its lifetime. A Basic operand ignores
+both operations except for flag writes to mutable `[noinit]` locals.
 
 ## 8. Compile-time evaluator
 
@@ -2083,11 +2134,11 @@ object, a string literal, or a `meta::allocate` allocation.
   [evaluator checks](huc1/huc1-specification.md#584-native-unions)
   to each reached operation, including a copy or handover. None of
   this bookkeeping appears in printed HUC0 or runtime storage.
-- Every dereference, `init_at`, `drop_at`, extraction, and
-  deallocation is checked against HUC1 specification section 4.1.
-- For `init_at`, evaluate the full expression's `old` operands and the
-  destination pointer, end any old lifetime without cleanup, then evaluate
-  the initializer in that storage.
+- Check every executed dereference, `init_at`, Advanced `drop_at`,
+  extraction and deallocation against HUC1 specification section 4.1.
+- For `init_at`, evaluate the `old` operands, then the pointer. Finish
+  a scalar read or plain Basic copy before ending the old lifetime.
+  For an in-place build, end it before evaluating the initializer.
 - Relocating an enclosing object that carries a live `[norelocate]` payload,
   and `drop` of a root that was already ended as a whole, are evaluator
   errors. Record the end of a whole root separately from the state of its
@@ -2122,7 +2173,7 @@ return. A non-relocatable result uses one logical object throughout.
 - A direct `&a[N]` forms the array's end. For a nested array, preserve
   each row's bounds. Reject an executed access through the end pointer.
   Check actual offsets, remaining bytes and target alignment for every
-  scalar load, scalar store, `init_at` and `drop_at`, including cases
+  scalar load, scalar store, `init_at` and Advanced `drop_at`, including cases
   where static warning evidence was unavailable.
 - Ordering pointers into different blocks and converting a pointer to an
   integer are diagnostics.
@@ -2423,10 +2474,12 @@ permitted changes to compiler storage in source order.
   compiler-library design.
 
 **Allocation.** `meta::allocate<T>(count)` creates a block of `count`
-inactive slots; `meta::deallocate<T>(slots, count)` requires the same block
-start and count and only inactive slots. Reject a retained runtime call to
-either. When a top-level evaluation finishes, mark blocks reachable from live
-`let1` storage and report every unreachable allocation as a leak.
+inactive slots. `meta::deallocate<T>(slots, count)` requires the
+original pointer, type and count. Reject a live Advanced value even
+inside a union or byte buffer. Release ends all Basic lifetimes and
+runs no cleanup. Reject either call in runtime output. After each
+top-level evaluation report every allocation unreachable from live
+`let1` storage as a leak.
 
 **Where `let1` objects live.** Keep a function-local `let1` alive until its
 program-mode preparation completes or its evaluation-mode call finishes
@@ -2690,7 +2743,8 @@ every specialization in the primary's namespace.
   Preserve the function or type namespace.
 - Forward-declare a selected type when needed. If only its name reaches
   runtime code, stop there. Print its definition after the types held
-  by value and before the first use requiring the definition.
+  by value and the declarations that its field defaults need, and before
+  the first use requiring the definition.
 - Print every method and static function body in an `impl`. Keep a
   declaration in the structure, with signature attributes. If an
   ordinary method needs a later signature type such as an enum, put
@@ -2813,7 +2867,9 @@ the specialization-name table checks every new name. A name that already
 belongs to a different key is an internal error, never a silent reuse.
 
 **What the name depends on.** The HUC0 name is deterministic for the defining
-family, canonical arguments, and target-relevant ABI identity. Serialize
+family, canonical arguments, and target-relevant ABI identity. Resolve every
+alias first, also `usize` and `isize`: with 64-bit pointers `Vector<usize>`
+and `Vector<u64>` share one name, in either request order. Serialize
 floating phase arguments by type and target bits, preserving signed
 zero and NaN payloads (HUC1 specification section 1.11). Generation mode,
 body/dependency fingerprints, and ambient HUC1 state do not enter the mangled
@@ -3123,11 +3179,12 @@ stage, and each pass states which stage it takes and which it gives.
 | Stage | Made by | What holds |
 |---|---|---|
 | **Built** | Lowering from HIR | Order, places, temporaries, and full-expression boundaries are explicit. A `DropIfActive` stands at every point where cleanup is due (sections 12.3 and 12.5). Nothing has decided yet whether it runs |
-| **Checked** | The place-state analysis (section 12.1) | The same body. The state of every tracked root is known at every point, and every use of an `Inactive` or `MaybeActive` root has been reported |
-| **Final** | Drop elaboration (section 12.2) | No `DropIfActive` remains. Each one became nothing, a `Drop`, or a `Drop` guarded by a flag. A flag is an ordinary boolean place, listed with the place it belongs to |
+| **Checked** | Automatic cleanup state (section 12.1) | Direct uses, field paths, receiver obligations and pending cleanups have been checked |
+| **Final** | Drop elaboration (section 12.2) | Every pending cleanup has become a skip, an ordinary or guarded drop, or a sequence of part cleanups |
 
-Only final MIR leaves the lifetime passes. The LLVM backend and the interpreter
-both take final MIR, so they run the same cleanup.
+The second lifetime check reads final MIR without changing it. Run
+both checks in `huc check` and every build before optimization.
+The backend and interpreter consume the same cleanup instructions.
 
 ### 11.3 The MIR checker
 
@@ -3163,9 +3220,12 @@ pass's code or reuse its results; it works out the place states again from the
 final MIR alone. Drop elaboration is the most delicate pass, and this gives it
 a second, independent reader.
 
-The checker covers tracked roots only. It says nothing about lifetimes that a
-program changes through pointers, fields, or elements, which HUC leaves
-unchecked (section 12.1).
+Reconstruct the state of each direct part, including untouched siblings.
+Check that a guarded drop tests every required ancestor and no unrelated
+flag. A partial cleanup must discharge the remaining parts before
+`EndParts` and cannot skip a user `drop`. Check that a borrowed receiver
+is whole at return. A verifier failure is a compiler error. Proven
+source lifetime violations are reported by section 12.1 instead.
 
 ### 11.4 Two profiles
 
@@ -3192,22 +3252,18 @@ the whole value's representation and makes the source and all its subobjects
 inactive as part of that operation. It never calls source `drop`, performs
 source component cleanup, or requires source fields to be cleared.
 
-The source operand retains the HIR cleanup mode. A tracked root updates its
-active-state metadata. A pointer, field, or element source ends the slot's
-lifetime but does not search for or alter cleanup metadata of aliased roots or
-enclosing objects. This needs no ownership registry, hidden pointer metadata, or
-per-field/element flags. The destination is active in either case. Backend
-temporaries for the source address must not create a second owning value.
+Relocating a tracked place cancels cleanup for that place and its
+parts. A move through a pointer, index, union or global leaves automatic
+state unchanged. The destination receives the value in either case.
+A temporary holding the source address never owns a second value.
 
 **Overlap.** `Relocate` and Advanced `LogicalCopy` require different,
 non-overlapping source and destination storage. Basic `Copy` retains
 read-then-store self-alias behavior.
-Advanced assignment adds no identity comparison or no-op
-branch. A direct self-assignment of a tracked root is rejected by the use
-check, because the root is Inactive while the right side is lowered. Through
-a pointer it is accepted, and its execution is undefined. Warning
-analysis and checking-build instrumentation are separate from ordinary
-lowering.
+Advanced assignment adds no address comparison. Direct self-assignment
+fails the state check. The lifetime check also rejects proven reads
+after destruction through a fixed pointer. Uncertain aliasing adds no
+diagnostic or fallback.
 
 **State changes.** `ConstructInPlace` makes the destination active once its
 constructor obligations succeed. `Call` takes arguments already bound in
@@ -3227,24 +3283,29 @@ to its state, and then `ConstructInPlace`, `Call`, `LogicalCopy`, or
   it survives through the copy.
 - A nested copy argument runs after the drop, and a selected conditional arm
   forwards the slot.
-- The root of the destination is Inactive from the drop until the assignment
-  ends. It is Active afterward.
+- A tracked destination is Inactive during the build. Its ancestors
+  stay Active but cannot be used as whole values.
 
-**`InitializeAt` and `DestructAt`.** Lower `InitializeAt` by evaluating its
-`old` operands and then its pointer, ending any old lifetime without cleanup,
-and then initializing the indirect destination. Use the existing value
-operations, but return `void` and
-register no automatic cleanup for that slot. Do not end enclosing structure or
-byte-array lifetimes. Lower `DestructAt` to `Drop` of an indirect manual place
-with its required-live precondition.
+**Manual operations.** Evaluate early operands and then the pointer.
+`BeginInit` records where `init_at` ends any old lifetime without
+cleanup. Keep the slot and source span in final MIR.
 
-- Do not consult or update aliased root flags, even for `&local`; preserve
-  that cleanup mode through inlining.
-- Basic destruction needs no runtime call but ends the pointee lifetime in
-  HUC.
-- Neither operation adds allocation/deallocation or source/pointer-clearing
-  code.
-- Invalid runtime preconditions are not required to be checked.
+- For scalar destinations compute the value before `BeginInit`.
+  A divergent expression never reaches the marker.
+- For a plain Basic aggregate copy use `Observe`, `BeginInit` and
+  `CommitCopy` in sequence. Verify the source and target match.
+  The backend can implement the sequence with one overlap-safe
+  transfer, without a full-sized temporary.
+- For every other initializer emit `BeginInit` before building, even
+  if the initializer never returns. A successful build restores the
+  slot.
+
+An Advanced `drop_at` lowers to an indirect `Drop`. For a Basic type,
+keep only evaluation of the pointer. Neither intrinsic changes
+automatic state, even for `&local`.
+
+Neither operation allocates, deallocates or clears storage. Verify
+lifetime evidence on final MIR before passing the body to the backend.
 
 **Arrays and byte storage.** Array initialization builds each element in
 increasing index order. Array copying does likewise; destruction goes in
@@ -3259,25 +3320,27 @@ length or tag state controls explicit cleanup.
 
 ### 12.1 Place state
 
-The place-state analysis takes built MIR and gives checked MIR (section 11.2).
-It tracks whether each compiler-managed root place of an
-Advanced-classified type, and each Basic root declared `[noinit]`, marked
-`[result]`, or named by `drop` or `SetActive`, is:
+[Automatic cleanup state](../src/front/mir/Flow.cpp) runs on built
+MIR. Track Advanced named roots, borrowed receivers, owned temporaries
+and direct fields. Of the Basic bindings, only `[noinit]` locals need
+state checks. Their first whole store builds the value and a fixed
+binding permits that store only while Inactive.
 
-```text
-Inactive
-Active
-MaybeActive
-```
+**Places.** Resolve field paths using the root and field declarations,
+including a separate level for each base. Neither a byte offset nor an
+arbitrary projection instruction identifies a field. Split a path only
+where a move, drop, replacement or flag write can change it independently.
+Include the ancestors of each such path. Other fields follow their
+parent. Stop at pointers, indices and union members.
 
-**`[noinit]` roots and `SetActive`.** A local declared `[noinit]` starts
-`Inactive`, and its first whole store builds in place with no old-value
-cleanup. A whole store to a fixed `[noinit]` root is accepted only where the
-root is `Inactive`; where it is `Active` or `MaybeActive`, the store is a
-diagnostic (HUC0 specification section 7.2). `SetActive(root, true)` makes
-the root `Active`, and `SetActive(root, false)` makes it `Inactive`, from any
-state. The analysis trusts the statement: it does not ask whether a value is
-there.
+**Joins.** Use two bits per tracked place, seen Active and seen
+Inactive. Both bits mean MaybeActive. Combine incoming paths with OR
+until loop and jump states settle. A parent that is absent or Inactive
+contributes zero bits to its children. A MaybeActive parent carries
+their facts from its Active paths. Thus a conditional move of all of
+`box.inner` never makes the fields of a surviving `inner` uncertain.
+Rebuilding a place resets its descendants to Active. A flag write sets
+the selected state throughout that subtree without touching the object.
 
 **Result locals.** A local marked `[result]` is tracked as every root is.
 `return name;` is a use of it, and it must be `Active` there. On that exit
@@ -3289,59 +3352,28 @@ leaves all intervening headers, including any result local they
 declare. The flow checker does not track arbitrary aliases
 (HUC0 specification section 7.8).
 
-**What it guarantees.** This analysis arranges exactly-once destruction for
-tracked roots, provided unchecked pointer, field, and element operations respect
-their cleanup contracts, and provided the program's own `SetActive`
-statements state the truth. Extraction does not update root state;
-programmer-managed storage uses its own initialized-range or equivalent
-bookkeeping. Attempting cleanup of an inactive extracted slot is undefined
-behavior, not a request to discover and suppress that cleanup at runtime.
+**Uses.** Check each containing object from the outside in. A
+`Select` requires an Active owner. A whole use requires every tracked
+part as well. Recheck the containing paths after evaluating the
+right side of a field store. Borrowed `self` starts Active, including
+in an `init`, and must be whole on each return. A constructor entry
+builds its field without a drop.
 
-**The relocation-state check.** The same state drives the required
-relocation-state check (HUC0 specification section 6.12). Any source-level use
-of a tracked root that is `Inactive` or `MaybeActive` at that point is a
-diagnostic in every compilation mode. HIR carries those uses into MIR: copying,
-relocating, taking an address, field projection, method-receiver formation, or
-storing into a field of the root. A field's root is checked when its destination
-is formed, and again after the right side has been evaluated. Storing a whole
-new value, scope-exit `Drop`, and `SlotAddress` are not uses of the old value.
-Computing their operands may still read values and must be checked. Field
-projections used only to form `SlotAddress` through inline fields do not read
-the root. MIR is already sequenced in HUC evaluation order, so later arguments
-are checked against the state left by earlier parameter bindings.
+**Replacement.** Evaluate `old` operands first. Select the destination
+once, destroy its remaining value if active and build the right side.
+The destination is Inactive during the build. Direct transfers in
+`self.buffer = grow(old self.buffer);` cancel the old cleanup before
+the call.
 
-**Replacement.** An Advanced `Replace` of a tracked root makes the root
-Inactive at its drop, before the right side is processed, and Active again on
-its normal completion edge. So a use of the root in the right side is a use
-of an Inactive place: `x = x`, `x = copy x`, and `x = rebuild(x)` are
-diagnostics. The `old` operands of the full expression are processed before
-the drop, in source order. So `x = rebuild(old x)` is valid: the operand
-relocates `x`, and the drop then finds nothing. Relocation into an indirect
-destination makes the tracked source Inactive; possible aliasing does not add
-a no-op edge that would produce MaybeActive.
+**Calls.** Compare resolved paths. Reject an argument move that overlaps
+a borrowed receiver or another argument's direct address in either
+order. A prefix in either direction overlaps. Siblings do not. Include
+nested transfers, `old` operands and the direct address forms listed
+in HUC0 specification section 6.12. An address consumed by a nested
+call does not itself become an argument of the outer call.
 
-**Relocation inside a call.** The pass also rejects a `Relocate` from a root
-that happens during a call's argument evaluation, including in a nested
-expression, in two cases. The first is when the root is the root of the call's
-receiver place. The second is when another argument of that call is an
-`AddressOf` of the root or of one of its fields, whatever its place in the
-list: an `old` operand is evaluated before the arguments that stand before
-it. An address formed inside an
-argument that does not itself become an argument does not count.
-Constructor expressions and intrinsic calls count as calls, including inside
-`field = expression` initializers. Receiver roots, destination roots, and
-`AddressOf` arguments are recognized as HUC0 specification section 6.12
-describes. HIR records the source spellings needed for this: parentheses, `old`,
-field projections, `(&r)->f`, `*&r`, `ptr_as`, and either arm of `?:`. That
-recognition does not change the cleanup mode of `*&r` (section 7).
-
-These checks concern relocations already tracked during argument binding.
-An Advanced assignment needs no further analysis: its root is Inactive while
-the right side is processed, so `x = make_replacement(&x)` and
-`x = x.rebuilt()` are diagnostics of the ordinary use check.
-
-**Reporting.** The pass reports each diagnostic at the HIR source origin of the
-offending use, together with the relocation that made the root inactive.
+**Reporting.** Diagnose the first invalid operation after the fixed
+point. Name the field path and point to the responsible move or drop.
 
 **Control flow.** The analysis processes operations in conditions but does not
 fold their results or infer relationships between them. Consider both
@@ -3371,6 +3403,82 @@ removes branches. Active flags remain a cleanup mechanism: no runtime test of a
 flag is added to permit a use of an Inactive or MaybeActive root. This guarantee
 covers tracked state, not lifetime changes through unchecked pointer aliases.
 
+#### Lifetime evidence in final MIR
+
+[Check lifetime evidence](../src/front/mir/Lifetimes.cpp) independently
+for each final body. Skip a body when no operation can end a lifetime or
+when cleanup analysis has covered all relevant uses. Include in-place
+construction and changes of union member in this decision. A method call
+can use its receiver without a separate dereference.
+
+Follow the selected edge of a constant condition or switch using the
+target's constant evaluator. Otherwise follow all outcomes. Stop at
+`never`. Number the reachable blocks in reverse postorder.
+
+Record each place's storage and value together. A constructor writes
+the slot addressed by its receiver. Classify each instruction once.
+Number pointers and integers that can contribute to an address. If a
+value needs a load from mutable storage, index possible writes and
+calls after identifying published addresses. Only then repeat value
+numbering with the load information.
+
+- Give a place an address. Give a pointer or integer stored there a
+  separate value. Represent each as a constant plus a sum of unknown
+  values with coefficients. Apply the target width to arithmetic.
+  A narrower operation can wrap, so retain its operand and result
+  types when numbering it. A saved copy keeps its original value.
+- For a load, look back to the last possible change. Identify a value
+  across a join only if all ways agree. Equal addresses can come from
+  different union members or from a typed step and an integer. Retain
+  only the common facts about the variable, array, member and layout.
+  Each iteration can create a new value even for an immutable local
+  read through its address. Stop using a value at its definition.
+  When a changing term cancels out of the address, discard the array,
+  member and layout facts that may still depend on it.
+- Two byte ranges are apart if no difference permitted by the target
+  address width can make them overlap. Include the address modulus
+  when computing the common divisor of the unknown coefficients.
+  Separately, an in-bounds typed step moves by whole elements. Retain
+  field offsets within an element, starting a new level for each
+  inline array. An integer conversion discards this layout evidence.
+- Record when a local address becomes available to other code.
+  Globals and caller storage are available from the start. This includes
+  non-relocatable parameters and results built in their final storage.
+  An initializer, field default or user destructor can save `&self`.
+  A user destructor runs before the lifetime ends. A later call may
+  restore the value. Never inspect another function body.
+
+At a use, walk back on every incoming path until a matching lifetime
+end, a possible repair or the start of the value's scope. Count only
+paths on which every guard permits a guarded cleanup. Flag writes and
+`[noinit]` supply no lifetime evidence. A move, destruction or
+`BeginInit` can end a lifetime. Building a native union member ends
+the others. A payload in byte storage has a lifetime separate from
+that storage.
+
+A finished part is usable. One store can start a scalar array or a
+C object. A HUC record needs construction as a whole. For arrays of
+HUC records count the maximum coverage of completed elements. Merge
+overlapping known ranges. Credit a construction at an unknown index
+once. A repeated construction with a changing index can cover the
+array. Outside loops, before crossing a back edge, a wide join can
+keep the largest coverage bound of the incoming alternatives. A bound
+for a whole array proves nothing about a particular index. For records
+retain all possible repairs of fields. If a walk would need more than
+16 distinct histories at a block and cannot combine them, it gives up
+the proof.
+
+Index overlapping lifetime ends. An exact activation can answer a
+later use in the same block until the next overlapping end. For an
+unguarded use, a path in the depth-first tree from the activation or
+its sole forward successor to the use also suffices. This path follows
+increasing block numbers even in a loop. An uncertain match falls back
+to the walk. If a walk cannot establish absence, stay silent.
+
+Report [err-empty-slot](huc0/diagnostics.md#err-empty-slot) at the use
+only when every relevant path proves the value absent. Give a cause.
+Leave cleanup, flags and generated code unchanged.
+
 #### 12.1.1 Evidence for default warnings
 
 Run the [default warnings](huc0/diagnostics.md#default-warnings) in
@@ -3380,94 +3488,60 @@ whole translation unit. Use the selected target. These facts never
 alter the required state check, inserted cleanup, flags or generated
 code. Prefer a required error to a warning for the same cause.
 
-**Union overlap.** Distinct member paths through the same union
-share one replacement boundary. Invalidate the whole old member,
-even beyond the written range. For the read warnings, preserve the
-origins of both paths. Do not infer overlap solely from equal types
-or from sharing an enclosing structure. If a Basic self-assignment
-discards an Advanced member, prefer a proven empty-cleanup warning
-over a second warning for the store.
+**Constant conditions.** Apply the constant test for globals (section 6)
+to conditions, `switch` selectors, indices and byte offsets. Evaluate
+each from its source expression so unrelated globals cannot affect the
+answer. A symbolic address can decide a truth test even when its bits
+are unknown for a `switch`. One operand can decide `&&` or `||` while
+the other needs run time. Each MIR branch or switch names its source
+expression by ID. A synthetic branch has no such ID.
 
-**Match resolved operations.** Compare roots, field declarations,
-receivers, index expressions and pointer paths. Ignore parentheses
-and alternate spellings of the same declaration. Evaluating the same
-index or following a mutable pointer twice can give different objects.
-Conversely, different paths can alias. No general alias analysis is
-required. Distinguish an observation, an address, a copy, a move,
-and a `take` using resolved operations, including implicit receivers.
+**Undefined operations.** For
+[warn-undefined-operation](huc0/diagnostics.md#warn-undefined-operation)
+and [warn-array-bounds](huc0/diagnostics.md#warn-array-bounds) evaluate
+each full expression once, in functions and in runtime initializers.
+Visit both arms of a runtime condition. At a fieldwise call check the
+arguments. Check each field default separately, once for all constructors.
+For a local object, and for a field behind an unknown pointer, use the
+offset and the bounds inside the object. The address itself stays unknown.
+Collect each undefined operation by its expression ID. Report it only if
+the operation can run. An unfinished Basic `=` never uses its destination.
+If [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) reports the
+access, give only that.
 
-- [warn-read-after-drop](huc0/diagnostics.md#warn-read-after-drop)
-  compares the right side of an Advanced assignment with its untracked
-  destination, including reads of inline parts. Apply
-  [warn-init-at-read](huc0/diagnostics.md#warn-init-at-read) to the
-  initializer of `init_at(&place, value)`, including Basic slots.
-  Exclude `old` operands and mere address formation. Suppress a
-  provably unreachable read or one of a finished new part, such as a
-  field already bound by a fieldwise init.
-- [warn-take-after-drop](huc0/diagnostics.md#warn-take-after-drop)
-  covers a `take` after cleanup whose source is the destination or a
-  path through it, including a link that the destructor can free.
-  Prefer this explanation to a second read warning.
-- [warn-old-move](huc0/diagnostics.md#warn-old-move) follows a visible
-  move from the untracked destination in any `old` operand. Include
-  argument binding and owned receivers inside early calls. For
-  `self.buffer = grow(old self.buffer);` cleanup precedes `grow`.
-  In `self.buffer = (old grow(self.buffer));` the call runs first.
-  A successful `take` leaves a default, a copy leaves its source live,
-  and a tracked whole-root transfer follows ordinary state rules.
-  If a later marker may repair the slot, explain what must be live at
-  cleanup. A proven repair removes the warning.
+**Code that can run.** All warnings share one reachability analysis.
+Follow the selected edge of a known branch or switch. Walk reachable
+MIR blocks in reverse postorder so a fixed pointer's definition precedes
+its uses even at a label. Use the recorded start and end blocks of each
+statement and the update block of each loop. A dead `goto` cannot make
+its target reachable. Only a `break` leads out of an endless loop. A fact
+from before the loop must still hold after each round that can finish.
 
-For example, suppose `refill` constructs a new owner with `init_at`
-and returns an integer.
+Track local boolean values through stores, copies and tests. At a join
+keep a value only if all incoming paths agree. Taking the address of a
+flag can expose it to other writers. Drop its value for the rest of that
+lifetime. Revisit loop edges until the facts settle. These facts affect
+only warnings. They never make a stored value a constant initializer.
 
-```huc
-self.buffer = combine((old self.buffer), (old refill(&self.buffer)));
-```
-
-The field is live again at cleanup. Destroy the rebuilt owner exactly
-once before `combine` runs. Neither a matching path nor the position of
-the last marker can cancel cleanup.
-
-**Follow a known empty slot.** For
-[warn-empty-cleanup](huc0/diagnostics.md#warn-empty-cleanup), track
-evidence within one function, separately for each local, by-value
-parameter and inline field.
-
-1. Start at `drop_at(&x)`, `drop_at(&x.f)` or an extraction of the
-   resolved field. A fixed pointer initialized with that address can
-   identify both the operation and a repair through the pointer.
-2. Follow each path to the next destruction, including `drop`,
-   `drop_at`, replacement, and automatic cleanup. In
-   `drop_at(&x); x = make();` an Active root still has cleanup before
-   `make`. A `never` path has no later cleanup. Respect the order of
-   implicit calls at every exit.
-3. A successful `init_at` or whole assignment to a tracked Inactive
-   root restores the slot. Rebuilding `x.left` leaves evidence about
-   `x.right` intact. A new lifetime of `x` ends evidence about its
-   previous fields. Clearing a flag cancels pending automatic cleanup.
-   Setting it again creates no value.
-4. Stop claiming a known empty slot after a possible repair through
-   an alias. Following `remember(&x); drop_at(&x);`, an opaque call to
-   `restore_saved()` can rebuild `x` without receiving it as an argument.
-   Include implicit destructor calls. Resume at a new visible event.
-   Keep distinct paths separate so that a cancellation on the empty
-   path cannot be combined with cleanup on a live path.
-5. Report both the cause and the destruction. If the same move also
-   matches `warn-old-move`, give one report using the stronger evidence.
-   Uncertainty can still justify the possible-move warning.
+Within a full expression, visit the `old` operands first. A call that
+never returns stops subsequent operands and later `for` updates. Keep
+checks on operations that already ran, including cleanup before the
+right side of an Advanced assignment. A Basic `=` stores last, so an
+unfinished right side leaves the destination untouched.
 
 **Check storage and addresses.**
 
 - [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) starts from
-  `u8[N]` or `c8[N]` storage. Follow fixed pointer bindings and
-  address-preserving casts. Scale each arithmetic step by the pointee
-  size at that step, without wrapping. At byte offset `k` in `0..N`,
-  exactly `N - k` bytes remain. Outside that range the address itself
-  violates bounds. With guaranteed base alignment `B` and required
-  alignment `A`, both powers of two, misalignment is certain when
-  `k % min(A, B) != 0`. If `B < A`, weaker alignment alone proves
-  nothing. Report size and alignment separately on the same typed use.
+  `u8[N]` or `c8[N]` storage. Follow fixed bindings and
+  address-preserving casts. Scale each pointer step by the pointee
+  size at that step, without wrapping. An integer address moves in
+  bytes and wraps. The offset can stand on either side of `+`. At byte
+  offset `k` in `0..N`, exactly `N - k` bytes remain. Outside that
+  range the address itself violates bounds. With guaranteed base
+  alignment `B` and required alignment `A`, both powers of two,
+  misalignment is certain when `k % min(A, B) != 0`. If `B < A`,
+  weaker alignment alone proves nothing. Report size and alignment
+  separately on the same typed use.
 - [warn-self-address](huc0/diagnostics.md#warn-self-address) looks
   for an init of a relocatable type storing `&self` or an inline
   part's address into a field, global or through a pointer.
@@ -3476,12 +3550,29 @@ parameter and inline field.
   An argument can be an independent path even when `old` saved it.
   Mere address comparison is legal.
 - [warn-return-local-address](huc0/diagnostics.md#warn-return-local-address)
-  follows addresses of automatic storage through parentheses, pointer
-  casts, fixed pointer bindings and either value arm of `?:`. Include
-  inline fields and elements, owned `self` and `&(old x)`. Stop at
-  indirection. `&x.data` can expose a pointer slot in the frame while
-  `x.data` may designate a separate allocation. Borrowed `self` refers
-  to caller storage. No inference of a view method's contract is needed.
+  follows addresses of automatic storage through parentheses, `old`,
+  address-preserving casts, arithmetic, fixed bindings, either value
+  arm of `?:` and the parts of an array literal or a fieldwise
+  construction. Include inline fields and elements, owned `self` and
+  `&(old x)`. Stop at indirection. `&x.data` can expose a pointer slot
+  in the frame while `x.data` may designate a separate allocation.
+  Borrowed `self` refers to caller storage. No inference of a view
+  method's contract is needed. The two checks above follow a stored
+  value or an argument the same way.
+
+These checks share the origin of each address. Visit each file's range
+of expressions in module dependency order, operands first. A fixed copy
+keeps its origin across imports. An offset, tag or mask can preserve the
+lifetime dependency without preserving the exact byte offset.
+
+Converting a known null pointer to an integer gives the ordinary number
+zero. An integer as wide as a pointer can hold an address. Unary `+`
+keeps the address. `+`, `|` and `^` keep it when exactly one operand
+holds an address, `-` when only the left one does. `&` keeps it when
+the mask is a constant with bits above the low 32 or is written as
+`~x`. `|` and `&` also keep it when both operands are the same address,
+as in `n | n`, possibly through a fixed copy of `n`. Any other
+arithmetic or bit operator gives an ordinary number.
 
 **Check global order.** For
 [warn-global-order](huc0/diagnostics.md#warn-global-order), follow
@@ -3498,26 +3589,20 @@ The three states of a place are one flag, its active flag
 (HUC0 specification section 6.12). The analysis knows it statically. Drop
 elaboration decides where it must also exist at run time.
 
-Drop elaboration takes checked MIR and gives final MIR (section 11.2). It
-resolves each `DropIfActive` from the state of its place at that point:
+Drop elaboration replaces `DropIfActive` in checked MIR. Skip an
+Inactive place. Use the ordinary destructor for a whole value. For a
+partial object, emit the remaining field cleanups in reverse order and
+then the base part. Apply the rule recursively. Restore the hidden
+pointer before a base's user `drop` runs. Reject a partial receiver
+at any level requiring a user `drop`.
 
-- `Inactive`: remove the statement;
-- `Active`: turn it into a `Drop`;
-- `MaybeActive`: guard a `Drop` with the flag.
-
-The flag rules are:
-
-- No flag is needed when static control flow proves a place active or inactive.
-- `MaybeActive` values receive a hidden boolean only when necessary: where
-  a cleanup, or the destruction in an Advanced assignment, depends on it. A
-  Basic root never receives one.
-- `Relocate` from a tracked root marks that root inactive.
-- `Relocate` through a pointer does not update aliased roots' active flags;
-  the programmer prevents cleanup of the now-inactive pointee slot.
-- successful construction or reinitialization marks the destination active.
-- A `[noinit]` local starts inactive.
-- `SetActive(root, value)` becomes a store of `value` into the hidden
-  boolean where the root has one, and nothing where it has none.
+Use a boolean only for a MaybeActive place whose cleanup depends on
+it. A `GuardedDrop` tests every enclosing guard, including its own
+where needed. `EndParts` closes a split cleanup after its last part.
+A whole activation also resets descendant flags. Activate a borrowed
+receiver at function entry, so the flags of its parts start true. Lower
+`SetActive` to flag writes only and preserve this distinction for the
+lifetime check. A Basic value never needs a runtime flag.
 
 A conditional flag belongs to one MIR storage place. It is stored separately,
 as a local or guard state, never as a field of the HUC type. It therefore does
@@ -3629,14 +3714,13 @@ Elaboration handles the operations as follows:
   source; direct results still construct in their final place;
 - binding from an Advanced value becomes one fixed representation-transfer
   `Relocate`, which intrinsically makes the source and all subobjects inactive
-  without requiring source-field clearing; tracked roots update their cleanup
-  state, while pointer, field, and element sources leave source cleanup to
-  the programmer;
+  without clearing the source. Direct fields participate in automatic
+  state. Element and pointer extraction leave cleanup due,
 - a fresh unnamed Advanced result can be transferred directly;
   relocation from named root storage requires `mut` before its name;
 - extraction through `*pointer` requires `mut T*`, not a writable pointer
   binding, and does not modify the pointer's address value;
-- direct field and element extraction has the same meaning as `*(&place)`;
+- preserve the difference between `x.part` and `*(&x.part)`,
 - `take` becomes a Basic copy, or an Advanced relocation straight into the
   actual result slot followed by default construction in the source slot;
 - Advanced assignment evaluates the `old` operands of its full expression,
@@ -3647,13 +3731,11 @@ Elaboration handles the operations as follows:
   destination, binds arguments, then receives the factory result;
 - a call of a fieldwise init binds each argument in its field, and then runs
   what is left of the init on the receiver;
-- `drop name;` becomes `DropLocal`. It requires a mutable, Active root; a
-  Basic operand emits no code but still becomes Inactive;
-- `name.[active] = true;` and `name.[active] = false;` become `SetActive`.
-  It requires a mutable root, in any state, and it builds and destroys
-  nothing;
-- a `[noinit]` declaration emits no initialization. A local root starts
-  Inactive, and a field or a global gets no state at all;
+- `drop` destroys a whole Active Advanced place. It leaves a Basic
+  value unchanged. `SetActive` updates an Advanced place and its parts
+  or a mutable Basic `[noinit]` local. Other Basic writes have no effect.
+- A `[noinit]` local starts Inactive. A field follows its object and
+  a global gets no flag.
 - a whole store to a root that is not known to be Active builds the value,
   and sets the hidden pointer of a virtual structure. For a Basic root whose
   state is MaybeActive it does so on every path;
@@ -3835,6 +3917,7 @@ Basic byte copy does not.
 | Pointer/integer conversion | Target-supported conversion preserving HUC's specified address round trip |
 | Constant address | Emit the target relocation or equivalent data, preserving the full offset through casts and nested aggregates |
 | Address of a C thread-local object | Obtain the current thread's address when the expression runs. Preserve a saved pointer instead of recomputing it at a later read |
+| Address of a weak C symbol without a definition | Emit a weak reference. Never fold a test for null |
 | Native union | Use shared storage at offset zero. The empty default emits no store. Transfer the representation without a runtime tag or payload scan |
 | Basic binding | Scalar or aggregate copy; source remains active |
 | Advanced relocation | Representation transfer without source clearing; update cleanup state only for tracked-root sources |
@@ -3842,8 +3925,8 @@ Basic byte copy does not.
 | Call through a plain function value | One indirect call, with the signature and convention of the function type |
 | Call through a `fn [virtual]` value | Load the hidden pointer, load the entry at `table + value - 1`, and call it (section 13.9) |
 | `copy value` | Resolved `copy` method call when required by the source type |
-| `init_at(pointer, value)` | Evaluate `old` operands and then the pointer, end any old lifetime without cleanup, initialize in place; result is `void` |
-| `drop_at(pointer)` | Emit full drop/field cleanup without freeing storage or updating aliased root flags; a call through the table only for a structure with a virtual `drop` |
+| `init_at(pointer, value)` | Evaluate early operands then the pointer. Place the lifetime boundary according to section 11.5. No old cleanup runs |
+| `drop_at(pointer)` | Evaluate once. For Advanced types destroy without freeing storage or updating aliased flags. Dispatch only for a virtual `drop` |
 | Call to a virtual method | A direct call on an exact place; otherwise load the hidden pointer and the table entry, then call (section 13.8) |
 | `as<Base>(value)` | Copy the base part, or destroy the derived parts and then relocate the base part |
 | Floating unary signs and same-type casts | Keep all bits for unary `+` and a cast to the same type. Toggle only the sign for unary `-`, including on NaNs and zeros |
@@ -3851,8 +3934,8 @@ Basic byte copy does not.
 | Destruction | Explicit user `drop` followed by reverse field cleanup for active values |
 | `T(arguments)` | Run the initializer on its immediate destination. Section 13.3 governs any subsequent handover |
 | Array literal / Advanced array copy | Direct element initialization or copying in increasing index order |
-| `drop name;` | Full cleanup at the statement; the root becomes Inactive and scope exit skips it |
-| `name.[active] = true;` / `name.[active] = false;` | No code, except a store to the root's active flag where one is kept at run time |
+| `drop name;` | Destroy a whole Advanced place and cancel its cleanup. Basic operands emit no code |
+| `name.[active] = true;` / `name.[active] = false;` | Update the flags kept for the selected subtree |
 | Array destruction | Reverse element cleanup |
 | `[noinit]` | Omit the default writes and the `init` call; no startup step for a global; preserve aggregate representation-copy rules |
 | `[result]` local | Non-relocatable: use the caller's place. Otherwise choose registers, frame or result storage; hand over at return before cleanup independently of placement |
@@ -3911,10 +3994,11 @@ evaluate second(); initialize field 1 of the destination
 call the rest of the init on the destination
 ```
 
-Keep that call in MIR for [cleanup diagnostics](../src/front/diagnostics/Cleanup.cpp).
+Keep that call in MIR for [lifetime checks](../src/front/mir/Lifetimes.cpp).
 Before emitting any caller, [identify fieldwise inits](../src/huc0/CodeGen.cpp)
-whose final MIR body is a single block with no instructions and a
-`return`. [Omit the direct call](../src/huc0/Abi.cpp) in this case.
+whose final MIR body is a single block that only activates and checks
+`self` before its `return`. [Omit the direct call](../src/huc0/Abi.cpp)
+in this case.
 This lets the optimizer split a record into fields without first
 having to eliminate a call that takes its address. A base initializer,
 method table store, field initializer or zeroing still requires the call.
@@ -4445,6 +4529,7 @@ defines the attributes and the metadata.
 |---|---|
 | String literal storage | Emit a private constant with a significant address. [`unnamed_addr`](https://llvm.org/docs/LangRef.html#global-variables) permits duplication, which can change pointer comparisons. |
 | Address of an imported C thread-local object | [`llvm.threadlocal.address`](https://llvm.org/docs/LangRef.html#llvm-threadlocal-address-intrinsic) on the thread-local symbol at runtime, before applying field or element offsets |
+| Weak C symbol without a definition | Linkage [`extern_weak`](https://llvm.org/docs/LangRef.html#linkage-types) |
 | `[inline]` | Function attribute `alwaysinline` |
 | `[noinline]` | Function attribute `noinline` |
 | `[cold]` | Function attribute `cold` |
@@ -4559,6 +4644,16 @@ sysroot/startup libraries separately.
 The Clang and LLVM interfaces that this document names were checked against
 LLVM 23.1.5. Check them again whenever the pinned version changes, because
 Clang's C++ interfaces are not stable across releases.
+
+**Licensing.** HUC's own code remains [MIT-licensed](../LICENSE).
+The [pinned LLVM license](../third_party/llvm-project/llvm/LICENSE.TXT)
+is Apache 2.0 with LLVM exceptions. Check file-specific notices for
+third-party code. When redistributing LLVM sources or libraries, include
+the applicable licenses and notices and identify modified files as
+required by [section 4](https://www.apache.org/licenses/LICENSE-2.0).
+The compilation exception covers portions embedded in object code
+by compilation. It does not generally exempt redistribution of LLVM
+libraries or tools.
 
 **The C configuration.** Build Clang's configuration for a C unit with Clang's
 own driver logic (`createInvocation` in LLVM 23.1.5). Give it a command line
@@ -4755,8 +4850,11 @@ symbol hashes must be identical across processes for identical inputs.
   diagnostics, and target queries;
 - array literals in contextual and inferred positions, nested literals,
   deduction and overload ranking, no decay, and copying uncopyable elements;
-- contextual numeric literals, exact literal-only arithmetic, typed overflow,
-  independent shift amounts, mixed-sign comparisons, and fit diagnostics;
+- contextual numeric literals, exact literal-only arithmetic beyond every
+  type, `~` in each type, signed minima, typed overflow, independent shift
+  amounts, mixed-sign comparisons, and fit diagnostics;
+- `usize` and `isize` as names of the target's fixed-width types, in pointers,
+  function types, C signatures, init choices and duplicate inits;
 - fieldwise inits and their long forms, parameter matching and its errors,
   an argument that is built in its field, `mut` before a parameter as an
   error, a parameter of a non-relocatable type, `field = expression`
@@ -4781,7 +4879,7 @@ symbol hashes must be identical across processes for identical inputs.
 - evaluator arithmetic and resource limits;
 - deferred-body delimiter scanning;
 - generation modes and insertion points for `#` in runtime and evaluated bodies;
-- tracked-root versus pointer/field/element extraction cleanup modes;
+- tracked roots and nested fields versus manual and indexed storage,
 - acceptance of writable direct field/element sources, with rejection of
   fixed fields and read-only Advanced pointer sources;
 - `take` source-place checks and Advanced default-constructor selection;
@@ -4795,9 +4893,9 @@ Compile-only assignment tests must reject a tracked root that is used in the
 right side of its own Advanced assignment: `x = x`, `x = copy x`,
 `x = Text(x.size())`, `x = wrap(x)`, and `x = make_replacement(&x)`. They
 must accept the same lines with `old` before the part that uses `x`. For a
-destination that is not a tracked root, they must accept overlapping source
-paths and destination-dependent arguments. Check the applicable warning
-and repeat with warnings disabled. A tracked source relocated into an indirect
+fixed pointer reject a proven read of the destroyed value. Unknown
+aliasing alone cannot justify rejection. Repeat with warnings disabled.
+A tracked source relocated into an indirect
 destination becomes Inactive. Preserve errors for already
 Inactive/MaybeActive sources, incompatible types, missing `copy` support,
 fixed sources, and containing-root relocations such as
@@ -4818,11 +4916,10 @@ its receiver, check that the temporary of `b()` is destroyed after that of
 
 Do not run undefined-behavior cases expecting a particular crash or output.
 
-Compile-only extraction cases must accept otherwise well-typed direct
-field/element moves followed by inactive-slot access, ordinary assignment, or
-enclosing cleanup. Verify the
-[warning cases](implementation-plan.md#diagnostic-cases) without
-executing undefined paths as runtime conformance tests.
+Use the [diagnostic cases](implementation-plan.md#diagnostic-cases)
+to check that only proven lifetime violations outside the direct state
+rules are rejected. Verify that an inactive direct field accepts
+assignment and its untouched siblings are destroyed exactly once.
 
 Ordinary lowering tests should use possibly aliasing parameters to check the
 absence of an implicit comparison or fallback; optimizers need not preserve
@@ -4869,9 +4966,9 @@ existing tracked state. Byte-storage goldens must show aligned LLVM backing
 arrays, omitted writes for `[noinit]`, no implicit payload destruction, and no
 per-element flags. Test payload transfer inside a relocated container, typed
 pointer arithmetic through unused capacity, and address casts without
-uninitialized byte reads. Check live `init_at`: the old lifetime ends before
-the value is evaluated, an `old` operand runs before that, there is no old
-drop, and no pointer result is produced.
+uninitialized byte reads. Check both `init_at` orders in final MIR.
+Keep `old` operands first. No old drop runs and no pointer result
+is produced.
 
 ### 17.3 Execute tests
 
@@ -4950,9 +5047,10 @@ Compile and run small programs that record:
   inline fields and arrays but not pointers, and final addresses for
   constructors, factories, `copy`, array literals, by-value arguments, and
   conditional temporaries;
-- `drop`: cleanup at the statement, Inactive and MaybeActive results, active
-  flags at joins, reinitialization, Basic operands, and rejection of field,
-  pointer, fixed, and inactive operands;
+- `drop` on direct field paths, cleanup at the statement, conditional
+  flags, reinitialization and Basic no-ops. Reject pointers to indirect
+  storage as targets of `drop *p;`, fixed bindings and inactive Advanced
+  operands.
 - `[noinit]` and the active flag: the cases of implementation
   [plan section 13.9](implementation-plan.md#139-noinit-and-the-active-flag),
   including a local built on some paths only, a fixed local assigned once,

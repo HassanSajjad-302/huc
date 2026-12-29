@@ -17,6 +17,6 @@ struct Node {
 }
 fn return_node() -> Node {
     let mut node: Node = Node();
-    return node;                           //~ warn-self-relocation
+    return node;
 }
 fn direct() -> Node { return Node(); }

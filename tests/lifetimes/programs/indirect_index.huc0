@@ -1,0 +1,21 @@
+module indirect_index;
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn drop(&mut self) -> void {}
+}
+fn [noinline] fill(xs: mut Item[2]*) -> void {
+    drop_at(xs);
+    for (let mut i: usize = 0; i < 2; i += 1) {
+        let k: usize = i;
+        let at: usize* = &k;
+        init_at(&(*xs)[*at], Item(7));
+    }
+    drop_at(xs);
+}
+fn main() -> i32 {
+    let mut xs: Item[2] = [Item(1), Item(2)];
+    fill(&xs);
+    xs.[active] = false;
+    return 0;
+}

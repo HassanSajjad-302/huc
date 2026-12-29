@@ -2,6 +2,27 @@
 #include <algorithm>
 
 namespace huc::front::warning {
+// The default warnings and the global order check visit the same full
+// expressions. Keep the return context for the escape check.
+template <class F> void Analyzer::statements(StmtId id, const F &visit) const {
+    if (!flow.runs(id))
+        return;
+    auto &s = tree.statements[id];
+    if (s.binding)
+        visit(tree.decls[s.binding].value, false);
+    statements(s.init, visit);
+    if (s.expr)
+        visit(s.expr, s.kind == syntax::Stmt::Return);
+    for (auto child : s.statements)
+        statements(child, visit);
+    for (auto &arm : s.arms)
+        statements(arm.body, visit);
+    statements(s.body, visit);
+    statements(s.otherwise, visit);
+    for (auto update : s.updates)
+        visit(update, false);
+}
+
 void Analyzer::globals() {
     if (!d.enabled(D::warn_global_order))
         return;
@@ -20,7 +41,9 @@ void Analyzer::globals() {
         std::vector<Call> chain;
         std::set<SymbolId> visited, reported;
         std::function<void(SymbolId, ExprId)> scan;
-        std::function<void(SymbolId, StmtId)> body;
+        auto full = [&](SymbolId parent, ExprId id) {
+            each_evaluation(id, [&](ExprId part) { scan(parent, part); });
+        };
         std::function<void(SymbolId, SymbolId, Span)> call;
         call = [&](SymbolId parent, SymbolId child, Span where) {
             if (!child || !visited.insert(child).second || chain.size() >= 128)
@@ -31,30 +54,12 @@ void Analyzer::globals() {
             chain.push_back({parent, child, where});
             for (auto &field : f.initializers)
                 if (field.value)
-                    scan(child, field.value);
-            body(child, p.definition(child).body);
+                    full(child, field.value);
+            statements(p.definition(child).body, [&](ExprId id, bool) { full(child, id); });
             chain.pop_back();
         };
-        body = [&](SymbolId parent, StmtId id) {
-            if (!id)
-                return;
-            auto &s = tree.statements[id];
-            if (s.binding)
-                scan(parent, tree.decls[s.binding].value);
-            if (s.expr)
-                scan(parent, s.expr);
-            for (auto child : s.statements)
-                body(parent, child);
-            for (auto &arm : s.arms)
-                body(parent, arm.body);
-            body(parent, s.init);
-            body(parent, s.body);
-            body(parent, s.otherwise);
-            for (auto expr : s.updates)
-                scan(parent, expr);
-        };
         scan = [&](SymbolId parent, ExprId id) {
-            if (!id)
+            if (!flow.runs(id) || p.expr(id).op == Op::Old)
                 return;
             auto &h = p.expr(id);
             auto &node = tree.exprs[id];
@@ -72,47 +77,49 @@ void Analyzer::globals() {
                              {p.symbols[edge.from].name, p.symbols[edge.to].name});
                 msg.note(D::note_declaration, late.span, {late.name});
             }
-            if (auto it = p.constant_choices.find(id); it != p.constant_choices.end()) {
-                scan(parent, node.args[0]);
-                if (h.op == Op::Conditional)
-                    scan(parent, node.args[it->second ? 1 : 2]);
-                else if (it->second != (node.op.text == "||"))
-                    scan(parent, node.args[1]);
-            } else
-                for (auto arg : node.args)
-                    scan(parent, arg);
-            if ((h.op == Op::Call || h.op == Op::Construct) && !h.dispatch)
+            for (auto arg : node.args)
+                scan(parent, arg);
+            if ((h.op == Op::Call || h.op == Op::Construct) && !h.dispatch && !flow.interrupted(id))
                 call(parent, h.symbol, node.span);
         };
         if (auto init = p.definition(root).value)
-            scan(root, init);
+            full(root, init);
         else
             call(root, p.default_init(g.type), g.span);
     }
 }
 
+bool Analyzer::only_selects(ExprId id) const {
+    auto &e = tree.exprs[id];
+    return p.expr(id).op == Op::Assign && e.op.text == "=" && !type(e.args[0]).advanced;
+}
 void Analyzer::expression(ExprId id, bool address) {
-    if (!id)
+    if (!flow.runs(id))
         return;
     auto &h = p.expr(id);
     auto &e = tree.exprs[id];
-    if (!h.checked)
+    if (!h.checked || h.op == Op::Old)
         return;
-    switch (h.op) {
-    case Op::Assign: {
+    // A result can alias its reserved slot even if a later operand stops.
+    if (h.op == Op::Assign || h.op == Op::InitAt)
         check_replace(id);
-        auto &lhs = p.expr(e.args[0]);
-        if (fn && p.definition(fn).kind == syntax::Decl::Constructor &&
-            (lhs.op != Op::Variable || p.symbols[lhs.symbol].kind == SymbolKind::Global))
-            check_escape(e.args[1], false);
-        break;
+    if (flow.interrupted(id)) {
+        if (only_selects(id))
+            undefined.erase(e.args[0]);
+        for (auto arg : e.args)
+            expression(arg, arg == e.args[0] && only_selects(id));
+        return;
     }
+    switch (h.op) {
+    case Op::Assign:
+        check_store(path(e.args[0]), e.args[1]);
+        break;
     case Op::InitAt:
-        check_replace(id);
+    case Op::VolatileStore:
+        check_store(pointee(e.args[1]), e.args[2]);
         [[fallthrough]];
     case Op::DropAt:
-    case Op::VolatileLoad:
-    case Op::VolatileStore: {
+    case Op::VolatileLoad: {
         auto pointer = e.args[1];
         auto element = type(pointer).element;
         auto &base = p.types[element];
@@ -133,130 +140,107 @@ void Analyzer::expression(ExprId id, bool address) {
                 }
             }
         }
-        check_bytes(pointer, element, e.span);
+        if ((h.op != Op::DropAt || base.advanced) && check_bytes(pointer, element, e.span))
+            undefined.erase(id);
         break;
     }
     case Op::Address:
         expression(e.args[0], true);
         return;
-    case Op::Index: {
-        auto base = e.args[0], idx = e.args[1];
-        if (type(base).kind == Kind::Array && !p.checked_indices.contains(id)) {
-            auto length = type(base).count;
-            if (auto n = number(idx);
-                n && (*n < 0 || uint64_t(*n) > length || (!address && uint64_t(*n) == length))) {
-                auto &msg =
-                    d.report(D::warn_array_bounds, site(idx),
-                             {std::to_string(*n),
-                              (address ? "0..=" : "0..") + std::to_string(length), text(base)});
-                if (auto sym = p.expr(base).symbol)
-                    msg.note(D::note_declaration, p.symbols[sym].span, {p.symbols[sym].name});
-            }
-        } else if (type(base).pointer() && !address && !type(id).aggregate())
-            check_bytes(base, h.type, e.span, idx);
-        break;
-    }
+    case Op::Index:
     case Op::Deref:
-        if (!address && !type(id).aggregate())
-            check_bytes(e.args[0], h.type, e.span);
+        if (type(e.args[0]).pointer() && !address && !type(id).aggregate() &&
+            check_bytes(e.args[0], h.type, e.span, h.op == Op::Index ? e.args[1] : ExprId{}))
+            undefined.erase(id); // One report is enough.
+        break;
+    case Op::Binary:
+        // The checker decides a comparison with a number that lies outside
+        // the type of the other operand.
+        if (h.constant && d.enabled(D::warn_constant_comparison))
+            for (auto arg : e.args)
+                if (!p.expr(arg).constant && !number(arg))
+                    d.report(D::warn_constant_comparison, e.span,
+                             {text(id), h.bits ? "true" : "false", type(arg).name});
         break;
     case Op::Conditional:
         if (type(id).advanced &&
             (h.transfer == Transfer::Discard || h.transfer == Transfer::Observe)) {
             for (size_t i : {1, 2}) {
                 auto arm = e.args[i];
-                if (p.expr(arm).transfer == Transfer::Relocate && p.expr(arm).root) {
+                if (p.expr(arm).transfer == Transfer::Relocate && p.expr(arm).root &&
+                    flow.finishes(arm)) {
                     d.report(D::warn_conditional_move, site(arm), {text(arm)})
                         .note(D::note_branch, e.op.span, {text(arm)});
                     break;
                 }
             }
         }
-        expression(e.args[0]);
-        if (auto it = p.constant_choices.find(id); it != p.constant_choices.end())
-            expression(e.args[it->second ? 1 : 2]);
-        else if (auto n = number(e.args[0]))
-            expression(e.args[*n ? 1 : 2]);
-        else {
-            expression(e.args[1]);
-            expression(e.args[2]);
-        }
-        return;
-    case Op::Binary:
-        if (e.op.text == "&&" || e.op.text == "||") {
-            expression(e.args[0]);
-            auto n = number(e.args[0]);
-            if (auto it = p.constant_choices.find(id); it != p.constant_choices.end())
-                n = it->second;
-            if (!n || bool(*n) != (e.op.text == "||"))
-                expression(e.args[1]);
-            return;
-        }
         break;
     default:
         break;
     }
+    check_operation(id);
     for (auto arg : e.args)
         expression(arg);
 }
-void Analyzer::statement(StmtId id) {
-    if (!id)
+void Analyzer::check_operation(ExprId id) {
+    auto found = undefined.find(id);
+    if (found == undefined.end())
         return;
-    auto &s = tree.statements[id];
-    if (s.binding)
-        expression(tree.decls[s.binding].value);
-    if (s.expr) {
-        if (s.kind == syntax::Stmt::Return)
-            check_escape(s.expr, true);
-        expression(s.expr);
+    auto &issue = found->second;
+    if (issue.code != D::err_constant_index) {
+        if (!d.enabled(D::warn_undefined_operation))
+            return;
+        d.report(D::warn_undefined_operation, issue.site, {issue.reason});
+        // The later optional check need not say the same access may be null.
+        if (d.enabled(D::warn_null_dereference))
+            seen.emplace(D::warn_null_dereference, site(id));
+        return;
     }
-    bool skip = false;
-    for (auto child : s.statements) {
-        auto &stmt = tree.statements[child];
-        if (skip && !stmt.label)
-            continue;
-        statement(child);
-        skip = stmt.kind == syntax::Stmt::Return || stmt.kind == syntax::Stmt::Break ||
-               stmt.kind == syntax::Stmt::Continue || stmt.kind == syntax::Stmt::Goto ||
-               (stmt.expr && p.expr(stmt.expr).type == never_type);
-    }
-    for (auto &arm : s.arms)
-        statement(arm.body);
-    statement(s.init);
-    auto condition = s.expr ? number(s.expr) : std::nullopt;
-    if (!condition || *condition)
-        statement(s.body);
-    if (!condition || !*condition)
-        statement(s.otherwise);
-    for (auto update : s.updates)
-        expression(update);
+    auto &msg = d.report(D::warn_array_bounds, issue.site,
+                         {issue.arguments[0], issue.arguments[1], issue.reason});
+    if (auto sym = p.expr(tree.exprs[id].args[0]).symbol)
+        msg.note(D::note_declaration, p.symbols[sym].span, {p.symbols[sym].name});
 }
 void Analyzer::run(const mir::Unit &unit) {
+    find_addresses();
     globals();
+    constant::Evaluator evaluator(p, d, sources);
+    const bool enabled = d.enabled(D::warn_undefined_operation) || d.enabled(D::warn_array_bounds);
+    auto full = [&](ExprId id, bool constant = false) {
+        undefined.clear();
+        if (enabled && !constant && flow.runs(id))
+            for (auto &issue : evaluator.undefined(id))
+                undefined.emplace(issue.operation, std::move(issue));
+        each_evaluation(id, [&](ExprId part) { expression(part); });
+    };
     for (auto sym : p.globals)
-        expression(p.definition(sym).value);
+        full(p.definition(sym).value, p.symbols[sym].constant);
+    std::set<ExprId> visited; // Several inits can share a field default.
     for (auto id : p.functions) {
         fn = id;
         if (!p.symbols[id].definition)
             continue;
         for (auto &init : p.symbols[id].initializers)
-            if (init.value) {
-                if (init.field)
-                    check_escape(init.value, false);
-                expression(init.value);
+            if (init.value && visited.insert(init.value).second) {
+                check_escape(init.value, false);
+                full(init.value);
             }
-        statement(p.definition(id).body);
+        statements(p.definition(id).body, [&](ExprId value, bool returned) {
+            if (returned)
+                check_escape(value, true);
+            full(value);
+        });
     }
-    for (auto &body : unit.bodies)
-        if (body.symbol)
-            empty_cleanup(body);
     optional(unit);
 }
 } // namespace huc::front::warning
 
 namespace huc::front {
 void warnings(const Program &p, const mir::Unit &unit, const Sources &s, Diagnostics &d) {
-    if (!d.stopped())
-        warning::Analyzer(p, s, d).run(unit);
+    if (d.stopped())
+        return;
+    warning::Reachability flow(p, unit, s, d);
+    warning::Analyzer(p, s, d, flow).run(unit);
 }
 } // namespace huc::front

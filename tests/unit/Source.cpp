@@ -22,7 +22,7 @@ TEST(diagnostic_templates) {
     CHECK(d.all().front().message() == "no declaration of '{example}' is visible here");
     CHECK(render(d.all().front(), Sources{}, true).find("\"name\":\"{example}\"") !=
           std::string::npos);
-    d.report(D::warn_overlap, {}, {"x", "y"});
+    d.report(D::warn_self_address, {}, {"x", "y"});
     CHECK(d.all().size() == 1);
 }
 

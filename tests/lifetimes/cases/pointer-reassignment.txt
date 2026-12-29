@@ -1,0 +1,180 @@
+A saved pointer and a reassigned pointer may refer to different elements.
+
+struct [nocopy] Item { let n:i32; fn [fieldwise] init(&mut self,n:i32); }
+BODY
+
+--- accept assign-0-1-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+0;
+  q=p+1;
+  drop_at(p);
+  drop_at(q);
+}
+--- accept branch-0-1-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+0;
+  if(b){q=p+1;}
+  drop_at(p);
+  drop_at(q);
+}
+--- accept indirect-0-1-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+0;
+  *(&q)=p+1;
+  drop_at(p);
+  drop_at(q);
+}
+--- accept separate-0-1-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+0;
+  let t:mut Item* = p+1;q=t;
+  drop_at(p);
+  drop_at(q);
+}
+--- reject immutable-copy-0-1-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+0;
+  let kept:mut Item* = q;q=p+1;
+  drop_at(p); // cause
+  drop_at(kept); // error
+}
+--- reject assign-1-0-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  q=p;
+  drop_at(p); // cause
+  drop_at(q); // error
+}
+--- accept branch-1-0-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  if(b){q=p;}
+  drop_at(p);
+  drop_at(q);
+}
+--- reject indirect-1-0-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  *(&q)=p;
+  drop_at(p); // cause
+  drop_at(q); // error
+}
+--- reject separate-1-0-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let t:mut Item* = p;q=t;
+  drop_at(p); // cause
+  drop_at(q); // error
+}
+--- accept immutable-copy-1-0-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let kept:mut Item* = q;q=p;
+  drop_at(p);
+  drop_at(kept);
+}
+--- accept assign-1-0-1
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  q=p;
+  drop_at(p+1);
+  drop_at(q);
+}
+--- accept branch-1-0-1
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  if(b){q=p;}
+  drop_at(p+1);
+  drop_at(q);
+}
+--- accept indirect-1-0-1
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  *(&q)=p;
+  drop_at(p+1);
+  drop_at(q);
+}
+--- accept separate-1-0-1
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let t:mut Item* = p;q=t;
+  drop_at(p+1);
+  drop_at(q);
+}
+--- reject immutable-copy-1-0-1
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let kept:mut Item* = q;q=p;
+  drop_at(p+1); // cause
+  drop_at(kept); // error
+}
+--- reject assign-1-2-2
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  q=p+2;
+  drop_at(p+2); // cause
+  drop_at(q); // error
+}
+--- accept branch-1-2-2
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  if(b){q=p+2;}
+  drop_at(p+2);
+  drop_at(q);
+}
+--- reject indirect-1-2-2
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  *(&q)=p+2;
+  drop_at(p+2); // cause
+  drop_at(q); // error
+}
+--- reject separate-1-2-2
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let t:mut Item* = p+2;q=t;
+  drop_at(p+2); // cause
+  drop_at(q); // error
+}
+--- accept immutable-copy-1-2-2
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+1;
+  let kept:mut Item* = q;q=p+2;
+  drop_at(p+2);
+  drop_at(kept);
+}
+--- accept assign-2-3-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+2;
+  q=p+3;
+  drop_at(p);
+  drop_at(q);
+}
+--- accept branch-2-3-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+2;
+  if(b){q=p+3;}
+  drop_at(p);
+  drop_at(q);
+}
+--- accept indirect-2-3-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+2;
+  *(&q)=p+3;
+  drop_at(p);
+  drop_at(q);
+}
+--- accept separate-2-3-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+2;
+  let t:mut Item* = p+3;q=t;
+  drop_at(p);
+  drop_at(q);
+}
+--- accept immutable-copy-2-3-0
+fn f(p:mut Item*, b:bool)->void {
+  let mut q:mut Item* = p+2;
+  let kept:mut Item* = q;q=p+3;
+  drop_at(p);
+  drop_at(kept);
+}

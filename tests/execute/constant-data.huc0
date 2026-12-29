@@ -82,6 +82,20 @@ let truncated: i32 = as<i32>(-3.9);
 let fractions: u8[2] = [as<u8>(-0.75), as<u8>(255.99)];
 let signed_less: bool = -1i64 < 0xffffffffffffffffu64;
 
+type Call = fn() -> i32;
+fn [noinline] one() -> i32 { return 1; }
+fn [noinline] two() -> i32 { return 2; }
+struct Handler {
+    let code: usize;
+    let call: Call;
+    fn [fieldwise] init(&mut self, code: usize, call: Call);
+}
+let handlers: Handler[2] = [Handler(ptr_as<usize>(one), one), Handler(ptr_as<usize>(two), two)];
+let behind: usize = ptr_as<usize>(one) + 1usize;
+let returned: Call = ptr_as<Call>(ptr_as<usize>(two));
+let first_byte: u8* = ptr_as<u8*>(ptr_as<usize>(one));
+let separate: bool = ptr_as<usize>(one) != ptr_as<usize>(two);
+
 fn main() -> i32 {
     if (address != ptr_as<usize>(&x) || next - address != 8 || !before_end) { return 1; }
     if (unchanged != address || restored != &x || stored.address != address) { return 13; }
@@ -100,5 +114,12 @@ fn main() -> i32 {
     if (zero != 0x8000000000000000u64 || bit_as<u64>(minus_inf) != 0xfff0000000000000u64) { return 10; }
     if (rounded != 16777216.0 || narrowed != -1 || modulo != 255 || truncated != -3) { return 11; }
     if (fractions[0] != 0 || fractions[1] != 255 || !signed_less) { return 12; }
+    for (let mut i: usize = 0; i < 2; i += 1) {
+        let handler: Handler = handlers[i];
+        if (handler.code != ptr_as<usize>(handler.call)) { return 15; }
+        if (ptr_as<Call>(handler.code)() != as<i32>(i) + 1) { return 16; }
+    }
+    if (behind != handlers[0].code + 1 || ptr_as<usize>(first_byte) != handlers[0].code) { return 17; }
+    if (returned() != 2 || !separate) { return 18; }
     return 0;
 }

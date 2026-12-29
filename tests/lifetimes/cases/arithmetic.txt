@@ -1,0 +1,333 @@
+Address arithmetic: loops, casts, wrapping, bit operations and pointer swaps.
+
+struct Item { let mut n: i32; fn [fieldwise] init(&mut self, n: i32); fn drop(&mut self) -> void {} }
+struct Two { let mut a: Item; let mut b: Item; fn [fieldwise] init(&mut self, a: Item, b: Item); }
+struct Keep { let mut at: usize; let mut p: mut Item*; fn [fieldwise] init(&mut self, at: usize, p: mut Item*); }
+fn fix(x: mut Item*) -> bool { init_at(x, Item(1)); return true; }
+fn f(
+    p: mut Item*, k: usize, n: u8, s: i8, w: u32, b: bool, mut q: mut Item*) -> i32 {
+    BODY
+}
+fn main() -> i32 { return 0; }
+
+--- accept alias_args
+drop_at(p);
+init_at(q, Item(1));
+return p->n;
+--- accept alias_index
+drop_at(&p[k]);
+init_at(&p[n], Item(1));
+return p[k].n;
+--- accept and
+drop_at(&p[k]);
+init_at(&p[k & 7], Item(1));
+return p[k].n;
+--- accept and_repair
+drop_at(p);
+if (b && fix(p)) {
+    return p->n;
+}
+init_at(q, Item(1));
+return p->n;
+--- accept array_of_pointers
+let mut t: (mut Item*)[3] = [p, q, p + 1];
+drop_at(p);
+init_at(t[k % 3], Item(1));
+return p->n;
+--- accept array_of_pointers2
+let mut t: (mut Item*)[3] = [q, q, q];
+t[k % 3] = p;
+drop_at(p);
+init_at(t[1], Item(1));
+return p->n;
+--- accept as_number
+drop_at(p + 1);
+init_at(ptr_as<mut Item*>(ptr_as<usize>(p) + 4), Item(1));
+return p[1].n;
+--- accept bytes
+drop_at(p + k);
+init_at(ptr_as<mut Item*>(ptr_as<mut u8*>(p) + 4 * k), Item(1));
+return p[k].n;
+--- accept bytes_back
+drop_at(p + 1);
+init_at(ptr_as<mut Item*>(ptr_as<mut u8*>(p + 2) - 4), Item(1));
+return p[1].n;
+--- accept bytes_one
+drop_at(p + 1);
+init_at(ptr_as<mut Item*>(ptr_as<mut u8*>(p) + 4), Item(1));
+return p[1].n;
+--- reject conditional_bad
+let x: mut Item* = b ? p : q;
+drop_at(x); // cause
+return x->n;  // error
+--- accept conditional_index
+let i: usize = b ? 0usize : 1usize;
+drop_at(&p[i]);
+init_at(&p[b ? 0 : 1], Item(1));
+return p[i].n;
+--- accept conditional_pointer
+let x: mut Item* = b ? p : q;
+drop_at(x);
+if (b) {
+    init_at(p, Item(1));
+}  else {
+    init_at(q, Item(1));
+}
+return x->n;
+--- accept copied_struct
+let mut h: Keep = Keep(k, p);
+let g: Keep = h;
+h.at = 9;
+h.p = q;
+drop_at(&p[k]);
+init_at(&g.p[g.at], Item(1));
+return p[k].n;
+--- accept count_down
+drop_at(&p[0]);
+drop_at(&p[1]);
+let mut i: usize = 2;
+while (i > 0) {
+    i -= 1;
+    init_at(&p[i], Item(1));
+}
+return p[0].n + p[1].n;
+--- accept count_down_ptr
+drop_at(&p[0]);
+drop_at(&p[1]);
+let mut e: mut Item* = p + 2;
+while (e != p) {
+    e -= 1;
+    init_at(e, Item(1));
+}
+return p[0].n + p[1].n;
+--- accept difference
+let far: isize = q - p;
+drop_at(q);
+init_at(p + far, Item(1));
+return q->n;
+--- accept difference2
+let far: usize = ptr_as<usize>(q) - ptr_as<usize>(p);
+drop_at(q);
+init_at(ptr_as<mut Item*>(ptr_as<usize>(p) + far), Item(1));
+return q->n;
+--- accept early_loop
+while (true) {
+    if (p->n > 3) {
+        drop_at(p);
+        break;
+    }
+    p->n += 1;
+}
+init_at(p, Item(1));
+return p->n;
+--- accept early_return
+if (b) {
+    drop_at(p);
+    return 0;
+}
+return p->n;
+--- accept field_index
+let mut h: Keep = Keep(k, p);
+drop_at(&h.p[h.at]);
+init_at(&p[k], Item(1));
+return h.p[h.at].n;
+--- reject goto_bad
+drop_at(p); // cause
+goto done;
+label done: return p->n;  // error
+--- accept goto_retry
+let mut i: i32 = 0;
+label again: drop_at(p);
+init_at(p, Item(i));
+i += 1;
+if (i < 3) {
+    goto again;
+}
+return p->n;
+--- accept goto_skip
+if (b) {
+    goto done;
+}
+drop_at(p);
+init_at(p, Item(2));
+label done: return p->n;
+--- accept loop_bad
+for (let mut i: i32 = 0; i < 3; i += 1) {
+    drop_at(p);
+}
+return 0;
+--- accept loop_carried
+let mut x: mut Item* = p;
+for (let mut i: i32 = 0; i < 3; i += 1) {
+    drop_at(x);
+    x += 1;
+}
+for (let mut i: i32 = 0; i < 3; i += 1) {
+    x -= 1;
+    init_at(x, Item(1));
+}
+return p->n + p[1].n;
+--- accept masked_pointer
+drop_at(p);
+init_at(ptr_as<mut Item*>(ptr_as<usize>(p) & ~0usize), Item(1));
+return p->n;
+--- accept min_index
+let j: usize = k < 3 ? k : 3;
+drop_at(&p[k]);
+init_at(&p[j], Item(1));
+return p[k].n;
+--- accept multiply
+drop_at(&p[2 * k]);
+init_at(&p[k + k], Item(1));
+return p[2 * k].n;
+--- accept multiply2
+drop_at(&p[4 * k]);
+init_at(&p[k * 4], Item(1));
+return p[4 * k].n;
+--- accept narrow_direct
+drop_at(&p[k]);
+init_at(&p[as<u8>(k + 256)], Item(1));
+return p[k].n;
+--- accept narrow_index
+let j: u8 = as<u8>(k + 256);
+drop_at(&p[k]);
+init_at(&p[j], Item(1));
+return p[k].n;
+--- reject other_only
+drop_at(&p[k]); // cause
+init_at(&p[k + 1], Item(1));
+return p[k].n;  // error
+--- reject same
+drop_at(&p[k]); // cause
+return p[k].n;  // error
+--- reject same_copy
+let j: usize = k;
+drop_at(&p[j]); // cause
+return p[k].n;  // error
+--- accept shift
+drop_at(&p[2 * k]);
+init_at(&p[k << 1], Item(1));
+return p[2 * k].n;
+--- accept sign
+drop_at(&p[k]);
+init_at(&p[as<isize>(as<i8>(as<u8>(k)))], Item(1));
+return p[k].n;
+--- accept step_two
+drop_at(&p[0]);
+drop_at(&p[2]);
+for (let mut i: usize = 0; i < 4; i += 2) {
+    init_at(&p[i], Item(1));
+}
+return p[0].n + p[2].n;
+--- accept struct_pointer
+let mut h: Keep = Keep(k, p);
+let r: mut Keep* = &h;
+drop_at(&p[k]);
+r->at = 1;
+h.at = k;
+init_at(&r->p[r->at], Item(1));
+return p[k].n;
+--- accept swap_in_loop
+let mut x: mut Item* = p;
+let mut y: mut Item* = q;
+drop_at(p);
+for (let mut i: i32 = 0; i < 1; i += 1) {
+    let t: mut Item* = x;
+    x = y;
+    y = t;
+}
+init_at(y, Item(1));
+return p->n;
+--- accept swap_pointers
+let mut x: mut Item* = p;
+let mut y: mut Item* = q;
+drop_at(p);
+{
+    let t: mut Item* = x;
+    x = y;
+    y = t;
+}
+init_at(y, Item(1));
+return p->n;
+--- accept swap_twice
+let mut x: mut Item* = p;
+let mut y: mut Item* = q;
+for (let mut i: i32 = 0; i < 2; i += 1) {
+    drop_at(x);
+    init_at(x, Item(1));
+    let t: mut Item* = x;
+    x = y;
+    y = t;
+}
+return x->n + y->n;
+--- accept switch_all
+switch (k) {
+    case 0 {
+        drop_at(p);
+    }
+    case 1 {
+        let t: Item = *p;
+    }  else {
+        drop_at(p);
+    }
+}
+init_at(p, Item(1));
+return p->n;
+--- accept switch_all_bad
+switch (k) {
+    case 0 {
+        drop_at(p);
+    }
+    case 1 {
+        let t: Item = *p;
+    }  else {
+        drop_at(p);
+    }
+}
+return p->n;
+--- accept switch_some
+switch (k) {
+    case 0 {
+        drop_at(p);
+    }
+    case 1, 2 {
+        drop_at(p);
+        init_at(p, Item(1));
+    }  else {}
+}
+if (k == 0) {
+    init_at(p, Item(2));
+}
+return p->n;
+--- accept tagged_pointer
+drop_at(p);
+let t: usize = ptr_as<usize>(p) | 1;
+init_at(ptr_as<mut Item*>(t - 1), Item(1));
+return p->n;
+--- accept wrap_u32
+drop_at(&p[w + 1u32]);
+init_at(&p[w - 4294967295u32], Item(1));
+return p[w + 1u32].n;
+--- accept wrap_u8
+drop_at(&p[n + 1u8]);
+init_at(&p[n - 255u8], Item(1));
+return p[n + 1u8].n;
+--- accept wrap_usize
+drop_at(&p[k + 1]);
+init_at(&p[k - 18446744073709551615usize], Item(1));
+return p[k + 1].n;
+--- accept xor
+drop_at(&p[k]);
+init_at(&p[k ^ 0], Item(1));
+return p[k].n;
+--- accept xor_pointers
+let x: usize = ptr_as<usize>(p) ^ ptr_as<usize>(q);
+drop_at(p);
+init_at(ptr_as<mut Item*>(ptr_as<usize>(q) ^ x), Item(1));
+return p->n;
+--- accept before_and_behind
+drop_at(p - k);
+return (p + k)->n;
+--- reject before_twice
+drop_at(p - k); // cause
+return (p - k)->n; // error

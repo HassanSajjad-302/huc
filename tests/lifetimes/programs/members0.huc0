@@ -1,0 +1,16 @@
+module members0;
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+union Either { let mut left: Item; let mut right: Item; }
+fn [noinline] build(first: bool) -> i32 {
+    let mut both: Either;
+    let place: mut Item* = first ? &both.left : &both.right;
+    init_at(place, Item(7));
+    return first ? both.left.n : both.right.n;
+}
+fn main() -> i32 {
+    if (build(true) != 7 || build(false) != 7) { return 1; }
+    return 0;
+}

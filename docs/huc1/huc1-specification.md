@@ -514,12 +514,15 @@ when only the queued body uses `size_of<Item>()`. The type name must
 already be visible.
 
 Prepare ordinary functions and ordinary `impl` definitions where written.
-Prepare an ordinary inline method of a non-generic structure immediately
-after its structure completes, in source order. It sees every member of
-the structure. Field defaults, headers and initialization targets keep
-declaration order. Check that a field named before `=` in an inline
-`init` or by a fieldwise parameter precedes that `init` in the selected
-source. Its entry expressions and block see the complete structure.
+Check the field defaults of every structure, generic or not, as soon as
+its layout is known (see
+[Declarations and Preparation](declarations-and-preparation.md),
+section 2.1). Then prepare the ordinary inline methods of a non-generic
+structure in source order. Defaults and methods see every member of the
+structure. Headers and initialization targets keep declaration order.
+Check that a field named before `=` in an inline `init` or by a fieldwise
+parameter precedes that `init` in the selected source. Its entry
+expressions and block see the complete structure.
 
 **Evaluation mode.** A compiler call needs its definition and type facts
 at the call. Prepare the body privately and execute it then (section 4.2).
@@ -1003,7 +1006,8 @@ struct-value materialization or allow a pointer into compiler storage to escape.
 
 A function can name module-level `let1` values and those in its own body,
 not enclosing structure/impl block values or module-level phase-loop counters.
-Those block values die at their closing brace; methods cannot capture them.
+Those block values die at their closing brace; methods and field defaults
+cannot capture them.
 A late private preparation that places a module `let1` does not add it to the
 module snapshot used by later method preparation. See the normative
 [impl scope rules](declarations-and-preparation.md#43-initial-scope).
@@ -1498,6 +1502,14 @@ A concrete family specialization is identified by:
 A closed enum value contributes the enum's nominal identity and its
 representation value. Two names for one value select the same
 specialization. Equal representations from distinct enums remain distinct.
+
+An alias adds no identity. This includes `usize` and `isize`, which name
+fixed-width types of the target (HUC0 specification section 4). With 64-bit
+pointers `Vector<usize>` and `Vector<u64>` are one specialization, whichever
+is requested first. For a generic variable `value<T: auto>`, `value<usize>`
+and `value<u64>` are then one variable. With 32-bit pointers they are two. Two
+overloads or full specializations that differ only in such names conflict on
+the target where the names agree.
 
 A floating phase argument contributes its type and exact target bits.
 For example, `bit_as<u32>` can distinguish `0.0f32` from `-0.0f32`
@@ -2304,7 +2316,8 @@ would round to infinity is a type-checking error
 The evaluator checks every executed operation. Each of these is a compile-time
 diagnostic with the evaluation call stack, never host undefined behavior:
 
-- signed overflow, integer division by zero, and invalid shifts;
+- signed overflow, integer division by zero, and invalid shifts. A quotient
+  that does not fit is an overflow for `%` too, as in `-128i8 % -1i8`;
 - a [floating-to-integer conversion](../huc0/huc0-specification.md#55-casts)
   of a nonfinite operand or one whose value after truncation toward
   zero is outside the destination range;
@@ -2322,18 +2335,16 @@ diagnostic with the evaluation call stack, never host undefined behavior:
   diagnostic in each whole-value operation: the ordinary copy of a Basic
   value, a `copy` expression, and a relocation
   (HUC0 specification section 4.9.8);
-- destroying an inactive slot; constructing over a live value is allowed
+- destroying an inactive Advanced slot. Construction may replace a value
   without cleanup, but leaked resources still follow section 4.3;
 - relocating an enclosing object that carries a live `[norelocate]` payload;
-- `drop` of a local whose lifetime ended or that still has an inactive
-  part. Restoring an ordinary field permits cleanup. Rebuilding only a
+- `drop` on an Advanced place whose lifetime ended or that still has an
+  inactive part. Restoring an ordinary field permits cleanup. Rebuilding only a
   virtual base does not restore the derived object (section 5.11,
   HUC0 specification section 7.6).
-- a read, a cleanup, or an Advanced assignment that reaches a local whose
-  active flag was set to true while no value is there. The assignment to
-  `.[active]` itself is always valid, also for a local whose parts are gone
-  or rebuilt, or that was destroyed as a whole
-  (HUC0 specification section 7.7);
+- a read or cleanup that reaches a missing value after its automatic
+  state was set to Active. Flag writes affect only cleanup state
+  (HUC0 specification section 7.7).
 - handing over an incomplete value, using a pre-handover pointer to access a
   handed-over value, or accessing a relocatable non-scalar result's reserved
   storage independently (including building there with `init_at`);
@@ -2385,6 +2396,13 @@ is evaluated. A Basic `take` remains a read. An untaken branch does not execute
 the operation, and merely preparing a runtime `take` does not require a
 proof that its operands are distinct.
 
+**Manual initialization.** Evaluate `old` operands and the pointer
+once. For scalar destinations and plain Basic copies the old lifetime
+ends after the value has been read, before the store. For all other
+initializers it ends before the in-place build, including a Basic
+constructor. Apply HUC0 specification section 6.7.1 to each concrete
+specialization, both during evaluation and in emitted code.
+
 **Assignment order and `old`.** The evaluator runs an Advanced assignment
 as HUC0 specification section 6.3 gives it: the destination, the cleanup of
 the old value, and then the right side, built in the destination. It runs
@@ -2393,20 +2411,19 @@ are written (HUC0 specification section 5.1). A part of a new value is live
 as soon as it is built, and a field of a fieldwise init is live as soon as
 its argument is bound. A right side that reads the old value of its
 destination with no `old` meets a slot that holds no live value. The
-evaluator reports that read, also for a field, an element, and a pointee,
-where a runtime build has no check.
+evaluator also checks accesses through aliases on the executed path
+when the static check could not establish the identity of the slot.
 
 In `dst = as<Base>(source);` for an Advanced destination, destroy the old
 `dst` if active before evaluating the conversion and cleaning up the
 derived parts. In `dst = (old as<Base>(source));` evaluate the conversion
 before selecting `dst`. The same order applies to nested conversions.
 
-An `old` operand that moves an untracked Advanced field leaves ordinary
-cleanup due. If the evaluator reaches that cleanup with the field empty,
-it reports [err-eval-empty-drop](diagnostics.md#err-eval-empty-drop),
-even with warnings disabled. If a later marked operand rebuilds the
-field, the assignment destroys the rebuilt value once. No marker
-position changes the cleanup rule.
+A move from a direct Advanced field cancels that field's cleanup.
+A move through a pointer or index leaves cleanup due. An empty slot
+reached at destruction gives [err-eval-empty-drop](diagnostics.md#err-eval-empty-drop).
+Both `drop` and `drop_at` leave Basic values live. Evaluate the pointer
+operand of `drop_at` once, even for Basic values.
 
 **Call boundaries and marked locals.** The evaluator uses distinct logical
 objects for a fresh relocatable argument and its parameter, and for a
@@ -2448,8 +2465,8 @@ deferred; it needs a byte-level model of target representation. Constructing
 and accessing typed payloads inside byte-array storage is supported: the
 evaluator tracks target offsets, live payloads, and written bytes without
 exposing another type's raw representation. Check the remaining space
-and target alignment at each executed `init_at`, `drop_at`, scalar
-load, and scalar store. A dynamic offset can fail even when no static
+and target alignment at each executed `init_at`, Advanced `drop_at`,
+scalar load and scalar store. A dynamic offset can fail even when no static
 [warn-byte-slot](../huc0/diagnostics.md#warn-byte-slot) was possible.
 
 Eligibility is checked along the executed path, following the call chain into
@@ -2567,9 +2584,13 @@ meta::deallocate<T>(slots, count) // releases them
 `T` on the compiler heap; `count` may be zero. Values enter and leave the
 slots through `init_at`, `drop_at`, and
 extraction (HUC0 specification section 6.7), and pointer arithmetic stays within the allocation.
-`deallocate` requires the pointer and count that `allocate` returned, and every
-slot must be inactive. Allocated memory counts toward the evaluator's memory
-limit.
+`meta::deallocate` requires the original block, pointer, element type
+and count. Reject a live Advanced value anywhere in the allocation,
+including a union or byte-buffer payload
+([err-eval-live-slot](diagnostics.md#err-eval-live-slot)).
+Clearing an active flag does not end a lifetime. Release runs no
+destructors and ends any remaining Basic lifetimes. Allocated memory
+counts toward the evaluator's memory limit.
 
 Both operations exist only in compiler execution. A runtime request that
 retains a call to either is rejected, so a library allocator selects them with
@@ -2704,12 +2725,11 @@ are not promised to terminate.
 
 ### 5.2 Inference, arrays, and concrete output
 
-A `let` may use `: auto` only with an initializer: a local, a `let1`, a
-global, or a field. It deduces one type, not a reference or expression
-category. `auto` may also stand for a part of the type (section 5.2.1).
-Runtime parameters and results need explicit types; generic parameters have
-their own rules. An omitted `: Type` and destructuring declarations are not
-shorthand forms.
+A local, a `let1` or a global may use `: auto` if it has an initializer. It
+deduces one type, not a reference or expression category. `auto` may also
+stand for a part of the type (section 5.2.1). Fields, runtime parameters and
+results need explicit types; generic parameters have their own rules. An
+omitted `: Type` and destructuring declarations are not shorthand forms.
 
 ```huc
 let number: auto = 5;                 // i32
@@ -2717,10 +2737,10 @@ let bytes: auto = [1u8, 2, 3];         // u8[3]
 let grid: auto = [[1, 2], [3, 4]];     // i32[2][2]
 ```
 
-The printer spells the exact concrete type of every inferred declaration.
-A foreign
-type with no HUC spelling requires a C typedef, rather than leaving `auto` in
-the output. See [C staging](c-integration-staging.md).
+The printer spells the exact concrete type of every inferred declaration. A
+type that came from `usize` prints as the fixed-width type of the target. A
+foreign type with no HUC spelling requires a C typedef, rather than leaving
+`auto` in the output. See [C staging](c-integration-staging.md).
 
 Array counts may be any compile-time `usize` expression. They must be positive,
 and the layout must fit the target. Every printed count is a literal. A library
@@ -2738,9 +2758,9 @@ take no attribute lists. A generic `let` header has neither a list nor binding
 
 #### 5.2.1 `auto` inside the type of a `let`
 
-In the type of a `let` that has an initializer, `auto` may stand for a part
-of the type. Each `auto` is deduced from the initializer. The examples use
-locals; the list of places follows.
+In the type of a local, a `let1` or a global that has an initializer, `auto`
+may stand for a part of the type. Each `auto` is deduced from the
+initializer. The examples use locals.
 
 ```huc
 let view: auto* = &robot;            // Robot*, also when robot is writable
@@ -2780,30 +2800,16 @@ section 1.2. That gives these results:
 Plain `let name: auto = value;` is the same rule with the whole type as the
 one unnamed binder. Its meaning does not change.
 
-**`auto` may stand in the type of any `let` that has an initializer at its
-declaration:** a local, a `let1`, a global, or a field. This holds for plain
-`auto` and for `auto` as a part of the type.
-
-- **A local.**
-- **A `let1`**, also at module level.
-- **A global:**
+A `let1`, also at module level, and a global follow the same rules, for
+plain `auto` and for `auto` as a part of the type:
 
 ```huc
-pub let max_commands: auto = 64usize;      // usize
+pub let max_commands: auto = 64usize;      // u64 with 64-bit pointers
 
 let commands: Command[auto] = [            // Command[2]
     Command("help", show_help),
     Command("quit", quit),
 ];
-```
-
-- **A field with a default:**
-
-```huc
-struct Parser {
-    let keywords: Text[auto] = ["if", "else", "while"];   // Text[3]
-    let mut depth: auto = 0;                               // i32
-}
 ```
 
 **Deduction never makes a declaration legal.** A declaration with `auto` is
@@ -2812,29 +2818,13 @@ accepted only if it would be accepted with the deduced type written out.
 for storage or layout. The rules for a global are in
 HUC0 specification section 2.2.2.
 
-Four rules hold for a field:
-
-- **Only the type is taken from the default.** The default is not run to
-  find it. For `let id: auto = next_id();`, the type is the declared result
-  of `next_id`. The call still runs at each construction that uses the
-  default, and not where a constructor supplies its own value.
-- **The type is fixed once. The value is not.** A constructor's entry for
-  the field is checked against the deduced type by the ordinary rules of
-  initialization. For `keywords`, an array of four is an error. A value
-  that an ordinary initialization would convert, such as a numeric
-  promotion, is accepted.
-- **Check the default where it stands.** A default such as
-  `let bytes: auto = size_of<Parser>();` needs the layout of the
-  unfinished `Parser` and is an error. Put the query in an `init` entry
-  or a method body. A call to an earlier generic function returning
-  `usize` may use the layout in its queued body (section 1.5).
-- **In a generic structure, the default is checked for each
-  specialization**, as the body is
-  (section 1.5).
-
 What stays out:
 
 - **A `let` with no initializer.** There is nothing to deduce from.
+- **A field,** also one with a default. The layout needs the type of every
+  field before the defaults are checked, and it must not depend on a value.
+  Write `Text[3]`, not `Text[auto]`
+  ([err-auto-field](diagnostics.md#err-auto-field)).
 - **A parameter and a result.** They have no initializer. They keep written
   types. `fn f<T: auto>(value: T)` already deduces a parameter's type and
   gives it a name. A written result lets a caller see the type without
@@ -2846,12 +2836,12 @@ count. Each `auto` is separate. Two of them may deduce different types.
 Code that needs two parts to be equal names a binder in a generic function.
 
 **The cost.** A reader may have to look at the initializer to know the type
-of a field or a `pub` global. With `Text[auto]` that is a small step. With
-plain `auto` it is a larger one, and the author chooses it.
+of a `pub` global. With `Text[auto]` that is a small step. With plain `auto`
+it is a larger one, and the author chooses it.
 
 The printer writes the full type:
-`let view: Robot* = &robot;`. A field or a global is printed with its full
-type too, so HUC0 still has no `auto` and every count is a literal.
+`let view: Robot* = &robot;`. A global is printed with its full type too, so
+HUC0 still has no `auto` and every count is a literal.
 
 **Left out.** Three related forms are not provided:
 
@@ -2999,9 +2989,9 @@ not declare a fieldwise copy: that copy runs no `init`, so it would not
 count the new wrapper.
 The second `if1` omits `reset` when `T` cannot be default-initialized.
 
-`if1 (is_basic<T>())` can end a copied Basic source's lifetime without trying
-to destroy an extracted Advanced source. A library can also reject types that
-cannot relocate before attempting a transfer:
+After growth, a copied Basic source can stay live until its slot is
+reused or released. A library can reject types that cannot relocate
+before attempting a transfer.
 
 ```huc
 // destination is suitable storage, disjoint from the live source.
@@ -3152,11 +3142,20 @@ inits, and HUC0 selects again among those printed. Resolution uses:
 
 1. exact type matches;
 2. built-in lossless numeric promotions;
-3. permission-dropping pointer conversion, and conversion of a pointer to a
-   base pointer (HUC0 specification section 4.10.6).
+3. pointer conversions: dropping `mut`, and converting up to a base
+   (HUC0 specification section 4.10.6). Fewer steps up are better. For the
+   same structure, keeping `mut` is better than dropping it.
 
 No user-defined implicit conversion participates. A derived value does not
-match a parameter of a base type (section 5.11). A tie is a diagnostic.
+match a parameter of a base type (section 5.11).
+
+One candidate must win against each other one: at least as good for every
+argument, and better for at least one. Never add up the ranks of the
+arguments. If no candidate wins, the call is ambiguous. With overloads for
+`(Circle*, i64)` and `(Shape*, i32)`, `f(circle, 1i32)` is ambiguous for a
+`Circle*` and for a `mut Circle*`. A bare `null` fits every pointer and
+function type equally well. A null with a type ranks like any value of that
+type.
 
 There is no ADL. Unqualified lookup uses lexical scopes; qualified lookup
 uses its named namespace or type. Argument types never add free-function
@@ -3180,14 +3179,16 @@ matched before its type is fixed:
 - it matches any other type of the same kind that can represent its value at
   the level of a lossless promotion (this section, rule 2).
 
-A candidate is viable only if the literal-only expression's value fits its
-type, and any bit operator in it is valid for that type. Otherwise the
-candidate is skipped rather than reported. So `f(200 + 100)`, whose exact
-value is `300`, skips `f(x: u8)` and picks `f(x: i32)`. The fit error applies
-only when no candidate is viable, or when there is no overload.
+A candidate is viable only if the exact value fits its type (HUC0
+specification section 5.2.1). Otherwise the candidate is skipped rather than
+reported. So `f(200 + 100)`, whose exact value is `300`, skips `f(x: u8)` and
+picks `f(x: i32)`. The fit error applies only when there is no overload. A
+zero divisor or a wrong shift count that no type can change is an error
+before any candidate is tried.
 
 For example, `f(1)` picks `f(x: i32)` over `f(x: i64)`, and is ambiguous between
-`f(x: u8)` and `f(x: u16)`, which is a diagnostic as ties are today.
+`f(x: u8)` and `f(x: u16)`. `f(1 << 31)` picks `f(x: i64)`, like
+`f(2147483648)`. More examples are in HUC0 specification section 7.5.
 
 An array literal argument (HUC0 specification section 4.7.5) is matched the same way, element by
 element. It is an exact match for its default type. It matches another array
@@ -3202,11 +3203,11 @@ f([1, 2]);      // with only f(x: i32[3]): wrong count, error
 ```
 ### 5.8 Runtime checks and compiler execution
 
-Checked use of relocated roots runs on each prepared runtime body, including
-each concrete generic specialization. Resolved `if1`, `for1`, and `while1`
-are not runtime branches. A body that transfers one argument twice can be valid
-for a Basic argument and invalid for an Advanced one. Diagnostics identify the
-specialization and its generation chain.
+Apply both checks of HUC0 specification section 6.12 to every concrete
+prepared body and to emitted HUC0. Resolved `if1`, `for1` and `while1`
+contribute the selected operations only. The same source can copy a
+Basic value twice or attempt two moves of an Advanced one. Identify
+the specialization and generation chain in diagnostics.
 
 **Guards and warnings.** Apply HUC0 specification section 5.1 to each
 prepared full expression after phase selection and insertion, before
@@ -3243,12 +3244,16 @@ fn renew<T: auto>(holder: mut Holder<T>*, flag: bool) -> void {
 }
 ```
 
-Basic assignment keeps the old field live during `wrap`. On the
-Advanced path `init_at` builds in the empty slot. Using `=` there
-would merit [warn-old-move](../huc0/diagnostics.md#warn-old-move).
-The address must stay valid through the call. The false branch still
-needs ordinary cleanup. A non-relocatable field cannot be moved out
-by either spelling.
+For Basic `T`, assignment reads before storing. For relocatable
+Advanced `T`, `init_at` builds in the empty slot. Ordinary assignment
+through the fixed pointer would attempt a second destruction
+([err-empty-slot](../huc0/diagnostics.md#err-empty-slot)). The address
+must remain valid. A non-relocatable field cannot be moved out.
+
+Inside a method, `self.item = wrap(old self.item);` works for both
+Basic and relocatable Advanced `T`. For the latter, the direct move
+makes `self.item` Inactive. Assignment then builds without a drop.
+A borrowed `self` must be whole on return.
 
 **The result local.** The rules of HUC0 specification section 7.8 are
 checked on each prepared body too. In this example, `T` is copyable and
@@ -3325,12 +3330,17 @@ An executing compiler function uses ordinary `if`, `switch`, `goto`,
 storage belongs to the compiler call, not the runtime program. `for1` instead
 uses `let1` and prepares a deferred body once per iteration.
 
-The `drop` statement and an assignment to `.[active]` work on function-local
-`let1 mut` values with scoped cleanup, not module-level `let1` or expression
-bindings. Actual lifetime requirements still apply. Setting the flag to
-false does not excuse a leaked compiler allocation.
-Every slot passed to `meta::deallocate` must be inactive, including copied
-Basic slots. This is stricter than reusing a live slot with `init_at`.
+Function-local `let1 mut` bindings with scoped cleanup and their direct
+fields admit `drop` and `.[active]`. Module-level `let1` and expression
+bindings do not. Only Basic `[noinit]` locals change state on a flag
+write among Basic values. A flag write never excuses a leaked allocation.
+
+In `Vector<T>`, `reserve` transfers the live prefix into new storage,
+then releases the old block. `pop` shortens the vector and returns the
+last element. A copied Basic source can stay live outside the length
+until `push` reuses the slot with `init_at` or the block is released.
+`clear` still visits live elements in reverse order. Only Advanced
+elements need destruction (section 4.3).
 
 The [generic value examples](value-semantics-staging.md) show container guards
 and manual element lifetime management. The
@@ -3561,9 +3571,10 @@ to that wrapper.
 an untaken ordinary path. A union member contributes zero to an
 [`offset_of` path](#field-offsets). Preserve the query in ordinary
 code even when taking the field's address is forbidden. Apply
-the [overlap warnings](../huc0/huc0-specification.md#84-warnings-and-checking-builds)
-to concrete member paths. Report the read, the operation ending
-the old lifetime and their insertion origins.
+[lifetime evidence rules](../huc0/huc0-specification.md#lifetime-evidence)
+to concrete member paths. A scalar or plain Basic copy may read the
+live member before replacement. For an in-place build, report a
+proven read of an ended member and the corresponding insertion origins.
 
 **Compiler execution.** Start with no live member on default
 initialization. Track each selection by declaration, including
@@ -3603,9 +3614,9 @@ even on untaken ordinary paths. Reject any undefined operation
 reached during required constant evaluation, including signed
 overflow. This rule also applies when evaluating the condition
 of `?:` or the left operand of `&&` or `||` in constant form.
-Elsewhere in a runtime initializer, an undefined operation of
-constant form gets the
-[startup warning](../huc0/diagnostics.md#constant-initializers).
+Elsewhere in runtime code, an operation that its known operands make
+undefined gets
+[warn-undefined-operation](../huc0/diagnostics.md#warn-undefined-operation).
 Preserve the request or insertion site. For a computed invalid
 conversion the context determines the diagnostic.
 
@@ -3613,7 +3624,7 @@ conversion the context determines the diagnostic.
 |---|---|
 | Required constant evaluation | Reject a reached invalid cast with its value and target type, as in standalone HUC0 |
 | Compiler execution | Report [err-eval-enum](diagnostics.md#err-eval-enum) or [err-eval-overflow](diagnostics.md#err-eval-overflow) only when execution reaches the operation |
-| Ordinary runtime code | Retain the conversion and its precondition. Apply the [startup warning](../huc0/diagnostics.md#constant-initializers) in runtime initializers. Add no implicit test |
+| Ordinary runtime code | Retain the conversion and its precondition. Give [warn-undefined-operation](../huc0/diagnostics.md#warn-undefined-operation) for a known invalid operand. Add no implicit test |
 
 **Addresses.** Given the `table` declaration in
 HUC0 specification section 2.2.3, a generic variable can supply the
@@ -3625,9 +3636,10 @@ let cell<I: usize> {
 }
 ```
 
-For `cell<3>` print `&table[3usize].value` as the concrete
-initializer. Keep the symbol, index and field path so HUC0 can
-check bounds and permissions and emit the target relocation.
+For `cell<3>` and a target with 64-bit pointers, print
+`&table[3u64].value` as the concrete initializer: the index is a
+compiler value of type `usize`. Keep the symbol, index and field path
+so HUC0 can check bounds and permissions and emit the target relocation.
 Report `cell<4>` at the index with the request site. The direct
 end pointer `&table[4]` remains valid.
 
@@ -3658,6 +3670,17 @@ keeps namespaces and concrete declarations; original
 imports and aliases are resolved before printing. A root HUC0 file can reopen
 all required namespaces, and its private declarations share one file's scope.
 This does not relax HUC1's original import, privacy, or owning-file checks.
+
+`usize` and `isize` stay where the source wrote them, because every HUC0 module
+has the same two aliases. An inferred type, a type argument and the suffix of a
+compiler value name the fixed-width type instead. For a target with 64-bit
+pointers and `let1 amount: usize = 1 + 2;`:
+
+| HUC1 | Printed HUC0 |
+|---|---|
+| `let n: auto = 3usize;` | `let n: u64 = 3usize;` |
+| `let limit: usize = amount;` | `let limit: usize = 3;` |
+| `Count(amount)`, with inits for `i32` and `usize` | `Count(3u64)` |
 
 ### 5.10 Source positions
 
@@ -3959,9 +3982,9 @@ section adds only the staging rules.
   way. Nothing is converted up during deduction. A request with explicit
   arguments, such as `show<Shape>(&circle)`, then converts the pointer as an
   ordinary call does.
-- **Overload ranking.** Converting a pointer to a base pointer ranks with the
-  permission-dropping pointer conversion (section 5.7). Two candidates that
-  are otherwise equal tie, and the call is a diagnostic.
+- **Overload ranking.** A nearer base is better than a farther one
+  (section 5.7). With overloads for `Shape*` and `Circle*`, a `mut Circle*`
+  takes the second one.
 - **A value never converts up by itself**, also after substitution. For a
   parameter of type `Base`, or an inherited method with an owned receiver,
   the caller writes `as<Base>(derived)`
@@ -4101,11 +4124,11 @@ that too, because it accepts whatever a binding accepts
   outside an array of exactly that type; and calling a method on a virtual
   derived object, or using or destroying it whole, after only a base was
   built over its base part.
-- A direct call to an abstract method from its own structure's `init` or
-  `drop` is a compile-time error
+- A call on `self` to an abstract method from its own structure's `init`,
+  `drop` or field default is a compile-time error
   ([err-abstract-call](../huc0/diagnostics.md#err-abstract-call)).
-  Indirect dispatch to the abstract slot during construction or destruction
-  causes a fatal runtime error. During compiler execution, report
+  Any other call that reaches the abstract slot during construction or
+  destruction causes a fatal runtime error. During compiler execution, report
   [err-eval-panic](diagnostics.md#err-eval-panic) only if execution reaches
   that slot (section 4.1).
 
@@ -4252,7 +4275,8 @@ sort_by<Person, by_age>(people, count);
   implementation and prints `pointer->Shape::describe()` instead. It is an
   error if that method is abstract in `Shape`. Both use existing HUC0 calls,
   evaluate the receiver once before the other arguments, and need no forwarding
-  function.
+  function. Both need the complete `Shape` at the call. A call through a
+  stored plain callback does not, because it only passes the pointer.
 - **A binder that holds a cast address.** When the signatures differ only in
   raw pointers (HUC0 specification section 4.11.12), print the named call and
   convert the differing pointer arguments and result with `ptr_as`. Here
@@ -4430,7 +4454,8 @@ fn run(value: i32) -> i32 {
   |---|---|
   | An expression of runtime code that has a type, such as a variable | Unchanged |
   | A literal that the source wrote with no type | Unchanged. HUC0 matches it as HUC1 did |
-  | A compiler value that is a number | With its suffix, such as `7u8`. Use `bit_as` for a floating pattern that a literal cannot preserve (section 5.8.3) |
+  | A compiler value that is a number | With the suffix of its fixed-width type, such as `7u8`, `-128i8`, or `3u64` for a `usize` with 64-bit pointers. Use `bit_as` for a floating pattern that a literal cannot preserve (section 5.8.3) |
+  | A compiler value of type `c8` | As a character literal with two hexadecimal digits, such as `'\x41'`. There is no suffix `c8`, and a bare 65 is an `i32` |
   | A function value whose type is the type of its name: an exact implementation, a slot, or an ordinary function | `as<F>(name)`, with the type of the value as `F` |
   | A plain function value whose type differs from the type of its name | `ptr_as<F>(name)`, as everywhere |
   | A null function value or a null data pointer | `as<T>(null)`, with its type as `T` (HUC0 specification section 4.11.11 and HUC0 specification section 4.10.6) |
@@ -4449,7 +4474,10 @@ fn run(value: i32) -> i32 {
   it.
 - **Keeping the init is not enough: keep the value too.** A compiler value
   prints bare only where the destination has its type. If the types differ, it
-  keeps its suffix, in every destination and not only in an argument. Take an
+  keeps its suffix, in every destination and not only in an argument. An
+  operand of an operator keeps its suffix as well. With `let1 byte: u8 = 0xab;`,
+  `(byte << 4) >> 4` is 11 and prints as `(171u8 << 4) >> 4`. The bare numbers
+  would give 171, even in a `u8` destination. Take an
   `f32` compiler value made from `0.1`, and one init that takes an `f64`. HUC1
   widens the `f32`, which gives `0.10000000149011612`. A printed `Only(0.1)`
   would let HUC0 read `0.1` as an `f64`, which is another number, and nothing
@@ -4459,6 +4487,11 @@ fn run(value: i32) -> i32 {
   of `16777217.0f32` may print as `16777216.0f32`. It widens to 16777216,
   while the unsuffixed `16777217.0` in an `f64` destination gives 16777217.
   `16777216f32` is an invalid token (HUC0 specification section 3.2).
+- **A type that is written out must not change `~`.** Without a type, `~v` is
+  `-v - 1` (HUC0 specification section 5.2.1). So
+  `let n: auto = ~0 + (1 << 64);` is a `u64` that holds 18446744073709551615.
+  Print that number after `let n: u64 =`. The old expression would not fit
+  there, because `~0` in a `u64` is its largest value.
 - **A runtime `take`** stays a `take` in its original result position. Do not
   introduce a temporary that moves extraction ahead of destination cleanup. An
   explicit temporary written by the user keeps its order.
@@ -4513,6 +4546,36 @@ HUC0 specification section 4.11.10).
   matches it part by part. A plain type and a `[virtual]` type never match each
   other. A pattern such as `fn [virtual] (A) -> R` matches `[virtual]` types
   only.
+- **A generic receiver.** The type only
+  [selects](declarations-and-preparation.md#21-what-each-stage-allows) the
+  structure. A call through it, or a name such as `Window<i32>::read`,
+  prepares it. Only then is it known whether the specialization is virtual.
+  So two generic structures can refer to each other, and the `impl` below
+  is not too late:
+
+```huc
+struct Window<T: auto>;
+type Slot = fn [virtual] (Window<i32>*) -> i32; // Only selects Window<i32>.
+
+struct Binding<T: auto> {
+    let key: i32;
+    let handler: fn [virtual] (Window<T>*) -> i32; // Only selects Window<T>.
+}
+
+struct [virtual] Window<T: auto> {
+    let binding: Binding<T>; // Needs the complete Binding<T>.
+    fn [virtual] read(&self) -> i32 { return 42; }
+}
+
+impl Window<T: auto> {
+    fn press(&self) -> i32 { return self.binding.handler(&self); }
+}
+
+fn call(w: Window<i32>*, slot: Slot) -> i32 {
+    return slot(w); // Prepares Window<i32>.
+}
+```
+
 - **Inference without an expected kind.** If `Widget::on_key` names a unique
   virtual method, `let handler: auto = Widget::on_key;` infers its
   `fn [virtual]` type. Abstract methods and leaf overrides follow the same
@@ -4966,7 +5029,8 @@ fn total<P: auto>(items: P, count: usize) -> f64 {
   `usize` value, not a captured expression
   (section 1.7.1).
 - **An operand of literals only gives its default type.** `type_of(1)` is
-  `i32`.
+  `i32`, `type_of(1 << 31)` is `i64` and `type_of(1 << 63)` is `u64`. With a
+  suffix the type is fixed: `type_of(3usize)` is `u64` with 64-bit pointers.
 - **It is known during preparation.** A parameter's type is known then,
   even though its value is not (section 1.7). For an
   expression-bound parameter, it is the represented type

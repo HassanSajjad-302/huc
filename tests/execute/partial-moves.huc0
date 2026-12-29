@@ -1,0 +1,226 @@
+module native.partial_moves;
+
+let mut events: u64;
+let mut calls: i32;
+struct Item {
+    let id: u64;
+    fn [fieldwise] init(&mut self, id: u64);
+    fn drop(&mut self) -> void { events = 10 * events + self.id; }
+}
+fn consume(x: Item) -> void {}
+fn grow(x: Item) -> Item { return Item(x.id + 5); }
+
+struct Pair {
+    let mut left: Item;
+    let mut right: Item;
+    fn [fieldwise] init(&mut self, left: Item, right: Item);
+    fn update(&mut self) -> void { self.left = grow(old self.left); }
+    // Without the move, the assignment destroys the caller's value.
+    fn [noinline] replace(&mut self, moved: bool) -> void {
+        if (moved) { consume(self.left); }
+        self.left = Item(8);
+    }
+}
+fn consume_pair(x: Pair) -> void {}
+struct [base] Base {
+    let mut first: Item;
+    fn init(&mut self) : first = Item(1) {}
+}
+struct Box : Base {
+    let mut pair: Pair;
+    let mut last: Item;
+    fn init(&mut self) : pair = Pair(Item(2), Item(3)), last = Item(4) {}
+}
+fn [noinline] trial(whole: bool, part: bool, refill: bool) -> void {
+    let mut box: Box = Box();
+    if (whole) {
+        consume_pair(box.pair);
+    } else if (part) {
+        consume(box.pair.left);
+    }
+    if (refill) { box.pair = Pair(Item(5), Item(6)); }
+}
+fn [noinline] inherited(move_first: bool) -> void {
+    let mut box: Box = Box();
+    if (move_first) { consume(box.first); }
+    box.pair.update();
+}
+fn [noinline] repeat(mut box: Box, count: i32) -> void {
+    for (let mut i: i32 = 0; i < count; i += 1) {
+        if (i == 0) { consume(box.pair.left); }
+        box.pair.left = Item(5);
+    }
+}
+fn [noinline] manual() -> void {
+    let mut box: Box = Box();
+    let slot: mut Item* = &box.pair.left;
+    drop box.pair.left;
+    init_at(slot, Item(5));
+    box.pair.left.[active] = true;
+    drop_at(&box.pair.right);
+    box.pair.right.[active] = false;
+    box.pair.right = Item(6);
+}
+fn [noinline] pick(p: mut i32*) -> mut i32* {
+    calls += 1;
+    return p;
+}
+fn basic() -> i32 {
+    let [result] mut n: i32 = 42;
+    drop n;
+    n.[active] = false;
+    drop_at(pick(&n));
+    return n;
+}
+// Entering the base destructor must reset the hidden pointer even when
+// the derived cleanup has been split into individual parts.
+struct [virtual] Root {
+    fn [fieldwise] init(&mut self);
+    fn [virtual] kind(&self) -> u64 { return 8; }
+    fn [virtual] drop(&mut self) -> void;
+}
+fn [noinline] kind_of(x: Root*) -> u64 { return x->kind(); }
+impl Root {
+    fn [virtual] drop(&mut self) -> void { events = events * 10 + kind_of(&self); }
+}
+struct Branch : Root {
+    let mut first: Item;
+    let mut second: Item;
+    fn init(&mut self) : first = Item(1), second = Item(2) {}
+    fn [override] kind(&self) -> u64 { return 9; }
+}
+fn [noinline] partial_base(moved: bool) -> void {
+    let mut branch: Branch = Branch();
+    if (moved) { consume(branch.first); }
+}
+
+struct Delayed {
+    let [noinit] mut item: Item;
+    fn init(&mut self) {
+        self.item.[active] = false;
+        self.item = Item(6);
+    }
+}
+struct Renewed {
+    let mut item: Item;
+    fn [noinline] init(&mut self, moved: bool) : item = Item(1) {
+        if (moved) { consume(self.item); }
+        self.item = Item(9);
+    }
+}
+// Destruction ends a value but its address can still name the storage.
+struct Saved;
+let mut slot: mut Saved*;
+struct Saved {
+    let n: u64;
+    fn [fieldwise] init(&mut self, n: u64);
+    fn drop(&mut self) -> void {
+        events = events * 10 + self.n;
+        slot = &self;
+    }
+}
+fn [noinline] restore() -> void { init_at(slot, Saved(2)); }
+fn [noinline] reuse() -> u64 {
+    let mut value: Saved = Saved(1);
+    drop_at(&value);
+    restore();
+    let n: u64 = value.n;
+    drop value;
+    slot = null;
+    return n;
+}
+struct Items {
+    let mut items: Item[3];
+    fn [fieldwise] init(&mut self, items: Item[3]);
+    fn [noinline] refill(&mut self) -> void {
+        drop_at(&self.items);
+        for (let mut n: usize = 0; n < 3; n += 1) {
+            init_at(&self.items[n], Item(as<u64>(n) + 4));
+        }
+    }
+}
+
+extern "C" { struct Words { int low; int high; }; }
+union Payload {
+    let mut code: i32;
+    let mut words: i32[2];
+    let mut record: c::struct_Words;
+}
+fn [noinline] switch_members() -> bool {
+    let mut u: Payload;
+    u.code = 1;
+    u.words[0] = 1;
+    u.words[1] = 2;
+    let all: i32[2] = u.words;
+    u.record.low = all[1];
+    u.record.high = all[0];
+    let pair: c::struct_Words = u.record;
+    return pair.low == 2 && pair.high == 1;
+}
+
+fn main() -> i32 {
+    trial(false, false, false);
+    if (events != 4321) { return 1; }
+    events = 0;
+    trial(true, false, false);
+    if (events != 3241) { return 2; }
+    events = 0;
+    trial(false, true, false);
+    if (events != 2431) { return 3; }
+    events = 0;
+    trial(false, false, true);
+    if (events != 324651) { return 4; }
+    events = 0;
+    trial(true, false, true);
+    if (events != 324651) { return 5; }
+    events = 0;
+    trial(false, true, true);
+    if (events != 234651) { return 6; }
+    events = 0;
+    inherited(true);
+    if (events != 12437) { return 7; }
+    events = 0;
+    inherited(false);
+    if (events != 24371) { return 8; }
+    events = 0;
+    repeat(Box(), 2);
+    if (events != 254351) { return 9; }
+    events = 0;
+    manual();
+    if (events != 234651) { return 10; }
+    if (basic() != 42 || calls != 1) { return 11; }
+    events = 0;
+    partial_base(true);
+    if (events != 128) { return 12; }
+    events = 0;
+    partial_base(false);
+    if (events != 218) { return 13; }
+    events = 0;
+    { let pending: Delayed = Delayed(); }
+    if (events != 6) { return 14; }
+    events = 0;
+    {
+        let mut pair: Pair = Pair(Item(1), Item(2));
+        pair.replace(false);
+        if (events != 1) { return 15; }
+        pair.replace(true);
+        if (events != 18) { return 16; }
+    }
+    if (events != 1828) { return 17; }
+    events = 0;
+    { let kept: Renewed = Renewed(false); }
+    if (events != 19) { return 18; }
+    { let moved: Renewed = Renewed(true); }
+    if (events != 1919) { return 19; }
+    events = 0;
+    if (reuse() != 2 || events != 12) { return 20; }
+    events = 0;
+    {
+        let mut row: Items = Items([Item(1), Item(2), Item(3)]);
+        row.refill();
+        if (events != 321 || row.items[2].id != 6) { return 21; }
+    }
+    if (events != 321654) { return 22; }
+    if (!switch_members()) { return 23; }
+    return 0;
+}

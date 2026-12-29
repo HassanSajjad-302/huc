@@ -1,0 +1,221 @@
+Count how many array elements can be complete on a single path.
+
+struct Item {let mut n:i32; fn [fieldwise] init(&mut self,n:i32); fn drop(&mut self)->void {}}
+BODY
+
+--- reject one-arbitrary-2
+fn f(all:mut Item[2]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%2], Item(1));
+    drop_at(all); // error
+}
+--- reject one-index-twice-2
+fn f(all:mut Item[2]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%2], Item(1));init_at(&(*all)[i%2], Item(1));
+    drop_at(all); // error
+}
+--- accept one-whole-arm-2
+fn f(all:mut Item[2]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if (b){init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));}else{init_at(&(*all)[i%2], Item(1));}
+    drop_at(all);
+}
+--- accept full-after-dynamic-2
+fn f(all:mut Item[2]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[i%2], Item(1));init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));
+    drop_at(all);
+}
+--- accept all-positions-possible-2
+fn f(all:mut Item[2]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[(i%2+0)%2], Item(1));init_at(&(*all)[(i%2+1)%2], Item(1));
+    drop_at(all);
+}
+--- reject one-arbitrary-3
+fn f(all:mut Item[3]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%3], Item(1));
+    drop_at(all); // error
+}
+--- reject one-index-twice-3
+fn f(all:mut Item[3]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%3], Item(1));init_at(&(*all)[i%3], Item(1));
+    drop_at(all); // error
+}
+--- accept one-whole-arm-3
+fn f(all:mut Item[3]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if (b){init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));}else{init_at(&(*all)[i%3], Item(1));}
+    drop_at(all);
+}
+--- accept full-after-dynamic-3
+fn f(all:mut Item[3]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[i%3], Item(1));init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));
+    drop_at(all);
+}
+--- accept all-positions-possible-3
+fn f(all:mut Item[3]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[(i%3+0)%3], Item(1));init_at(&(*all)[(i%3+1)%3], Item(1));init_at(&(*all)[(i%3+2)%3], Item(1));
+    drop_at(all);
+}
+--- reject one-arbitrary-4
+fn f(all:mut Item[4]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%4], Item(1));
+    drop_at(all); // error
+}
+--- reject one-index-twice-4
+fn f(all:mut Item[4]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%4], Item(1));init_at(&(*all)[i%4], Item(1));
+    drop_at(all); // error
+}
+--- accept one-whole-arm-4
+fn f(all:mut Item[4]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if (b){init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));}else{init_at(&(*all)[i%4], Item(1));}
+    drop_at(all);
+}
+--- accept full-after-dynamic-4
+fn f(all:mut Item[4]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[i%4], Item(1));init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));
+    drop_at(all);
+}
+--- accept all-positions-possible-4
+fn f(all:mut Item[4]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[(i%4+0)%4], Item(1));init_at(&(*all)[(i%4+1)%4], Item(1));init_at(&(*all)[(i%4+2)%4], Item(1));init_at(&(*all)[(i%4+3)%4], Item(1));
+    drop_at(all);
+}
+--- reject one-arbitrary-6
+fn f(all:mut Item[6]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%6], Item(1));
+    drop_at(all); // error
+}
+--- reject one-index-twice-6
+fn f(all:mut Item[6]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+init_at(&(*all)[i%6], Item(1));init_at(&(*all)[i%6], Item(1));
+    drop_at(all); // error
+}
+--- accept one-whole-arm-6
+fn f(all:mut Item[6]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if (b){init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));}else{init_at(&(*all)[i%6], Item(1));}
+    drop_at(all);
+}
+--- accept full-after-dynamic-6
+fn f(all:mut Item[6]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[i%6], Item(1));init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));
+    drop_at(all);
+}
+--- accept all-positions-possible-6
+fn f(all:mut Item[6]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+init_at(&(*all)[(i%6+0)%6], Item(1));init_at(&(*all)[(i%6+1)%6], Item(1));init_at(&(*all)[(i%6+2)%6], Item(1));init_at(&(*all)[(i%6+3)%6], Item(1));init_at(&(*all)[(i%6+4)%6], Item(1));init_at(&(*all)[(i%6+5)%6], Item(1));
+    drop_at(all);
+}
+--- reject choices5-dynFalse-repairedFalse
+fn f(all:mut Item[10]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+if ((j & 1usize) != 0) { init_at(&(*all)[0], Item(1)); } else { init_at(&(*all)[1], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[2], Item(1)); } else { init_at(&(*all)[3], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[4], Item(1)); } else { init_at(&(*all)[5], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[6], Item(1)); } else { init_at(&(*all)[7], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[8], Item(1)); } else { init_at(&(*all)[9], Item(1)); }
+    drop_at(all); // error
+}
+--- accept choices5-dynFalse-repairedTrue
+fn f(all:mut Item[10]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if ((j & 1usize) != 0) { init_at(&(*all)[0], Item(1)); } else { init_at(&(*all)[1], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[2], Item(1)); } else { init_at(&(*all)[3], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[4], Item(1)); } else { init_at(&(*all)[5], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[6], Item(1)); } else { init_at(&(*all)[7], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[8], Item(1)); } else { init_at(&(*all)[9], Item(1)); }
+init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));init_at(&(*all)[6], Item(1));init_at(&(*all)[7], Item(1));init_at(&(*all)[8], Item(1));init_at(&(*all)[9], Item(1));
+    drop_at(all);
+}
+--- reject choices5-dynTrue-repairedFalse
+fn f(all:mut Item[10]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+if ((j & 1usize) != 0) { init_at(&(*all)[(i % 10 + 0) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 1) % 10], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[(i % 10 + 2) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 3) % 10], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[(i % 10 + 4) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 5) % 10], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[(i % 10 + 6) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 7) % 10], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[(i % 10 + 8) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 9) % 10], Item(1)); }
+    drop_at(all); // error
+}
+--- accept choices5-dynTrue-repairedTrue
+fn f(all:mut Item[10]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if ((j & 1usize) != 0) { init_at(&(*all)[(i % 10 + 0) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 1) % 10], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[(i % 10 + 2) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 3) % 10], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[(i % 10 + 4) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 5) % 10], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[(i % 10 + 6) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 7) % 10], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[(i % 10 + 8) % 10], Item(1)); } else { init_at(&(*all)[(i % 10 + 9) % 10], Item(1)); }
+init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));init_at(&(*all)[6], Item(1));init_at(&(*all)[7], Item(1));init_at(&(*all)[8], Item(1));init_at(&(*all)[9], Item(1));
+    drop_at(all);
+}
+--- reject choices8-dynFalse-repairedFalse
+fn f(all:mut Item[16]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+if ((j & 1usize) != 0) { init_at(&(*all)[0], Item(1)); } else { init_at(&(*all)[1], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[2], Item(1)); } else { init_at(&(*all)[3], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[4], Item(1)); } else { init_at(&(*all)[5], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[6], Item(1)); } else { init_at(&(*all)[7], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[8], Item(1)); } else { init_at(&(*all)[9], Item(1)); }
+if ((j & 32usize) != 0) { init_at(&(*all)[10], Item(1)); } else { init_at(&(*all)[11], Item(1)); }
+if ((j & 64usize) != 0) { init_at(&(*all)[12], Item(1)); } else { init_at(&(*all)[13], Item(1)); }
+if ((j & 128usize) != 0) { init_at(&(*all)[14], Item(1)); } else { init_at(&(*all)[15], Item(1)); }
+    drop_at(all); // error
+}
+--- accept choices8-dynFalse-repairedTrue
+fn f(all:mut Item[16]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if ((j & 1usize) != 0) { init_at(&(*all)[0], Item(1)); } else { init_at(&(*all)[1], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[2], Item(1)); } else { init_at(&(*all)[3], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[4], Item(1)); } else { init_at(&(*all)[5], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[6], Item(1)); } else { init_at(&(*all)[7], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[8], Item(1)); } else { init_at(&(*all)[9], Item(1)); }
+if ((j & 32usize) != 0) { init_at(&(*all)[10], Item(1)); } else { init_at(&(*all)[11], Item(1)); }
+if ((j & 64usize) != 0) { init_at(&(*all)[12], Item(1)); } else { init_at(&(*all)[13], Item(1)); }
+if ((j & 128usize) != 0) { init_at(&(*all)[14], Item(1)); } else { init_at(&(*all)[15], Item(1)); }
+init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));init_at(&(*all)[6], Item(1));init_at(&(*all)[7], Item(1));init_at(&(*all)[8], Item(1));init_at(&(*all)[9], Item(1));init_at(&(*all)[10], Item(1));init_at(&(*all)[11], Item(1));init_at(&(*all)[12], Item(1));init_at(&(*all)[13], Item(1));init_at(&(*all)[14], Item(1));init_at(&(*all)[15], Item(1));
+    drop_at(all);
+}
+--- reject choices8-dynTrue-repairedFalse
+fn f(all:mut Item[16]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all); // cause
+if ((j & 1usize) != 0) { init_at(&(*all)[(i % 16 + 0) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 1) % 16], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[(i % 16 + 2) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 3) % 16], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[(i % 16 + 4) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 5) % 16], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[(i % 16 + 6) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 7) % 16], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[(i % 16 + 8) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 9) % 16], Item(1)); }
+if ((j & 32usize) != 0) { init_at(&(*all)[(i % 16 + 10) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 11) % 16], Item(1)); }
+if ((j & 64usize) != 0) { init_at(&(*all)[(i % 16 + 12) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 13) % 16], Item(1)); }
+if ((j & 128usize) != 0) { init_at(&(*all)[(i % 16 + 14) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 15) % 16], Item(1)); }
+    drop_at(all); // error
+}
+--- accept choices8-dynTrue-repairedTrue
+fn f(all:mut Item[16]*, i:usize, j:usize, b:bool, c:bool) -> void {
+    drop_at(all);
+if ((j & 1usize) != 0) { init_at(&(*all)[(i % 16 + 0) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 1) % 16], Item(1)); }
+if ((j & 2usize) != 0) { init_at(&(*all)[(i % 16 + 2) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 3) % 16], Item(1)); }
+if ((j & 4usize) != 0) { init_at(&(*all)[(i % 16 + 4) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 5) % 16], Item(1)); }
+if ((j & 8usize) != 0) { init_at(&(*all)[(i % 16 + 6) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 7) % 16], Item(1)); }
+if ((j & 16usize) != 0) { init_at(&(*all)[(i % 16 + 8) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 9) % 16], Item(1)); }
+if ((j & 32usize) != 0) { init_at(&(*all)[(i % 16 + 10) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 11) % 16], Item(1)); }
+if ((j & 64usize) != 0) { init_at(&(*all)[(i % 16 + 12) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 13) % 16], Item(1)); }
+if ((j & 128usize) != 0) { init_at(&(*all)[(i % 16 + 14) % 16], Item(1)); } else { init_at(&(*all)[(i % 16 + 15) % 16], Item(1)); }
+init_at(&(*all)[0], Item(1));init_at(&(*all)[1], Item(1));init_at(&(*all)[2], Item(1));init_at(&(*all)[3], Item(1));init_at(&(*all)[4], Item(1));init_at(&(*all)[5], Item(1));init_at(&(*all)[6], Item(1));init_at(&(*all)[7], Item(1));init_at(&(*all)[8], Item(1));init_at(&(*all)[9], Item(1));init_at(&(*all)[10], Item(1));init_at(&(*all)[11], Item(1));init_at(&(*all)[12], Item(1));init_at(&(*all)[13], Item(1));init_at(&(*all)[14], Item(1));init_at(&(*all)[15], Item(1));
+    drop_at(all);
+}

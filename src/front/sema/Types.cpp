@@ -14,13 +14,13 @@ Types::Types() {
     add(Kind::Null, "null");
     add(Kind::Bool, "bool", 1);
     add(Kind::Integer, "c8", 1, true);
-    for (bool sign : {true, false}) {
+    for (bool sign : {true, false})
         for (auto bytes : {1, 2, 4, 8})
             add(Kind::Integer, (sign ? "i" : "u") + std::to_string(bytes * 8), bytes, sign);
-        add(Kind::Integer, sign ? "isize" : "usize", 8, sign);
-    }
     add(Kind::Float, "f32", 4);
     add(Kind::Float, "f64", 8);
+    builtins_.emplace("isize", isize_type);
+    builtins_.emplace("usize", usize_type);
 }
 
 TypeId Types::named(std::string_view name) const {
@@ -102,16 +102,12 @@ bool Types::bit_castable(TypeId id) const {
         id = (*this)[id].element;
     return (*this)[id].numeric();
 }
-bool Types::derived(TypeId type, TypeId base) const {
-    for (auto t = type; t; t = (*this)[t].base) {
+int Types::distance(TypeId type, TypeId base) const {
+    int steps = 0;
+    for (auto t = type; t; t = (*this)[t].base, ++steps)
         if (t == base)
-            return true;
-        // A field default can name its own pointer type before its
-        // structure closes, but cannot yet convert it to a base pointer.
-        if (!(*this)[t].complete)
-            return false;
-    }
-    return false;
+            return steps;
+    return -1;
 }
 int Types::rank(TypeId a, TypeId b) const {
     if (a == b || a == never_type)
@@ -128,9 +124,12 @@ int Types::rank(TypeId a, TypeId b) const {
     }
     if (from.kind == Kind::Float && to.kind == Kind::Float && from.size <= to.size)
         return 1;
-    if (from.pointer() && to.pointer() && (!to.writable || from.writable) &&
-        derived(from.element, to.element))
-        return 2;
+    if (from.pointer() && to.pointer() && (!to.writable || from.writable)) {
+        // Fewer steps up to a base are better, and then keeping `mut`.
+        auto steps = distance(from.element, to.element);
+        if (steps >= 0)
+            return 1 + 2 * steps + (from.writable && !to.writable);
+    }
     return -1;
 }
 TypeId Types::common(TypeId a, TypeId b) {
@@ -140,7 +139,9 @@ TypeId Types::common(TypeId a, TypeId b) {
         return b;
     auto &l = (*this)[a];
     auto &r = (*this)[b];
-    if (rank(b, a) >= 0)
+    // `c8` and the byte type of the same sign convert both ways. Choose the
+    // byte, so that the order of the operands does not matter.
+    if (rank(b, a) >= 0 && !(a == char_type && r.size == l.size))
         return a;
     if (rank(a, b) >= 0)
         return b;

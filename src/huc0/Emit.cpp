@@ -52,7 +52,7 @@ void Emitter::begin() {
         auto &place = slot(id);
         if (place.flag) {
             flags[i] = allocate(ir.getInt1Ty(), 1, "active");
-            set_flag(id, false);
+            ir.CreateStore(ir.getFalse(), flags[i]);
         }
         switch (place.storage) {
         case Storage::Global: {
@@ -75,6 +75,13 @@ void Emitter::begin() {
         }
     }
     bind_arguments();
+    // Direct parts have a fixed address relative to the original argument
+    // or local. Materialize it once, before any branch that can use it.
+    for (auto &[owner, parts] : body.parts)
+        for (auto [field, id] : parts) {
+            auto offset = field ? cg.p.symbols[field].bit_offset / 8 : 0;
+            slots[id.index] = ir.CreateConstGEP1_64(ir.getInt8Ty(), ptr(owner), offset);
+        }
     if (cg.debug) {
         cg.debug->begin(fn, body);
         unsigned ordinal = 0;
@@ -134,8 +141,13 @@ void Emitter::transfer(PlaceId to, PlaceId from, bool move) {
         ir.CreateMemMove(ptr(to), ta, ptr(from), fa, t.size, vol);
 }
 void Emitter::set_flag(PlaceId place, bool value) {
-    if (place && flags[place.index])
+    if (!place)
+        return;
+    if (flags[place.index])
         ir.CreateStore(ir.getInt1(value), flags[place.index]);
+    if (auto parts = body.parts.find(place); parts != body.parts.end())
+        for (auto [_, child] : parts->second)
+            set_flag(child, value);
 }
 void Emitter::drop(PlaceId id, int index) {
     if (!info(type(id)).advanced)
@@ -151,6 +163,7 @@ void Emitter::instruction(const Instruction &op) {
     auto dst = op.dest, a = op.left, b = op.right;
     switch (op.code) {
     case Code::Live:
+    case Code::EndParts:
     case Code::Deactivate:
         set_flag(dst, false);
         break;
@@ -158,6 +171,9 @@ void Emitter::instruction(const Instruction &op) {
         set_flag(dst, true);
         break;
     case Code::Use:
+    case Code::Observe:
+    case Code::Select:
+    case Code::BeginInit:
     case Code::Dead:
         break;
     case Code::Drop:
@@ -167,7 +183,10 @@ void Emitter::instruction(const Instruction &op) {
     case Code::GuardedDrop: {
         auto *destroy = llvm::BasicBlock::Create(cg.ctx, "cleanup", fn);
         auto *resume = llvm::BasicBlock::Create(cg.ctx, "resume", fn);
-        ir.CreateCondBr(ir.CreateLoad(ir.getInt1Ty(), flags[dst.index]), destroy, resume);
+        Value *active = ir.getTrue();
+        for (auto guard : op.guards)
+            active = ir.CreateAnd(active, ir.CreateLoad(ir.getInt1Ty(), flags[guard.index]));
+        ir.CreateCondBr(active, destroy, resume);
         ir.SetInsertPoint(destroy);
         drop(dst, op.slot);
         ir.CreateBr(resume);
@@ -176,6 +195,7 @@ void Emitter::instruction(const Instruction &op) {
         break;
     }
     case Code::Copy:
+    case Code::CommitCopy:
         transfer(dst, a, false);
         break;
     case Code::Relocate:

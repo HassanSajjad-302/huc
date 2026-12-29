@@ -1,0 +1,23 @@
+A separate loop cannot change the later bound on how many elements were reconstructed.
+
+struct [nocopy] Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+}
+fn f(p: mut Item[10]*, mut k: usize) -> void {
+    while (k > 100) { k -= 1; }
+    BODY
+}
+
+--- reject five-choices
+drop_at(p); // cause
+if ((k & 1usize) != 0) { init_at(&(*p)[0], Item(1)); } else { init_at(&(*p)[1], Item(1)); }
+if ((k & 2usize) != 0) { init_at(&(*p)[2], Item(1)); } else { init_at(&(*p)[3], Item(1)); }
+if ((k & 4usize) != 0) { init_at(&(*p)[4], Item(1)); } else { init_at(&(*p)[5], Item(1)); }
+if ((k & 8usize) != 0) { init_at(&(*p)[6], Item(1)); } else { init_at(&(*p)[7], Item(1)); }
+if ((k & 16usize) != 0) { init_at(&(*p)[8], Item(1)); } else { init_at(&(*p)[9], Item(1)); }
+drop_at(p); // error
+--- accept complete-loop
+drop_at(p);
+for (let mut i: usize = 0; i < 10; i += 1) { init_at(&(*p)[i], Item(2)); }
+drop_at(p);

@@ -50,11 +50,13 @@ class Builder {
     TypeId type(PlaceId slot) const { return body.places[slot].type; }
     Span span(ExprId e) const { return tree.exprs[e].span; }
     bool tracked(PlaceId slot) const { return slot && body.places[slot].tracked; }
+    bool direct(PlaceId id) const { return id && (tracked(id) || body.places[id].parent); }
     BlockId block() { return body.blocks.add(); }
     bool open() const { return body.blocks[current].end.kind == End::Open; }
     void end(Terminator);
     void jump(BlockId target, Span site, unsigned unroll = 0);
-    void branch(PlaceId value, BlockId yes, BlockId no, Span span, int hint = 0);
+    void branch(PlaceId value, BlockId yes, BlockId no, Span span, ExprId selector = {},
+                int hint = 0);
     Instruction &emit(Code code, Span site, PlaceId dest = {}, PlaceId a = {}, PlaceId b = {});
     PlaceId add(TypeId, Storage, Span, SymbolId sym = {}, bool tracked = false);
     PlaceId local(SymbolId sym, Storage storage);
@@ -66,7 +68,6 @@ class Builder {
     void begin_expression(ExprId);
     void finish_expression(Span);
     PlaceId condition(ExprId);
-    void precompute(ExprId);
     void statement(StmtId);
     void handle_if(StmtId);
     void handle_loop(StmtId);
@@ -78,7 +79,7 @@ class Builder {
     PlaceId indirect(PlaceId, Span);
     PlaceId field(PlaceId, SymbolId, Span);
     PlaceId subobject(PlaceId, TypeId, uint64_t offset, Span);
-    PlaceId indexed(PlaceId, PlaceId, Span, bool ptr = false);
+    PlaceId indexed(PlaceId, PlaceId, Span, bool ptr = false, ExprId subscript = {});
     PlaceId value(ExprId);
     PlaceId argument(ExprId, TypeId);
     PlaceId scalar(TypeId, uint64_t, Span);
@@ -97,7 +98,8 @@ class Builder {
     PlaceId save_table(PlaceId, Span, bool inexact);
     void drop_part(PlaceId, Span);
     void repeat(TypeId array, Span, bool reverse, const std::function<void(PlaceId)> &element);
-    SymbolId access_root(ExprId) const;
+    std::vector<SymbolId> access_path(ExprId) const;
+    PlaceId store_owner(ExprId);
     void inspect_call(ExprId);
 };
 } // namespace huc::mir

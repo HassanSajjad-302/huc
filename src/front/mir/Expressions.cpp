@@ -4,8 +4,12 @@ namespace huc::mir {
 
 PlaceId Builder::value(ExprId id) {
     auto &h = p.expr(id);
-    if (h.place && types[h.type].aggregate() && !h.convert_to)
-        return place(id);
+    if (h.place && types[h.type].aggregate() && !h.convert_to) {
+        auto slot = place(id);
+        if (h.transfer == front::Transfer::Discard)
+            emit(Code::Observe, span(id), slot).text = "read";
+        return slot;
+    }
     auto t = h.result_type();
     PlaceId result;
     if (types[t].object() || t == front::null_type)
@@ -36,15 +40,21 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
     auto &e = tree.exprs[id];
     auto &h = p.expr(id);
     auto loc = e.span;
-    if (h.type == front::never_type &&
-        (e.kind == syntax::Expr::Unary || e.kind == syntax::Expr::Binary)) {
-        // The operator is unreachable. Keep the preceding operands in
-        // language order, with no fabricated value for the divergent one.
+    if ((h.op == Op::Binary && h.constant) ||
+        (h.type == front::never_type &&
+         (e.kind == syntax::Expr::Unary || e.kind == syntax::Expr::Binary))) {
+        // Both an unreachable operator and a comparison decided by an exact
+        // number keep operand effects in order. The number itself may be
+        // too wide for any MIR place.
         for (auto arg : e.args) {
+            if (p.expr(arg).op == Op::Value)
+                continue;
             value(arg);
             if (p.expr(arg).type == front::never_type)
-                break;
+                return;
         }
+        if (h.constant)
+            emit(Code::Value, loc, dest).bits = h.bits;
         return;
     }
     if (h.place) {
@@ -84,10 +94,10 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
     }
     case Op::Binary: {
         auto a = value(e.args[0]);
-        if (e.op.text == "&&" || e.op.text == "||") {
+        if (e.short_circuit_binary()) {
             auto right = block(), skip = block(), merge = block();
             bool is_or = e.op.text == "||";
-            branch(a, is_or ? skip : right, is_or ? right : skip, e.op.span);
+            branch(a, is_or ? skip : right, is_or ? right : skip, e.op.span, e.args[0]);
             current = skip;
             emit(Code::Value, loc, dest).bits = is_or;
             jump(merge, loc);
@@ -99,14 +109,17 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
             current = merge;
         } else {
             auto b = value(e.args[1]);
-            emit(Code::Binary, e.op.span, dest, a, b).text = e.op.text;
+            auto &binary = emit(Code::Binary, e.op.span, dest, a, b);
+            binary.text = e.op.text;
+            if (types[h.type].pointer())
+                binary.subscript = e.args[types[p.expr(e.args[0]).type].pointer() ? 1 : 0];
         }
         break;
     }
     case Op::Conditional: {
         auto cond = value(e.args[0]);
         auto yes = block(), no = block(), merge = block();
-        branch(cond, yes, no, e.op.span);
+        branch(cond, yes, no, e.op.span, e.args[0]);
         current = yes;
         build(e.args[1], dest);
         jump(merge, loc);
@@ -127,6 +140,9 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
     }
     case Op::LogicalCopy: {
         auto source = place(e.args[0]);
+        // The loop over the elements cannot name a missing one.
+        if (types[h.type].kind == Kind::Array && types[h.type].advanced)
+            emit(Code::Observe, loc, source).text = "copy";
         copy(dest, source, loc);
         break;
     }
@@ -140,7 +156,9 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
             default_init(source, loc);
             if (table)
                 emit(Code::RestoreTable, loc, source, table);
-            activate(source, loc);
+            // Even an indirect array take finishes the entire replacement.
+            // It has no automatic flag but does have a new live value.
+            emit(Code::Activate, loc, source);
         }
         break;
     }
@@ -148,8 +166,10 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
         slice(id, dest);
         break;
     case Op::SetActive: {
-        auto slot = body.bindings.at(h.symbol);
-        emit(Code::SetActive, loc, slot).bits = h.bits;
+        auto slot = place(tree.exprs[e.args[0]].args.front(), true);
+        if (types[type(slot)].advanced ||
+            (slot == body.bindings.at(h.symbol) && p.symbols[h.symbol].attrs.noinit))
+            emit(Code::SetActive, loc, slot).bits = h.bits;
         break;
     }
     case Op::Assign:
@@ -161,11 +181,42 @@ void Builder::evaluate(ExprId id, PlaceId dest) {
     case Op::VolatileStore: {
         inspect_call(id);
         auto ptr = value(e.args[1]);
+        if (h.op == Op::DropAt && (!ptr || !types[types[type(ptr)].element].advanced))
+            break;
         auto target = indirect(ptr, loc);
         auto &t = types[type(target)];
         if (h.op == Op::InitAt) {
-            build(e.args[2], target);
-            emit(Code::Activate, loc, target);
+            auto value = e.args[2];
+            auto &input = p.expr(value);
+            // Read a scalar or a plain Basic copy completely before
+            // replacing storage. Even a Basic constructor can write the
+            // first field while a later argument is still unevaluated.
+            bool plain =
+                input.place || input.op == Op::Take ||
+                (input.op == Op::LogicalCopy && p.expr(tree.exprs[value].args.front()).place);
+            if (!t.aggregate()) {
+                auto snapshot = temporary(type(target), span(value));
+                build(value, snapshot);
+                if (!open())
+                    break;
+                emit(Code::BeginInit, loc, target);
+                store(target, snapshot, loc);
+            } else if (!t.advanced && plain) {
+                auto operand = input.place ? value : tree.exprs[value].args.front();
+                auto source = place(operand);
+                // These adjacent operations express one overlap-safe
+                // transfer. The marker has no physical memory effect.
+                emit(Code::Observe, span(operand), source).text = "copy";
+                emit(Code::BeginInit, loc, target);
+                emit(Code::CommitCopy, loc, target, source);
+                if (input.op == Op::LogicalCopy || !p.expr(operand).exact)
+                    set_table(target, loc);
+            } else {
+                emit(Code::BeginInit, loc, target);
+                build(value, target);
+            }
+            if (open())
+                emit(Code::Activate, loc, target);
         } else if (h.op == Op::DropAt) {
             auto &drop = emit(Code::Drop, loc, target);
             if (t.inheritable)
@@ -204,7 +255,11 @@ void Builder::assign(ExprId id, PlaceId result) {
     if (t.advanced) {
         // Only explicit old operands precede destination selection. Base
         // conversions, including conditional ones, run after cleanup.
-        emit(tracked(target) ? Code::DropIfActive : Code::Drop, site, target);
+        emit(direct(target) ? Code::DropIfActive : Code::Drop, site, target);
+        // A rebuild also ends any value kept alive manually when a flag
+        // suppresses the drop. The RHS must see the same boundary.
+        if (direct(target))
+            emit(Code::BeginInit, site, target);
         build(right, target);
     } else {
         // Basic assignment must snapshot the complete right side, including
@@ -217,9 +272,10 @@ void Builder::assign(ExprId id, PlaceId result) {
                 emit(Code::Use, span(left), target).text = "modify";
             auto original = temporary(type(target), site);
             store(original, target, site);
-            auto rhs = value(right);
-            emit(Code::Binary, site, temp, original, rhs).text =
-                e.op.text.substr(0, e.op.text.size() - 1);
+            // A right side that never returns leaves no operand.
+            if (auto rhs = value(right))
+                emit(Code::Binary, site, temp, original, rhs).text =
+                    e.op.text.substr(0, e.op.text.size() - 1);
         }
         store(target, temp, site);
         if (result)
@@ -228,8 +284,16 @@ void Builder::assign(ExprId id, PlaceId result) {
     if (table)
         emit(Code::RestoreTable, site, target, table);
     if (!whole) {
-        if (auto root = access_root(left)) {
-            auto &check = emit(Code::CheckOwner, site, body.bindings.at(root));
+        auto owner = body.places[target].parent;
+        if (!owner)
+            owner = store_owner(left);
+        // Even a field with no state of its own can lose an ancestor
+        // while the RHS runs. Check from the outside in, as at selection.
+        std::vector<PlaceId> path;
+        for (; owner; owner = body.places[owner].parent)
+            path.push_back(owner);
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            auto &check = emit(Code::CheckOwner, site, *it);
             check.text = std::string(sources.text(span(left)));
         }
     }
