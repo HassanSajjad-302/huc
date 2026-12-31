@@ -333,6 +333,8 @@ void verify(const Body &body, const Program &p) {
                 require(place.type == p.types[type].base, place.origin, "wrong base type");
         }
     }
+    if (body.stage == Stage::Checked)
+        require(body.blocks[BlockId{0}].reachable, body.span, "unreachable entry block");
     for (auto &block : body.blocks) {
         auto &end = block.end;
         require(end.kind != End::Open, end.span, "unterminated block");
@@ -373,6 +375,16 @@ void verify(const Body &body, const Program &p) {
             }
         } else
             require(end.arms.empty(), end.span, "unexpected switch arms");
+        // Elaboration discards unreachable blocks and indexes every other
+        // block's incoming state by place. Check both assumptions first.
+        if (body.stage == Stage::Checked && block.reachable) {
+            require(block.incoming.size() == body.places.size(), end.span,
+                    "incomplete cleanup state");
+            end.each_successor([&](BlockId next) {
+                require(next.index < body.blocks.size() && body.blocks[next].reachable, end.span,
+                        "unreachable successor of a reachable block");
+            });
+        }
         for (auto &op : block.instructions) {
             for (auto place : {op.dest, op.left, op.right})
                 if (place)

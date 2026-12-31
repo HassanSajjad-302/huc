@@ -1,72 +1,53 @@
-// The module meta is part of the compiler. Every HUC1 file can use it
-// without an import. The compiler never reads this file. It describes the
-// module for readers and for Go to Definition, and tools check that it
-// matches the compiler in use.
+// Built into every HUC1 file. These declarations describe compiler
+// operations for tools. A program never imports meta.
 module meta;
 
-// std is part of the compiler too. meta takes and returns its types, and
-// std uses meta in turn.
 import std;
 
-// Text and Code exist only in the compiler. Assigning or passing one
-// copies it. Their bytes are valid UTF-8, never change, and last until the
-// translation ends.
-//
-// A string literal or a std::StringView becomes a Text wherever a Text is
-// expected. That copies the bytes. In a call, `let item` and `label done`
-// are texts too. Each holds a new name. `+` joins two texts, or two code
-// values.
-
-// A name, a message or part of a statement. It has every method of
-// std::StringView, such as size, at and slice.
-pub struct Text : std::StringView {
-    fn init(&mut self);                          // Empty.
-    fn init(&mut self, source: std::StringView); // Copies the bytes.
+// Only a final angle binder can use Args. Types.size() counts its
+// entries and Types[i] selects one. A list has no object or layout.
+pub struct Args {
+    fn size(&self) -> usize;
 }
 
-// Source that is ready for `#`, and where it was built. It can have one
-// hole, the place for the caller's block. `+` keeps the hole where it is.
-// Two holes are an error.
+// These three builder forms have no runtime layout, implicit
+// initializers, fields or user-defined operations.
+
+// First parameter of fn1 only. $body inserts the caller's braced block.
+pub struct Block;
+
+// .item supplies a name argument. Only an incoming name supports str().
+// The special initializer Name(view) copies one validated identifier into
+// a fixed builder local. That local permits only substitution.
+pub struct Name {
+    fn str(&self) -> std::String;
+}
+
+// meta::local { ... } constructs an immutable fragment. Copies preserve
+// every binding, origin and requirement for a caller block.
 pub struct Code {
-    fn init(&mut self);                          // Empty.
+    // Return a fresh string, even for an empty or incomplete fragment.
+    fn render(&self) -> std::String;
 }
 
-// Turn text into code for `#`. around leaves a hole between its two texts.
-pub fn local<>(source: Text) -> Code;
-pub fn around<>(before: Text, after: Text) -> Code;
+// #meta::local inserts here. #meta::module_before and #meta::module
+// publish declarations before and after the enclosing item. All three
+// take braces. Only preparation of the program can publish declarations.
 
-// Publish declarations after or before the current one. Call these with
-// `@` where the program is prepared, never inside a builder. The keyword
-// module is an ordinary name after `::`. Only this file declares it.
-pub fn module<>(source: Text) -> void;
-pub fn module_before<>(source: Text) -> void;
-
-// expr gives the source text of an argument that has no value yet, such as
-// a runtime variable. It evaluates nothing. is_expr_param tells whether a
-// parameter received such an argument.
-pub fn expr<T: auto>(parameter: T) -> Text;
-pub fn is_expr_param<T: auto>(parameter: T) -> bool;
+// Accept one captured parameter of the executing builder, including
+// an entry such as args[i].
+// It returns a stable view of the parenthesized spelling.
+pub fn expr<T: auto>(parameter: T) -> std::StringView;
 
 // Whether the function may write through a pointer parameter or self.
 pub fn is_writable<T: auto>(parameter: T) -> bool;
 
-// The name of a type, with its module path. The names of a structure's
-// fields or of an enum's values, in declaration order. Inherited fields
-// come first, and fields without a name are left out. The type must be
-// complete.
-pub fn type_name<T: auto>() -> Text;
-pub fn field_names<T: auto>() -> std::Slice<Text>;
-pub fn enum_names<E: auto>() -> std::Slice<Text>;
+// True while preparing the program. False while preparing or executing
+// a compiler call, including a call to a builder.
+pub fn for_program<>() -> bool;
 
-// True while a body is prepared for the program. False while it is
-// prepared for the compiler, or runs there.
-pub fn emitting<>() -> bool;
-
-// Fail the translation when this call is reached.
-pub fn error<>(message: Text) -> never;
-
-// Show a message of the build, and go on.
-pub fn log<>(message: Text) -> void;
+// A compiler-known string literal is also accepted directly.
+pub fn error<>(message: std::StringView) -> never;
 
 // Slots start inactive. Transfer or destroy every live Advanced value
 // before deallocation, including payloads in bytes or unions. Release

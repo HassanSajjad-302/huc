@@ -52,7 +52,7 @@ For the sources and commands, see [reproduction](#13-reproduction-and-source-pro
 |---|---|---|
 | Native x86-64, sections 5.1, 6.1 and 7.1 | Instructions decoded from object files emitted by `huc lower` at `-O2` | The single-target C++ and Rust counts in sections 5.1 and 6.1 use the x86-64 entries of the corresponding comparison probes. |
 | Private calls and argument loops, sections 6.3 and 6.4 | Native x86-64 objects at `-O2`, plus `-O3` for private calls | C++ and Rust objects at the same levels, with the same symbol boundaries. |
-| Three Linux targets, sections 4–8 | A C model of HUC0's native convention, compiled for each target | Clang compiles the C and C++ probes. `rustc` compiles the Rust probes. |
+| Three Linux targets, sections 4–8 | A C model of the HUC0 calling convention, compiled for each target | Clang compiles the C and C++ probes. `rustc` compiles the Rust probes. |
 | Observable behavior, section 9 | Consequences of the HUC0 lifetime rules | An x86-64 C++ program run with Clang and GCC, with and without optional copy elision. |
 
 Triples in the model tables read **x86-64 / AArch64 / RISC-V 64**.
@@ -94,7 +94,7 @@ the sources to C or editing LLVM IR.
 
 ### 3.3 Constructing the three-target models
 
-The C models make the [native argument and result convention](abi.md#3-native-calling-convention) explicit.
+The C models make the [native argument and result convention](abi.md#3-huc0-calling-convention) explicit.
 
 - **Scalars and small handles** travel as C scalars.
 - **Indirect results** use an ordinary first pointer argument and
@@ -133,12 +133,12 @@ explains when each owner changes hands.
 
 | Question | HUC0 | C | C++ | Rust |
 |---|---|---|---|---|
-| Which convention applies | HUC0's native convention | The platform C ABI | The platform ABI with the Itanium C++ ABI on these targets | Rust's native convention, which can change between releases |
+| Which convention applies | The HUC0 calling convention | The platform C ABI | The platform ABI with the Itanium C++ ABI on these targets | Rust's native convention, which can change between releases |
 | One or two naturally aligned integer words, plain record | Registers for the tested relocatable layouts | In registers | In registers | In registers |
 | The same layouts with cleanup | Same classification if relocatable. Non-relocatable values travel by address | — | The ordinary owners use an address. Clang's `trivial_abi` owners use registers | In registers |
 | A three-word integer structure as an argument | The address of a parameter place that the caller filled | The caller copies it to the stack, or to a place whose address it passes | As C. With cleanup: the address of a temporary | The address of a place |
 | Who ends a by-value argument | The called function | — | The caller, after the call. With `trivial_abi`: the called function | The called function |
-| Transfer of an existing owner into a parameter | Destructive relocation. The source slot becomes inactive | A struct copy leaves the source intact | These owners have move constructors. The source remains an object and its destructor runs later | A move deinitializes the source place |
+| Transfer of an existing owner into a parameter | Destructive relocation. The source slot becomes empty | A struct copy leaves the source intact | These owners have move constructors. The source remains an object and its destructor runs later | A move deinitializes the source place |
 | Indirect aggregate result in the probes | Relocatable results reserve the destination. A non-relocatable result permits independent access once live | Clang assumes exclusive access to modified result bytes | Same as C | rustc assumes exclusive access to modified result bytes |
 | Address of a fresh result across calls | Guaranteed for non-relocatable values | — | Same-type prvalues initialize the result directly. Eligible trivial types permit extra transport temporaries | No address guarantee |
 | A returned local is built in the caller's place | Promised for a non-relocatable local marked `[result]` | Up to the compiler | Allowed, never required | Not promised |
@@ -341,7 +341,7 @@ takes 18.
 In T6 the marked function forwards its destination to `text_init` and
 finishes with a jump to `fill`. The unmarked function transfers the
 three-word descriptor from local storage after `fill` returns. The
-[native convention](abi.md#32-result-classification) lets `fill` return
+[HUC0 calling convention](abi.md#32-result-classification) lets `fill` return
 directly to the original caller. A wrapper required to return the
 destination address in `rax` would still have work to do after `fill`.
 
@@ -540,7 +540,7 @@ of operations while holding the calling convention fixed.
 
 ### 8.1 T1 and the cost of preparing a fresh value
 
-Assume `x` is a fixed pointer to a live, writable `Text`. The factory
+Assume `x: mut Text*` is a fixed binding pointing to a live `Text`. The factory
 makes an independent owner and leaves the destination storage valid.
 
 | HUC0 statement | Where the factory writes | Model instructions on x86-64 / AArch64 / RISC-V 64 |

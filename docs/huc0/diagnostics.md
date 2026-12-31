@@ -45,9 +45,12 @@ note [note-moved] 'p->buffer' was moved here
                          ^^^^^^^^^
 ```
 
-For a fixed pointer `p`, assignment tries to destroy the field before
-`grow` runs. Use `init_at(&p->buffer, grow(old p->buffer));`. A direct
-field of `self` follows automatic cleanup state, so the corresponding
+For a fixed binding `p: mut Box*`, where `Box` owns `buffer`, the
+pointer type permits writing through `p`. The binding keeps the
+address unchanged. Moving `p->buffer` leaves the field empty.
+Assignment through `p` still tries to destroy the field before
+`grow` runs. Use `init_at(&p->buffer, grow(old p->buffer));`.
+A direct field of `self` follows automatic cleanup state, so
 `self.buffer = grow(old self.buffer);` is valid.
 
 The [specification](huc0-specification.md) defines the rules.
@@ -68,7 +71,7 @@ stated otherwise.
 > address of '{place}' may become stale when '{type}' moves
 
 An `init` or a field default of a relocatable type stores `&self` or the
-address of an inline part in a field, a global, or through a pointer. This
+address of a part in a field, a global, or through a pointer. This
 includes `init_at` and `volatile_store`. Follow the stored value as in
 [warn-return-local-address](#warn-return-local-address). A call can hand
 over the result even when both addresses happen to compare equal.
@@ -167,10 +170,10 @@ offset. A fixed copy of `n` on either side works across imports too.
 > address of '{place}' will outlive its storage if returned
 
 The returned value carries the address of a local, by-value parameter, owned
-receiver, hidden `old` local, or an inline field or element of one. Follow
+receiver, hidden `old` local, or a field or element of one. Follow
 parentheses, casts, `old`, arithmetic, fixed bindings, the value arms of
 `?:`, and the parts of an array literal or a fieldwise construction. Stop at
-indirection and at an ordinary `init`. The warning marks the escape. Access
+indirection and at an `init` with a body. The warning marks the escape. Access
 after the lifetime ends is the invalid operation.
 
 An integer as wide as a pointer can carry an address too. Adding an offset,
@@ -441,8 +444,8 @@ with a declared receiver.
 
 > '{token}' is unavailable in runtime source
 
-An input to the standalone runtime translator contains a reserved phase word
-or another unsupported numbered construct, such as `if1`.
+The HUC0 compiler found a reserved numbered keyword such as `if1`.
+Use a keyword supported by the [HUC0 grammar](huc0.ebnf).
 
 ### err-directive
 
@@ -712,10 +715,11 @@ statement instead of `(old log());`.
 
 > cannot {operation} '{place}' while it is {state}
 
-A tracked root or direct field is Inactive or MaybeActive where used.
-Check named reads, address-taking, selection, and further transfers. Show the
-move or branch that left it unavailable. Assignment to the whole mutable root
-can initialize it.
+A direct use requires `Active` [cleanup state](huc0-specification.md#tracked-state).
+The compiler found `Inactive` or `MaybeActive` at a read, move,
+field selection or address operation. Check the notes for a move,
+`drop` or write to `.[active]`. Assigning to the whole mutable
+place can rebuild it.
 
 ```huc
 if (send) { consume(x); }
@@ -727,7 +731,8 @@ For `x = Text(x.size());` cleanup makes the local Inactive. Save
 the size before assignment or write `x = Text(old x.size());`.
 
 **Notes** [note-moved](#note-moved), [note-ended](#note-ended),
-[note-branch](#note-branch), [note-declaration](#note-declaration)
+[note-active-flag](#note-active-flag), [note-branch](#note-branch),
+[note-declaration](#note-declaration)
 
 ### err-partial-object
 
@@ -740,7 +745,8 @@ is usable. Rebuild `left` before passing `box` by value, borrowing
 requires it. If a default replacement is suitable, use `take`.
 
 **Notes** [note-moved](#note-moved), [note-ended](#note-ended),
-[note-branch](#note-branch), [note-declaration](#note-declaration)
+[note-active-flag](#note-active-flag), [note-branch](#note-branch),
+[note-declaration](#note-declaration)
 
 ### err-empty-slot
 
@@ -772,7 +778,8 @@ A store to a field or element consumes its containing tracked root, as in
 such as `(&x)->count`.
 
 **Notes** [note-moved](#note-moved), [note-ended](#note-ended),
-[note-branch](#note-branch), [note-declaration](#note-declaration)
+[note-active-flag](#note-active-flag), [note-branch](#note-branch),
+[note-declaration](#note-declaration)
 
 ### err-receiver-moved
 
@@ -788,7 +795,7 @@ independent input.
 
 > this address overlaps the move of '{root}' in the same call
 
-One argument passes the direct address of a tracked root or inline field while
+One argument passes the direct address of a tracked root or field while
 another consumes the root. Both `f(&x, x)` and `f(x, (old &x))` fail.
 Reordering does not resolve the conflict. A completed observation in
 `f(length_of(&x), x)` is allowed.
@@ -841,7 +848,7 @@ result directly.
 > 'take' cannot rebuild '{place}' because '{type}' has no default initializer
 
 Advanced `take` needs an eligible writable source and a default replacement.
-Supply a zero-argument init or replace the slot explicitly. A Basic `take`
+Supply a default `init` or replace the slot explicitly. A Basic `take`
 only reads.
 
 **Notes** [note-declaration](#note-declaration),
@@ -954,8 +961,8 @@ A binding or field requires a complete runtime object type. For example,
 A field, variable, call or operation needs a complete type at its use.
 After `struct Node;`, `size_of<Node*>()` works. Move `size_of<Node>()`,
 `p->value`, `p + 1` and `Node::read(p)` below the definition. A virtual
-call needs the definition too, also through a `fn [virtual]` type. An
-inline method body and a field default see their complete structure.
+call needs the definition too, also through a `fn [virtual]` type. A method
+body written in the structure and a field default see all its members.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -963,8 +970,8 @@ inline method body and a field default see their complete structure.
 
 > '{type}' contains itself through '{path}'
 
-An inline field, base, or array would require infinite size. Store a pointer
-instead of an inline `Node` in `Node`.
+A field, base, or array would require infinite size. Store a pointer
+instead of a `Node` field in `Node`.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1115,12 +1122,11 @@ The access operator is wrong for the receiver. Use `p->field` for a pointer,
 
 > '{type}' has no visible member named '{member}'
 
-There is no matching field or method when lookup takes place. An inline
-method and a field default see all members of their structure. To use a
-method defined in a later `impl`, add a forward in the structure or in an
-earlier `impl`. For an
-[`offset_of`](huc0-specification.md#674-target-layout-queries) path,
-point to the first missing name. A base part has no member name.
+There is no matching field or method when lookup takes place. A method defined
+in the structure and a field default see all members of their structure. To use
+a method defined in a later `impl`, add a forward in the structure or in an
+earlier `impl`. For an [`offset_of`](huc0-specification.md#674-target-layout-queries) path, point to the first missing name. A
+base part has no member name.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -1235,7 +1241,7 @@ and the existing messages.
 |---|---|
 | Empty body, an initializer or an attribute on a member | [err-expected](#err-expected) at the offending token |
 | Conflicting forward or repeated member name | [err-forward-mismatch](#err-forward-mismatch) or [err-duplicate-name](#err-duplicate-name) |
-| Missing layout or recursive inline storage | [err-incomplete-type](#err-incomplete-type) or [err-recursive-layout](#err-recursive-layout) |
+| Missing layout or recursive layout by value | [err-incomplete-type](#err-incomplete-type) or [err-recursive-layout](#err-recursive-layout) |
 | Forbidden attribute, insufficient packing cap or address of an under-aligned member | [err-attribute-target](#err-attribute-target), [err-pack-alignment](#err-pack-alignment) or [err-packed-field](#err-packed-field) |
 | Union in a `callconv(c)` signature, even by typed pointer or alias | [err-c-signature](#err-c-signature) |
 | An `impl` that names a union | [err-impl-target](#err-impl-target) |
@@ -1670,7 +1676,7 @@ to be built.
 > '{type}' has no initializer for {use}
 
 The operation needs an available init. A mutable field of structure type
-without an initializer, for example, needs a zero-argument init unless its
+without an initializer, for example, needs a default `init` unless its
 declaration skips initialization. A closed enum has a default only when zero
 has a name.
 
@@ -1717,7 +1723,7 @@ padding, or occurs out of order. A field below the init is unavailable.
 
 ### err-fieldwise-mut
 
-> fieldwise parameter '{parameter}' cannot have binding 'mut'
+> fieldwise parameter '{parameter}' cannot have 'mut' on its name
 
 Remove `mut` before the parameter name. In `p: mut Item*` the permission is
 part of the type and remains valid.
@@ -1939,7 +1945,7 @@ virtual override may do so.
 > base initialization of '{type}' must be the first unnamed entry
 
 A base entry is late, repeated, or written for a structure without a base. To
-supply base arguments, write the base expression first in an ordinary init.
+supply base arguments, write the base expression first in an `init` with a body.
 
 **Notes** [note-declaration](#note-declaration)
 
@@ -2403,7 +2409,10 @@ slot. Name an implicit cleanup when there is no written call.
 
 > '{place}' may be inactive on this path
 
-Highlight the branch or loop edge that brings an inactive state to the use.
+Look for the choice that left the place `Inactive` on one path.
+After `if (send) { consume(x); }` a later `if (verbose) { log(); }`
+does not affect `x`. The note points to `send`. A loop can reach
+the same use again after a move on an earlier iteration.
 
 ### note-call
 
@@ -2468,8 +2477,10 @@ initializer or a base that cannot be copied. Name that part and its type.
 
 ### note-active-flag
 
-> this sets the cleanup flag for '{place}' without building a value
+> this writes the active flag of '{place}' without changing its lifetime
 
-Pair with the later destruction or access when an explicit `.[active] = true;`
-makes the root appear live but the slot remains empty. The statement alone is
-valid.
+Point to the flag write that explains a later error. After
+`x.[active] = false;`, a direct read of `x` fails the state check
+even if the value is still live. Setting the flag to `true` on an
+empty slot can schedule cleanup without constructing a value.
+The flag write itself is valid.

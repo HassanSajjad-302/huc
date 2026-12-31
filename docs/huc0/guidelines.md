@@ -209,7 +209,7 @@ one path, assignment drops the old buffer only where it remains live.
 self.buffer = grow(old reuse ? self.buffer : make());
 ```
 
-Through a fixed pointer, `p->buffer = grow(old p->buffer);` would
+With a fixed binding `p: mut Box*`, `p->buffer = grow(old p->buffer);` would
 destroy the empty field before calling `grow`. Use
 `init_at(&p->buffer, grow(old p->buffer));`.
 
@@ -267,7 +267,7 @@ inspect(saved);    // UB when inspect reads the old File
 ```
 
 - **`saved` still points at the old place.** The same holds for a pointer
-  to a field. A direct read through a fixed pointer can be rejected.
+  to a field. A direct read through a fixed pointer binding can be rejected.
   Passing an address to a helper alone proves no read.
 - **Growth can move elements.** Reacquire element pointers after any
   operation that may have reallocated the backing storage.
@@ -546,7 +546,7 @@ init_at(slot, File(fd));  // builds in an empty slot
   and for an Advanced `[noinit]` field or global** that was not built yet
   (HUC0 specification section 4.9.8).
 - **A virtual structure needs `init_at` too.** Only construction sets its
-  hidden pointer.
+  table pointer.
 - **Build a HUC structure as a whole,** even a Basic one. Individual
   field stores can fill a C structure. To rebuild an array of HUC
   structures, construct each element before use or cleanup.
@@ -556,7 +556,7 @@ init_at(slot, File(fd));  // builds in an empty slot
 ### 5.4 Different addresses do not make an Advanced `take` safe
 
 `*dst = take *src;` destroys the old destination before it takes the
-source. A fixed pointer makes `*dst = take *dst;` a detectable
+source. A fixed binding for `dst` makes `*dst = take *dst;` a detectable
 error. Two different pointer names can hide the same dependency.
 
 - **Equal or overlapping slots are UB.**
@@ -591,13 +591,13 @@ A plain move out of `next` would leave an empty field for that `drop`.
   (HUC0 specification sections 4.9.8 and 6.2).
 
 A [native union](huc0-specification.md#412-native-unions) may be
-empty. Inactive members need no construction. A bare union
+empty. Only the live member needs construction. A bare union
 copy preserves a live Basic member and gives an empty destination
 for a live Advanced member. In the `Value` example, pass the owner
 to transfer its text. Copying the `data` field alone can leave a
 tag claiming a text is present where there is none.
 
-### 6.2 Inline bytes can hold an object that the type does not show
+### 6.2 Objects stored in byte arrays
 
 A byte array can be the storage of objects that the program builds in it
 (HUC0 specification section 6.7.5).

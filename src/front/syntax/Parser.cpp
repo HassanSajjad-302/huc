@@ -56,7 +56,7 @@ class Parser {
         if (at("#") && peek(1).kind == K::Name)
             fail(D::err_directive, {"#" + std::string(peek(1).text)});
         if (language == Language::Huc0 &&
-            (peek().kind == K::Phase || at("@") || at("#") || at("++") || at("--") || at("fn1") ||
+            (peek().kind == K::Phase || at("@") || at("#") || at("++") || at("--") ||
              at("struct1") || at("fn0") || at("struct0")))
             fail(D::err_runtime_syntax, {std::string(peek().text)});
     }

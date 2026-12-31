@@ -1,7 +1,7 @@
 // Staged HUC1 example; all numbered constructs disappear in emitted HUC0.
 module examples.phases;
 
-import std.io as io;
+import app.io as io;
 
 // All let1 storage and every numbered construct disappear in generated HUC0.
 let1 BuildDiagnostics: bool = true;
@@ -88,14 +88,14 @@ fn choose<T: auto, Greater: bool = true>(mut left: T, mut right: T) -> T {
 
 struct BuildRecord<> {
     let generated_declarations: usize;
-    let used_text_generation: bool;
+    let used_code_generation: bool;
 }
 
 // An ordinary function can also run in the compiler evaluator.
 // Its runtime definition remains in HUC0 even if only used by compiler calls.
 fn add_values(left: i32, right: i32) -> i32 {
-    // Inserted local code is parsed in both program and evaluation mode.
-    #meta::local("let sum: i32 = left + right;");
+    // The insertion declares sum in the program body and in each compiler body.
+    #meta::local { let sum: i32 = left + right; }
     return sum;
 }
 
@@ -104,18 +104,18 @@ fn add_at_compile_time<>(left: i32, right: i32) -> i32 {
 }
 
 // A code builder returns code; the # that uses it decides where it goes.
-fn counter_decl<>() -> meta::Code {
-    return meta::local("let mut generated_counter: i32 = 0;");
+fn1 counter_decl() {
+    return meta::local { let mut generated_counter: i32 = 0; };
 }
 
 // Both value evaluation and runtime preparation keep this local inside answer.
 fn answer<>() -> i32 {
-    #meta::local("let result: i32 = 42;");
+    #meta::local { let result: i32 = 42; }
     return result;
 }
 
 // At module scope, the generated declaration is inserted after this item.
-@meta::module("fn generated_answer() -> i32 { return 42; }");
+#meta::module { fn generated_answer() -> i32 { return 42; } }
 
 fn main() -> i32 {
     let left: i32 = 3;

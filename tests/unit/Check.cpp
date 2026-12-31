@@ -29,6 +29,9 @@ TEST(check_inheritance) {
 TEST(check_take) {
     standalone("take-and-extraction");
 }
+TEST(check_receipt) {
+    standalone("receipt");
+}
 TEST(check_c_history) {
     standalone("c-declaration-order");
 }

@@ -37,6 +37,18 @@ Use a blank line between top-level declarations. Avoid aligning unrelated
 declarations into columns; renaming one should not require reformatting all
 the others.
 
+## Parentheses and braces in HUC0
+
+Omit redundant parentheses and braces. Keep pairs that the grammar
+requires or that preserve meaning. Write `return a + b * c;` and
+`return (a + b) * c;` for the two different groupings. Use
+`if (ready) { work(); }` even for a single call.
+
+A block can end a guard's lifetime before the next statement.
+Keep its braces so that cleanup still runs at that point. The
+[HUC0 printer](huc1/huc1-specification.md#grouping-in-printed-huc0)
+follows the same rule for generated code.
+
 ## Spaces and declarations
 
 - Use one space after a comma and after a declaration colon, none before them.
@@ -46,11 +58,12 @@ the others.
 - Keep calls tight: `run(value)`, not `run ( value )`.
 - Put a space after a control-flow keyword: `if (ready)`.
 - Keep type suffixes attached: `Widget*`.
-- Put binding `mut` before the name and pointee `mut` inside the type.
+- Put `mut` before the name to allow reassignment. Put `mut` in a pointer type
+  to allow writes through it.
 - Put one space before and after an attribute list, with no spaces inside
   the brackets: `struct [align(64)] Cat`, `if [unlikely] (err)`. Separate
   attributes with a comma and one space: `[inline, cold]`. Write a generated
-  entry without a space after `#`: `[#gpu_attrs::kernel(Gpu)]`.
+  entry without a space after `#`, as in `[#gpu_attrs::kernel<Gpu>()]`.
 - Put one space on each side of the colon of a base clause, as before a
   constructor initializer list: `struct Circle : Shape {`.
 
@@ -144,10 +157,10 @@ Only the updates form a list; the initializer and condition do not.
 
 ## Deferred and generic declarations
 
-Keep angle-bracket binders attached to the family name. A function's ordinary
+Keep angle-bracket binders attached to the family name. A function's value
 parameters follow in parentheses. Use `<>` for a deferred definition without
-parameters. Fields and working locals use `let`; `let1` is for explicit compiler
-storage:
+parameters. Fields and working locals use `let`; `let1` is for explicit
+compiler storage:
 
 ```huc
 fn identity<T: auto>(mut value: T) -> T {
@@ -181,8 +194,13 @@ A full specialization has an empty first list: `fn identity<><i32>(value: i32) -
 Calls use at most one angle list, and omit it when arguments are deduced or
 defaulted: `identity(42)`, `identity<i32>(42)`, and `@build_limit()`.
 
+Keep a [list binder](huc1/huc1-specification.md#variadic-families)
+last. Write `fn send<Types: meta::Args>(args: Types) -> void`. Keep
+the index next to the name in `Types[i]`, `args[i]` and `$args[i]`.
+For a specialization of the empty list write `send<><>`.
+
 Generic variables always have a block. Repeat the family name on the inner
-ordinary `let`; put attributes, binding `mut`, the type, and the initializer
+`let`; put attributes, `mut` on the name, the type, and the initializer
 there, never on the outer header:
 
 ```huc
@@ -198,12 +216,33 @@ let value<T: auto><T*> {
 An empty `<>` still requires the block. There is no direct-declaration or
 implicit-name shorthand; these are grammar rules, not formatting preferences.
 
-Attach `@` and `#` to what follows, without a space: `@build_limit()`,
-`#counter_decl();`. When inserted code has a hole, put the block that fills it
-on the same line, as with a control-flow body:
+Attach `@`, `#` and `$` to what follows. Write `@build_limit()`,
+`#counter_decl();`, `$item` and `.item`. Keep a name ending adjacent
+as in `__all_$item`. Declare builders at module scope with `fn1`.
+Omit the result type. A block parameter comes first.
+
+Use one line for a short fragment. Indent a longer one as a block.
+Either style works for a module action.
 
 ```huc
-#loop_forward("widgets", "item", "index"); {
+let1 declaration: meta::Code = meta::local { let result: i32 = 42; };
+#meta::local { $declaration }
+
+fn1 when(body: meta::Block, enabled: bool) {
+    return meta::local {
+        if ($enabled) $body
+    };
+}
+
+#meta::module { fn answer() -> i32 { return 42; } }
+```
+
+Attach a caller block with a colon after the closing parenthesis
+and one space before the brace. A semicolon ends the insertion and
+leaves any following block separate.
+
+```huc
+#loop_forward(widgets, .item, .index): {
     item->draw(index);
 }
 ```
@@ -212,7 +251,7 @@ on the same line, as with a control-flow body:
 
 Write the explicit receiver first, with no type annotation. Use `self.field`
 inside methods, `&self` for its address, and `Type::function()` for static
-functions. An inline source method sees the complete structure.
+functions. A method defined in the structure sees the complete structure.
 Generated HUC0 always places method and static function bodies in
 `impl Type { ... }`. Keep constructor entries with their bodies. For a
 foreign specialization, put `specialize canonical.module`
@@ -237,7 +276,7 @@ fn combine(
 }
 ```
 
-Use the same convention for phase binders, phase requests, specialization
+Use the same convention for binders, angle arguments, specialization
 patterns, and constructor initializer lists. In a multiline constructor
 initializer list, put the body brace on the next line after the final comma:
 

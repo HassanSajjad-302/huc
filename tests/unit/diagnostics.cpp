@@ -37,6 +37,24 @@ static_assert(guard.kind == Kind::Error && guard.phase == Phase::Shared);
 static_assert(guard.arguments.size() == 2 && guard.arguments[0] == "operand" &&
               guard.arguments[1] == "operator");
 
+constexpr auto &list_use = lookup(Id::err_list_use);
+static_assert(list_use.phase == Phase::Staging && list_use.kind == Kind::Error);
+static_assert(list_use.arguments.size() == 2 && list_use.arguments[0] == "name" &&
+              list_use.arguments[1] == "role");
+static_assert(std::find(list_use.notes.begin(), list_use.notes.end(), Id::note_insertion) !=
+              list_use.notes.end());
+static_assert(lookup(Id::err_list_index).phase == Phase::Staging);
+
+static_assert(lookup(Id::note_active_flag).phase == Phase::Shared);
+static_assert([] {
+    for (auto code : {Id::err_inactive_root, Id::err_partial_object, Id::err_destination_root}) {
+        const auto notes = lookup(code).notes;
+        if (std::find(notes.begin(), notes.end(), Id::note_active_flag) == notes.end())
+            return false;
+    }
+    return true;
+}());
+
 constexpr auto &executed = lookup(Id::err_eval_empty_drop);
 static_assert(executed.kind == Kind::Error);
 static_assert(executed.phase == Phase::Evaluator);

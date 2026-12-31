@@ -1,7 +1,7 @@
 #include "huc/front/Mir.h"
 #include <algorithm>
 #include <deque>
-#include <set>
+#include <optional>
 
 namespace huc::mir {
 BlockId Terminator::selected(uint64_t value) const {
@@ -16,39 +16,47 @@ BlockId Terminator::selected(uint64_t value) const {
 namespace {
 using States = std::vector<State>;
 
-// A child has no state on a path where its parent is absent. On all
-// other paths its two bits describe just that child's cleanup.
+// A child has no cleanup state on a path where its parent is absent.
+State child_state(State value) {
+    return value == State::Active ? value : State::Absent;
+}
+
+struct Change {
+    PlaceId place;
+    State state{};
+};
+
+Change change(const Instruction &op) {
+    switch (op.code) {
+    case Code::Activate:
+        return {op.dest, State::Active};
+    case Code::Relocate:
+        return {op.left, State::Inactive};
+    case Code::SetActive:
+        return {op.dest, op.bits ? State::Active : State::Inactive};
+    case Code::Dead:
+    case Code::Live:
+    case Code::DropIfActive:
+    case Code::Drop:
+    case Code::Deactivate:
+        return {op.dest, State::Inactive};
+    default:
+        return {};
+    }
+}
+
 void reset(const Body &body, States &state, PlaceId place, State value) {
     if (!place || !body.places[place].tracked)
         return;
     state[place.index] = value;
     if (auto it = body.parts.find(place); it != body.parts.end())
         for (auto [_, child] : it->second)
-            reset(body, state, child, value == State::Active ? value : State::Absent);
+            reset(body, state, child, child_state(value));
 }
 
 void effect(const Body &body, const Instruction &op, States &state) {
-    auto set = [&](PlaceId place, State value) { reset(body, state, place, value); };
-    switch (op.code) {
-    case Code::Activate:
-        set(op.dest, State::Active);
-        break;
-    case Code::Relocate:
-        set(op.left, State::Inactive);
-        break;
-    case Code::SetActive:
-        set(op.dest, op.bits ? State::Active : State::Inactive);
-        break;
-    case Code::Dead:
-    case Code::Live:
-    case Code::DropIfActive:
-    case Code::Drop:
-    case Code::Deactivate:
-        set(op.dest, State::Inactive);
-        break;
-    default:
-        break;
-    }
+    auto [place, value] = change(op);
+    reset(body, state, place, value);
 }
 
 void solve(Body &body) {
@@ -89,78 +97,124 @@ void solve(Body &body) {
         });
     }
 }
-// Only search for an explanation after the fixed point is known. Walk
-// backwards from this use, stopping at a fresh initialization on each
-// path. A move in a later, unrelated arm must never be cited.
-const Instruction *cause(const Body &body, const Block &start, const Instruction &use, PlaceId slot,
-                         Span &branch) {
-    struct Step {
-        const Block *block;
-        size_t end;
+
+struct Evidence {
+    const Instruction *origin = nullptr;
+    Span branch;
+
+    void note(Diagnostic &diag, const std::string &name) const {
+        if (!origin)
+            return;
+        switch (origin->code) {
+        case Code::Relocate:
+            diag.note(D::note_moved, origin->span, {name});
+            break;
+        case Code::SetActive:
+            diag.note(D::note_active_flag, origin->span, {name});
+            break;
+        case Code::Drop:
+        case Code::DropIfActive:
+            diag.note(D::note_ended, origin->span, {name});
+            break;
+        default:
+            break;
+        }
+    }
+};
+
+// Only on error, replay one place from entry without merging paths. Keep
+// one visit per (block, state), so even a loop has at most three visits
+// per block. A later, unrelated condition should never get the blame.
+Evidence explain(const Body &body, const Instruction &use, PlaceId slot, bool conditional) {
+    struct Visit {
+        BlockId block;
+        State state;
+        const Instruction *origin;
+        size_t parent;
     };
-    std::deque<Step> work{{&start, static_cast<size_t>(&use - start.instructions.data())}};
-    std::map<const Block *, std::vector<const Block *>> predecessors;
-    for (auto &b : body.blocks)
-        if (b.reachable)
-            b.end.each_successor(
-                [&](BlockId next) { predecessors[&body.blocks[next]].push_back(&b); });
-    if (start.incoming[slot.index] == State::MaybeActive) {
-        std::deque<const Block *> pending{&start};
-        std::set<const Block *> checked;
-        while (!pending.empty() && !branch) {
-            auto *block = pending.front();
-            pending.pop_front();
-            if (!checked.insert(block).second)
-                continue;
-            for (auto *pred : predecessors[block]) {
-                if (pred->end.kind == End::Branch || pred->end.kind == End::Switch) {
-                    branch = body.places[pred->end.condition].origin;
+    std::vector<bool> ancestor(body.places.size());
+    for (auto p = body.places[slot].parent; p; p = body.places[p].parent)
+        ancestor[p.index] = true;
+
+    std::vector<Visit> visits;
+    std::vector<unsigned char> seen(body.blocks.size());
+    auto enqueue = [&](BlockId block, State state, const Instruction *origin, size_t parent) {
+        auto bit = 1u << unsigned(state);
+        if (!(seen[block.index] & bit)) {
+            seen[block.index] |= bit;
+            visits.push_back({block, state, origin, parent});
+        }
+    };
+    enqueue(BlockId{0}, body.places[slot].parent ? State::Absent : State::Inactive, nullptr, 0);
+
+    Evidence result;
+    std::optional<size_t> active, inactive;
+    for (size_t i = 0; i < visits.size(); ++i) {
+        auto visit = visits[i];
+        auto &block = body.blocks[visit.block];
+        for (auto &op : block.instructions) {
+            if (&op == &use) {
+                if (visit.state == State::Inactive && !inactive) {
+                    inactive = i;
+                    result.origin = visit.origin;
+                } else if (visit.state == State::Active && !active)
+                    active = i;
+                if (inactive && (!conditional || active))
                     break;
-                }
-                pending.push_back(pred);
             }
-        }
-    }
-    std::set<const Block *> visited;
-    while (!work.empty()) {
-        auto [block, end] = work.front();
-        work.pop_front();
-        bool stop = false;
-        while (end) {
-            auto &op = block->instructions[--end];
-            if (op.code == Code::Relocate && op.left == slot)
-                return &op;
-            if (op.dest != slot) {
-                // Rebuilding an ancestor starts a fresh lifetime for every
-                // field. Do not attribute a later error to its former value.
-                if (op.code == Code::Activate || op.code == Code::SetActive ||
-                    op.code == Code::Live) {
-                    for (auto parent = body.places[slot].parent; parent;
-                         parent = body.places[parent].parent)
-                        if (op.dest == parent)
-                            stop = true;
-                    if (stop)
-                        break;
-                }
+            auto [place, value] = change(op);
+            if (!place || !body.places[place].tracked)
                 continue;
-            }
-            if (op.code == Code::Drop || op.code == Code::DropIfActive ||
-                (op.code == Code::SetActive && !op.bits))
-                return &op;
-            if (op.code == Code::Activate || op.code == Code::Live || op.code == Code::SetActive) {
-                stop = true;
-                break;
+            if (place == slot) {
+                if (op.code == Code::DropIfActive && visit.state == State::Inactive)
+                    continue;
+                visit.state = value;
+                visit.origin = &op;
+            } else if (ancestor[place.index]) {
+                visit.state = child_state(value);
+                visit.origin = nullptr;
             }
         }
-        if (stop)
-            continue;
-        for (auto *pred : predecessors[block])
-            if (visited.insert(pred).second) {
-                work.push_back({pred, pred->instructions.size()});
-            }
+        if (inactive && (!conditional || active))
+            break;
+        block.end.each_successor(
+            [&](BlockId next) { enqueue(next, visit.state, visit.origin, i); });
     }
-    return nullptr;
+    if (!active || !inactive)
+        return result;
+
+    // Parents precede their children. Find the last shared visit.
+    auto a = *active, b = *inactive;
+    while (a != b) {
+        auto &later = a > b ? a : b;
+        later = visits[later].parent;
+    }
+    auto end = [&](size_t i) -> const Terminator & { return body.blocks[visits[i].block].end; };
+    if (a != *active && a != *inactive) {
+        // The two paths took different successors of the same branch.
+        result.branch = body.places[end(a).condition].origin;
+        return result;
+    }
+
+    // The shorter path is a prefix of the longer one. Walk the loop
+    // backwards. Prefer the condition leading to the state change, then
+    // the first condition after it, then the jump that repeats the use.
+    auto later = std::max(*active, *inactive);
+    auto state = visits[later].state;
+    result.branch = end(visits[later].parent).span;
+    bool changed = false;
+    while (later != a) {
+        later = visits[later].parent;
+        if (auto condition = end(later).condition) {
+            result.branch = body.places[condition].origin;
+            if (changed)
+                break;
+        }
+        changed |= visits[later].state != state;
+    }
+    return result;
 }
+
 // Inactive descendants are immaterial to a skipped cleanup. Once a
 // user destructor would run, its entire receiver has to be present.
 PlaceId missing(const Body &body, const States &state, PlaceId parent) {
@@ -196,7 +250,6 @@ PlaceId incomplete_drop(const Body &body, const Program &p, const States &state,
 bool check(Body &body, const Program &p, Diagnostics &diags) {
     solve(body);
     std::multimap<PlaceId, Span> conflicts;
-    std::set<std::pair<PlaceId, Span>> invalid_stores;
     for (auto &bb : body.blocks)
         if (bb.reachable)
             for (auto &op : bb.instructions) {
@@ -226,13 +279,13 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                 auto status = state[op.dest.index];
                 auto reason = [&](Diagnostic &diag, PlaceId failed) {
                     auto n = body.name(p, failed);
-                    Span branch;
-                    if (auto *origin = cause(body, bb, op, failed, branch))
-                        diag.note(origin->code == Code::Relocate ? D::note_moved : D::note_ended,
-                                  origin->span, {n});
+                    bool conditional = state[failed.index] == State::MaybeActive;
+                    auto evidence = explain(body, op, failed, conditional);
+                    evidence.note(diag, n);
                     auto &place = body.places[failed];
-                    if (state[failed.index] == State::MaybeActive)
-                        diag.note(D::note_branch, branch ? branch : place.origin, {n});
+                    if (conditional)
+                        diag.note(D::note_branch, evidence.branch ? evidence.branch : place.origin,
+                                  {n});
                     else if (place.symbol)
                         diag.note(D::note_declaration, p.symbols[place.symbol].span, {n});
                 };
@@ -268,9 +321,9 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                                         {body.name(p, op.dest), op.text}),
                            op.dest);
                 // A Basic RHS can itself assign to the fixed destination.
-                // Check both boundaries and report a store only once.
+                // Check both boundaries. The first error stops the pass.
                 if ((op.code == Code::BeginStore || op.code == Code::Activate) && slot.fixed_once &&
-                    status != State::Inactive && invalid_stores.emplace(op.dest, op.span).second)
+                    status != State::Inactive)
                     diags.report(D::err_fixed_reinit, op.span, {body.name(p, op.dest)})
                         .note(D::note_source, slot.origin);
                 if (op.code == Code::Conflict)

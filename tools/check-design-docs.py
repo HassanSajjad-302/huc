@@ -51,7 +51,22 @@ def index_headings(file, lines, report):
     return anchors, sections
 
 
+def check_tables(file, lines, report):
+    """An unescaped pipe splits a table cell even inside a code span."""
+    width = None
+    for number, line, fenced in lines:
+        if fenced or not line.startswith("|") or not line.endswith("|"):
+            width = None
+            continue
+        columns = len(re.findall(r"(?<!\\)\|", line)) - 1
+        if width is None:
+            width = columns
+        elif columns != width:
+            report(file, number, f"expected {width} table columns, found {columns}")
+
+
 def check_links(file, lines, headings, report):
+    targets = set()
     for number, line, fenced in lines:
         # Code is not prose, so a fenced line has no links to check.
         plain = "" if fenced else re.sub(r"`[^`]*`", "", line)
@@ -60,6 +75,7 @@ def check_links(file, lines, headings, report):
             if re.match(r"^[a-z]+:", target, re.I):
                 continue
             dest = (file.parent / target).resolve() if target else file
+            targets.add(dest)
             if (dest.name == "diagnostics.md" and re.match(r"(err|warn|note)-", fragment)
                     and label != fragment):
                 report(file, number, f"link text must match {fragment}")
@@ -67,6 +83,7 @@ def check_links(file, lines, headings, report):
                 report(file, number, f"missing link {link}")
             elif fragment and dest in headings and unquote(fragment) not in headings[dest]:
                 report(file, number, f"missing anchor {link}")
+    return targets
 
 
 def check_sections(file, text, sections, report):
@@ -124,8 +141,7 @@ def main():
     def report(file, line, message):
         issues.append(f"{file.relative_to(ROOT)}:{line}: {message}")
 
-    documents = [ROOT / "README.md", DOCS / "README.md", DOCS / "compiler-architecture.md",
-                 DOCS / "implementation-plan.md", DOCS / "formatting.md"]
+    documents = [ROOT / "README.md", *sorted(DOCS.glob("*.md"))]
     examples = []
     for directory in (HUC0, HUC1):
         for file in sorted(directory.rglob("*")):
@@ -134,10 +150,15 @@ def main():
             if file.suffix in (".md", ".ebnf"):
                 documents.append(file)
             if directory / "examples" in file.parents:
+                # The native tests compare stdout with a sibling .out file.
+                if directory == HUC0 and file.suffix == ".out":
+                    if not file.with_suffix(".huc0").is_file():
+                        report(file, 1, "expected output has no HUC0 example")
+                    continue
                 examples.append((file, directory.name))
 
     texts = {file: file.read_text(encoding="utf-8") for file in documents}
-    lines, headings, sections = {}, {}, {}
+    lines, headings, sections, links = {}, {}, {}, {}
     for file, text in texts.items():
         lines[file] = list(source_lines(file, text, report))
         headings[file], sections[file] = index_headings(file, lines[file], report)
@@ -146,12 +167,16 @@ def main():
             report(file, 1, "runtime documentation refers to staging")
         if OBSOLETE.search(text):
             report(file, 1, "obsolete proposal or input-mode reference")
-        check_links(file, lines[file], headings, report)
+        if file.suffix == ".md":
+            check_tables(file, lines[file], report)
+        links[file] = check_links(file, lines[file], headings, report)
         check_sections(file, text, sections, report)
 
     runtime, staged = check_grammars(texts, report)
     for file, language in examples:
         check_example(file, language, report)
+        if language == "huc0" and file not in links[HUC0 / "README.md"]:
+            report(file, 1, "example missing from the HUC0 guide")
     if issues:
         sys.exit("\n".join(issues))
     print(f"PASS: {len(documents)} design documents; links, anchors, section references, "

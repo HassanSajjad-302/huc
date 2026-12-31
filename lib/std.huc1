@@ -1,10 +1,7 @@
-// The standard library. The compiler carries a copy of this source, runs it
-// during evaluation, and prints the parts that a program uses. It is visible
-// after `import std;`.
-//
-// std and meta use each other. Memory, errors and output go to the system in
-// the program, and to meta in the compiler. The functions at the end build
-// code from meta's texts.
+// The compiler supplies this module. Import std to write its names.
+// Compiler execution uses the same declarations. Only the runtime
+// dependencies of a program appear in its output.
+
 module std;
 
 // The compiler keeps this C unit private to std, including its macros.
@@ -17,11 +14,11 @@ fn fail(message: c8*) -> never;
 
 // Slots start inactive. End all Advanced lifetimes before returning
 // the original pointer and count. Release ends remaining Basic lifetimes.
-pub fn allocate<T: auto>(count: usize) -> mut T* {
+fn allocate<T: auto>(count: usize) -> mut T* {
     if (count == 0) {
         return null;
     }
-    if1 (meta::emitting()) {
+    if1 (meta::for_program()) {
         if (count > as<usize>(-1) / size_of<T>()) {
             fail("allocation size overflow");
         }
@@ -37,19 +34,19 @@ pub fn allocate<T: auto>(count: usize) -> mut T* {
     }
 }
 
-pub fn deallocate<T: auto>(slots: mut T*, count: usize) -> void {
+fn deallocate<T: auto>(slots: mut T*, count: usize) -> void {
     // Only the empty pair returned by allocate(0) has no allocation.
     if (slots == null && count == 0) {
         return;
     }
-    if1 (meta::emitting()) {
+    if1 (meta::for_program()) {
         c::free(ptr_as<mut u8*>(slots));
     } else {
         meta::deallocate<T>(slots, count);
     }
 }
 
-// A read-only borrow. A subspan never extends the storage lifetime.
+// A read-only borrow. It never extends the lifetime of the storage.
 pub struct [base] Slice<T: auto> {
     let first: T*;
     let length: usize;
@@ -70,21 +67,13 @@ pub struct [base] Slice<T: auto> {
         }
         return self.first + index;
     }
-
-    fn subspan(&self, start: usize, count: usize) -> Slice<T> {
-        if (start > self.length || count > self.length - start) {
-            fail("slice out of range");
-        }
-        return Slice<T>(start == 0 ? self.first : self.first + start, count);
-    }
 }
 
 // The vector owns [0, length). Basic values can stay live in spare
 // slots until reuse or release. Growth invalidates existing views.
 pub struct Vector<T: auto> {
     if1 (!is_relocatable<T>()) {
-        @meta::error("Vector cannot hold " + meta::type_name<T>()
-            + ", because it cannot be relocated");
+        @meta::error("Vector needs a relocatable element type");
     }
 
     let mut slots: mut T*;
@@ -97,11 +86,7 @@ pub struct Vector<T: auto> {
     fn view(&self) -> Slice<T> { return Slice<T>(self.slots, self.length); }
 
     fn growth(&self, needed: usize) -> usize {
-        let mut limit: usize = as<usize>(-1);
-        // A meta::Text has no size in the program, but a vector can hold it.
-        if1 (meta::emitting()) {
-            limit /= size_of<T>();
-        }
+        let limit: usize = as<usize>(-1) / size_of<T>();
         if (needed > limit) {
             fail("vector size overflow");
         }
@@ -131,14 +116,6 @@ pub struct Vector<T: auto> {
         }
         init_at(self.slots + self.length, value);
         self.length += 1;
-    }
-
-    fn pop(&mut self) -> T {
-        if (self.empty()) {
-            fail("pop from empty vector");
-        }
-        self.length -= 1;
-        return self.slots[self.length];
     }
 
     fn clear(&mut self) -> void {
@@ -177,18 +154,18 @@ fn length_of(text: c8*) -> usize {
 }
 
 // Only the pointer-only constructor scans for a zero. Slices count bytes.
-// meta::Text derives from this type.
 pub struct [base] StringView : Slice<c8> {
     fn init(&mut self) : Slice<c8>("", 0) {}
     fn init(&mut self, text: c8*) : Slice<c8>(text, length_of(text)) {}
     fn init(&mut self, data: c8*, count: usize) : Slice<c8>(data, count) {}
-    fn init(&mut self, bytes: Slice<c8>) : bytes {}
 
-    fn view(&self) -> StringView { return StringView(self.first, self.length); }
     fn at(&self, index: usize) -> c8 { return *self.get(index); }
 
     fn slice(&self, start: usize, count: usize) -> StringView {
-        return StringView(self.subspan(start, count));
+        if (start > self.length || count > self.length - start) {
+            fail("string slice out of range");
+        }
+        return StringView(start == 0 ? self.first : self.first + start, count);
     }
 
     fn equals(&self, other: StringView) -> bool {
@@ -205,7 +182,7 @@ pub struct [base] StringView : Slice<c8> {
 }
 
 fn fail(message: c8*) -> never {
-    if1 (meta::emitting()) {
+    if1 (meta::for_program()) {
         c::fputs(message, c::stderr);
         c::fputc('\n', c::stderr);
         c::abort();
@@ -219,7 +196,6 @@ pub struct String {
     let mut bytes: Vector<c8>;
 
     fn size(&self) -> usize { return self.bytes.empty() ? 0 : self.bytes.size() - 1; }
-    fn empty(&self) -> bool { return self.size() == 0; }
     fn data(&self) -> c8* {
         if (self.bytes.empty()) {
             return "";
@@ -259,12 +235,10 @@ pub struct String {
         self.bytes.length = end + 1;
     }
 
-    fn push(&mut self, byte: c8) -> void { self.append(StringView(&byte, 1)); }
-
     // Appends an integer in decimal. The longest one has 20 characters.
     fn append_number<T: auto>(&mut self, value: T) -> void {
         if (value < 0) {
-            self.push('-');
+            self.append(StringView("-", 1));
         }
         let mut digits: c8[20];
         let mut first: usize = 20;
@@ -284,111 +258,56 @@ pub struct String {
     fn [fieldwise] copy(&self) -> String;
 }
 
-// Writes one line to standard output. In the compiler, the line becomes a
-// message of the build.
+// Standard output is a runtime facility.
 pub fn print_line(text: StringView) -> void {
-    if1 (meta::emitting()) {
+    if1 (meta::for_program()) {
         c::fwrite(ptr_as<u8*>(text.data()), 1, text.size(), c::stdout);
         c::fputc('\n', c::stdout);
     } else {
-        meta::log(text);
+        meta::error("print_line requires runtime output");
     }
 }
 
-pub fn print_line(text: c8*) -> void { print_line(StringView(text)); }
-
-// An integer as text, for generated code and messages.
-pub fn number<T: auto>(value: T) -> meta::Text {
-    let mut digits: String;
-    digits.append_number(value);
-    return digits.view();
-}
-
-// The text as a string literal, with quotes and escapes.
-pub fn quoted<>(text: meta::Text) -> meta::Text {
-    let mut literal: String;
-    literal.push('"');
-    for (let mut i: usize = 0; i < text.size(); i += 1) {
-        let byte: c8 = text.at(i);
-        let code: u8 = as<u8>(byte);
-        if (code < 32 || code == 127) {
-            literal.append(StringView("\\x"));
-            literal.push("0123456789abcdef"[code / 16]);
-            literal.push("0123456789abcdef"[code % 16]);
-            continue;
-        }
-        if (byte == '"' || byte == '\\') {
-            literal.push('\\');
-        }
-        literal.push(byte);
-    }
-    literal.push('"');
-    return literal.view();
-}
-
-// The name of an enum value. If two names share the value, the first one.
-pub fn enum_name<E: auto>(value: E) -> c8* {
-    let1 names: Slice<meta::Text> = meta::enum_names<E>();
-    for1 (let1 mut i: usize = 0; i < names.size(); i += 1) {
-        #meta::local("if (value == E::" + *names.get(i) + ") { return "
-            + quoted(*names.get(i)) + "; }");
-    }
-    return ""; // Not reached. An enum holds only named values.
-}
-
-// Compares two plain structures field by field with `==`. So a pointer
-// compares its address, and a field without `==` is an error.
-pub fn equal<T: auto>(left: T*, right: T*) -> bool {
-    if1 (!is_basic<T>()) {
-        @meta::error("equal needs a plain structure, not " + meta::type_name<T>());
-    }
-    let1 fields: Slice<meta::Text> = meta::field_names<T>();
-    for1 (let1 mut i: usize = 0; i < fields.size(); i += 1) {
-        #meta::local("if (left->" + *fields.get(i) + " != right->" + *fields.get(i)
-            + ") { return false; }");
-    }
-    return true;
-}
-
-// Runs the next block for each element of a view. item points to the element:
-// `#std::each(scores.view(), let score); { sum += *score; }`.
-pub fn each<V: auto>(items: V, item: meta::Text) -> meta::Code {
+// #std::each(scores.view(), .score): { sum += *score; }
+// Evaluate the view once. The extra block ends the helpers with the loop.
+pub fn1 each<V: auto>(body: meta::Block, items: V, item: meta::Name) {
     if1 (!is_basic<V>()) {
-        @meta::error("each needs a view, such as items.view(), not "
-            + meta::type_name<V>());
+        @meta::error("each needs a view, such as items.view()");
     }
-    let all: meta::Text = "__all_" + item;
-    let i: meta::Text = "__i_" + item;
-    return meta::around(
-        "{ let " + all + ": auto = " + meta::expr(items) + "; "
-            + "for (let mut " + i + ": usize = 0; "
-            + i + " < " + all + ".size(); " + i + " += 1) { "
-            + "let " + item + ": auto = " + all + ".data() + " + i + ";",
-        "} }",
-    );
-}
-
-// Stops when the condition is false. If the compiler already knows the
-// condition, it checks it now, and the program contains no check.
-pub fn check<>(condition: bool) -> meta::Code {
-    if1 (meta::is_expr_param(condition)) {
-        let test: meta::Text = meta::expr(condition);
-        return meta::local("if (!" + test + ") { std::check_failed(" + quoted(test)
-            + ", source_file(), source_line()); }");
-    } else {
-        if (!condition) {
-            meta::error("check failed");
+    return meta::local {{
+        let __all_$item: auto = $items;
+        for (let mut __i_$item: usize = 0; __i_$item < __all_$item.size(); __i_$item += 1) {
+            let $item: auto = __all_$item.data() + __i_$item;
+            $body
         }
-        return meta::Code();
+    }};
+}
+
+// @std::check evaluates a boolean in the compiler.
+pub fn check<>(condition: bool) -> void {
+    if (!condition) {
+        meta::error("check failed");
     }
 }
 
-// The code from check calls this, so it must be public.
+// #std::check tests the captured condition once in the receiving body.
+pub fn1 check(condition: bool) {
+    let test: StringView = meta::expr(condition);
+    return meta::local {
+        if (!$condition) {
+            std::check_failed($test, source_file(), source_line());
+        }
+    };
+}
+
+// The generated call needs a public name.
 pub fn check_failed(test: c8*, file: c8*, line: u32) -> never {
-    if1 (meta::emitting()) {
+    if1 (meta::for_program()) {
         c::fprintf(c::stderr, "%s:%u: check failed: %s\n", file, line, test);
         c::abort();
     } else {
-        meta::error("check failed: " + meta::Text(StringView(test)));
+        let mut message: String = String("check failed: ");
+        message.append(StringView(test));
+        meta::error(message.view());
     }
 }

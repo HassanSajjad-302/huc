@@ -61,7 +61,7 @@ Key terms:
    go through hand-written helpers.
 4. Only C-representable values cross the boundary by value: C-compatible
    scalars, pointers, and C types. HUC ownership never crosses implicitly.
-5. HUC0's [native calling convention](abi.md#3-native-calling-convention)
+5. The [HUC0 calling convention](abi.md#3-huc0-calling-convention)
    can change between releases. Foreign calls and functions marked
    `callconv(c)` follow the target's C calling convention.
 6. Correctness never depends on inlining.
@@ -227,8 +227,8 @@ fn later_size() -> usize {
 ```
 
 Both C records and [HUC structures](huc0-specification.md#462-incomplete-and-complete-types)
-must be complete at a layout query. An inline HUC method and a field
-default may measure their own structure, because both are checked just
+must be complete at a layout query. A method defined in the HUC structure and a
+field default may measure their own structure, because both are checked just
 after the closing brace.
 
 More details:
@@ -750,12 +750,12 @@ A C pointer to under-aligned data has no HUC type. Use a helper
 **Addresses in global initializers.** Use the
 [constant address rules](huc0-specification.md#223-constant-initializers)
 for a visible C object with static storage duration, including its
-inline fields and array elements. Use the recorded layout at the
+fields and array elements. Use the recorded layout at the
 point of use. Bit-fields and under-aligned places still have no
 usable address.
 
 An imported C thread-local object has a different instance on each
-thread. Its address, including the address of any inline part,
+thread. Its address, including the address of any part,
 requires runtime evaluation. An ordinary global initialized from it
 captures the startup thread's address once. Later reads of that
 pointer must preserve its value. The lifetime of the thread that
@@ -1035,7 +1035,7 @@ wrappers would release one handle. The
 
 ### 6.2 C-ABI functions
 
-HUC functions use the native calling convention by default.
+HUC functions use the HUC0 calling convention by default.
 Mark a function `callconv(c)` to use the target's C ABI.
 
 ```huc
@@ -1081,8 +1081,8 @@ type and the result type must be a type that the C-to-HUC mapping of section
 | `void`, as a result only | `void` |
 
 A type alias is resolved first. A C enumeration type counts as the integer
-type that it maps to. A scalar with no C representation on the target is a
-diagnostic, not an approximate conversion.
+type that it maps to. Reject a scalar that has no C representation on the
+target.
 
 A native enum is excluded even behind a typed pointer or type alias.
 For `enum Kind : u8`, a callback can accept `raw: u8`, validate it
@@ -1154,7 +1154,7 @@ c::qsort(ptr_as<mut u8*>(&items[0]), count, size_of<i32>(), compare);
   function and C type. So C can store the pointer and compare it.
 - **An unmarked function is an error.** A function without `callconv(c)`
   cannot be passed, even on a target where the two conventions happen to be the
-  same. To keep a native function unchanged, write the boundary by hand:
+  same. To keep the HUC0 calling convention, write the boundary by hand:
 
 ```huc
 fn ordinary(value: i32) -> i32 { return value + 1; }
@@ -1509,7 +1509,7 @@ The record lists no Clang module files, because HUC builds its own from these
 inputs and loads no others (section 2.2).
 
 Hashes identify the inputs; they do not supply them. So compiling HUC0 on its
-own needs the recorded inputs to remain available. The HUC0 translator runs
+own needs the recorded inputs to remain available. The HUC0 compiler runs
 Clang on them, and it compares what it read and the configuration it built
 with the record. Each of these stops compilation with an error: a changed
 hash, a file that now resolves to a different path, a file test with a

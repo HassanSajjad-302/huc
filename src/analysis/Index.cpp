@@ -2,7 +2,8 @@
 #include <algorithm>
 
 namespace huc {
-void Analysis::State::index(const AnalysisRequest &request, const foreign::Session &foreign) {
+void Analysis::State::collect_dependencies(const AnalysisRequest &request,
+                                           const foreign::Session &foreign) {
     for (auto id : program.graph.order) {
         poll(request.cancellation);
         auto &m = program.graph.modules[id];
@@ -17,10 +18,17 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
         for (auto &file : c.files)
             dependencies.c_files.push_back({c.module, file.path, file.digest});
     }
+}
 
-    // Build only once, before publication. Queries hold a const snapshot
-    // with no back pointers into the Clang session or the editor.
-    uses.resize(program.symbols.size());
+// The driver needs dependencies even when it never asks about a source
+// position. Readers share one index built entirely from the finished snapshot.
+const Analysis::State::QueryIndex &Analysis::State::queries() const {
+    std::call_once(indexed, [&] { index.emplace(program, mir); });
+    return *index;
+}
+
+Analysis::State::QueryIndex::QueryIndex(const front::Program &program, const mir::Unit &mir)
+    : uses(program.symbols.size()) {
     for (auto &ref : program.references) {
         if (!ref.span || !ref.symbol || program.symbols[ref.symbol].name == "_")
             continue;
@@ -50,12 +58,19 @@ void Analysis::State::index(const AnalysisRequest &request, const foreign::Sessi
     for (uint32_t i = 0; i < program.type_refs.size(); ++i)
         if (auto type = program.type_refs[i]; type && type != front::error_type)
             types.add(program.tree.types[syntax::TypeId{i}].span, type);
-    types.finish(request.cancellation);
+    types.finish();
+    for (size_t i = 0; i < mir.bodies.size(); ++i) {
+        auto &body = mir.bodies[i];
+        if (body.symbol)
+            functions.add(body.span, i);
+    }
+    functions.finish();
 }
 
 const Analysis::State::Occurrence *Analysis::State::resolve(FileId file, uint32_t offset) const {
     if (cancelled)
         return nullptr;
+    auto &names = queries().names;
     auto after = names.upper_bound({file, offset, UINT32_MAX});
     if (after == names.begin())
         return nullptr;
@@ -71,7 +86,7 @@ front::TypeId Analysis::State::type_at(FileId file, uint32_t offset) const {
             return {};
         return entry->type;
     }
-    return types.innermost(file, offset).value_or(front::TypeId{});
+    return queries().types.innermost(file, offset).value_or(front::TypeId{});
 }
 std::optional<SymbolInfo> Analysis::symbol_at(FileId file, uint32_t offset) const {
     if (auto *entry = state_->resolve(file, offset))
@@ -82,15 +97,16 @@ std::vector<SymbolInfo> Analysis::declarations(FileId file) const {
     if (cancelled())
         return {};
     std::vector<SymbolInfo> result;
-    for (auto it = state_->names.lower_bound({file, 0, 0});
-         it != state_->names.end() && it->first.file == file; ++it)
+    auto &names = state_->queries().names;
+    for (auto it = names.lower_bound({file, 0, 0}); it != names.end() && it->first.file == file;
+         ++it)
         if (it->second.declaration)
             result.push_back(state_->describe(it->second));
     return result;
 }
 std::vector<Span> Analysis::references(FileId id, uint32_t offset) const {
     if (auto *entry = state_->resolve(id, offset))
-        return state_->uses[entry->symbol.index];
+        return state_->queries().uses[entry->symbol.index];
     return {};
 }
 std::optional<std::string> Analysis::type_at(FileId id, uint32_t offset) const {

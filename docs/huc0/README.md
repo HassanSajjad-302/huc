@@ -15,7 +15,7 @@ the compiler already implements every feature.
 2. [Value semantics](value-semantics.md): construction, copying, relocation,
    assignment, and cleanup, with worked examples.
 3. [C integration](c-integration.md): C headers, types, functions, and ABI rules.
-4. [ABI reference](abi.md) for data layout, the native calling convention,
+4. [ABI reference](abi.md) for data layout, the HUC0 calling convention,
    ownership across calls, result storage and the C boundary.
 5. [Grammar](huc0.ebnf): the parser grammar, with semantic restrictions supplied
    by the specification.
@@ -29,7 +29,8 @@ Module loading and visibility are in specification section 2. Incomplete types,
 methods, receivers, and `impl` are in section 4.6. Inheritance and virtual
 methods are in section 4.10, and function types are in section 4.11.
 
-An inline method sees its complete structure, including later members.
+A method defined in the structure sees all its members, including
+fields declared later.
 Elsewhere a type must be complete wherever its layout or a whole value
 is needed. Ordinary methods and static functions can have a forward in
 the type or an [`impl`](huc0-specification.md#463-methods-and-impl).
@@ -110,10 +111,14 @@ configured target toolchain and the relevant C libraries.
 
 ## The value model
 
-- Basic values copy on ordinary binding.
+Start with [cleanup state and lifetime](value-semantics.md#cleanup-state-and-lifetime)
+for five cases that distinguish direct access from access through
+a pointer.
+
+- Basic values copy on binding.
 - Advanced values never copy implicitly. Binding an eligible existing source
-  relocates it and leaves it inactive; if the type is non-relocatable, the
-  binding is an error. Fresh non-relocatable values build in place across calls.
+  moves it and ends its lifetime at the source. Relocating a `[norelocate]`
+  value is an error. Fresh non-relocatable values build in place across calls.
 - `copy value` requests a logical copy if supported. An Advanced structure
   supports it only when it declares a `copy`: with a body, or in one line
   as `fn [fieldwise] copy(&self) -> T;`. `take place` copies a Basic source
@@ -127,7 +132,7 @@ configured target toolchain and the relevant C libraries.
   Each field receives its argument directly. An aligned field's constructor
   sees the field's address. A factory hands over a relocatable result.
   Relocation itself is fixed and cannot be overloaded.
-- Advanced assignment destroys the old value if still live, and then builds
+- Advanced assignment performs the cleanup due and then builds
   its right side in place. `(old e)` marks a part that must run first, as
   in `text = Text(old text.size());`. A local in its own right side is
   otherwise a compile-time error. The compiler also rejects a read
@@ -158,7 +163,7 @@ A structure may have one base, and it may have virtual methods (specification
 section 4.10). Nothing is paid for unless the program asks for it:
 
 - `struct [base] Point2` can be a base. It costs nothing.
-- `struct [virtual] Shape` also holds one hidden pointer, and it and the
+- `struct [virtual] Shape` also holds one table pointer, and it and the
   structures derived from it may have virtual methods.
 - `fn [virtual] drop` makes destruction through a base pointer find the real
   type. Without it, `drop_at` cleans up the base part only.
@@ -196,6 +201,7 @@ memory safety.
 
 Source examples live in [examples/](examples/):
 
+- [A C file with a single owner](examples/receipt.huc0)
 - [Ownership and resource transfer](examples/ownership.huc0)
 - [Value semantics](examples/value-semantics.huc0)
 - [Assignment order and destination construction](examples/assignment-order.huc0)
@@ -205,8 +211,8 @@ Source examples live in [examples/](examples/):
 - [C declaration order and forward declarations](examples/c-declaration-order.huc0)
 - [Inheritance and virtual methods](examples/inheritance.huc0)
 
-The compiler suite builds and runs all eight examples at `-O0` and `-O2`.
-Six compile directly. For `ownership` and `value-semantics`, the
+The compiler suite builds and runs each example at `-O0` and `-O2`.
+For `ownership` and `value-semantics`, the
 [test fixtures](../../tests/support/Programs.cpp) supply missing library
 functions and adapt the example calls in memory.
 

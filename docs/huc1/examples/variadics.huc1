@@ -1,0 +1,213 @@
+// Expected exit status is zero. No runtime list is needed.
+module examples.variadics;
+
+struct Tuple<Types: meta::Args> {
+    for1 (let1 mut i: usize = 0; i < Types.size(); i += 1) {
+        #meta::local { let mut item$i: $Types[i]; }
+    }
+}
+
+fn pack<Types: meta::Args>(mut args: Types) -> Tuple<Types> {
+    return Tuple<Types>(args);
+}
+
+fn unpack<Types: meta::Args>(
+    src: Tuple<Types>*,
+    outputs: mut Types*,
+) -> void {
+    for1 (let1 mut i: usize = 0; i < Types.size(); i += 1) {
+        #meta::local { *outputs[$i] = copy src->item$i; }
+    }
+}
+
+fn entries<T: auto>() -> usize {
+    return 0;
+}
+
+fn entries<Types: meta::Args><Tuple<Types>>() -> usize {
+    return Types.size();
+}
+
+fn1 collect<Types: meta::Args>(name: meta::Name, args: Types) {
+    return meta::local { let $name: Tuple<$Types> = Tuple<$Types>($args); };
+}
+
+fn1 map<Types: meta::Args>(
+    name: meta::Name,
+    transform: meta::Name,
+    args: Types,
+) {
+    let mut items: meta::Code = meta::local {};
+    for1 (let1 mut i: usize = 0; i < Types.size(); i += 1) {
+        items = meta::local { $items $transform($args[i]), };
+    }
+    return meta::local { let $name: auto = pack($items); };
+}
+
+fn flip(value: i32) -> i32 {
+    return -value;
+}
+
+fn flip(value: bool) -> bool {
+    return !value;
+}
+
+// A captured constructor can build a non-relocatable value in its field.
+struct [norelocate] Pin {
+    let value: i32;
+    let mut at: Pin*;
+
+    fn init(&mut self, value: i32) : value = value {
+        self.at = &self;
+    }
+}
+
+struct Signal<Types: meta::Args> {
+    let mut slot: fn(Types) -> void;
+
+    fn emit(&self, mut args: Types) -> void {
+        if (self.slot) {
+            self.slot(args);
+        }
+    }
+}
+
+fn signal<Types: meta::Args>(slot: fn(Types) -> void) -> Signal<Types> {
+    return Signal<Types>(slot);
+}
+
+// Each entry chooses its own permission. The result follows just one.
+fn pick<I: usize, Types: meta::Args>(args: mut? Types*) -> mut<args[I]> Types[I]* {
+    return args[I];
+}
+
+let mut last_tick: u32 = 0;
+
+fn on_tick<Types: meta::Args>(tick: u32, args: mut? Types*) -> void {
+    last_tick = tick;
+}
+
+let mut ticks: i32 = 0;
+let mut total: i32 = 0;
+
+fn next() -> i32 {
+    ticks += 1;
+    return 40 + ticks;
+}
+
+fn record() -> void {
+    total += 1;
+}
+
+fn record(value: i32, keep: bool) -> void {
+    if (keep) {
+        total += value;
+    }
+}
+
+fn deliver<Types: meta::Args>(
+    slot: fn(Types) -> void,
+    mut args: Types,
+) -> void {
+    slot(args);
+}
+
+// The first entry supplies the callback. The rest supply its arguments.
+fn relay<Types: meta::Args>(mut args: Types) -> void {
+    deliver(args);
+}
+
+fn1 record_if<Types: meta::Args>(enabled: bool, values: Types) {
+    return meta::local {
+        if ($enabled) {
+            deliver(record, $values);
+        }
+    };
+}
+
+fn main() -> i32 {
+    let empty: auto = pack();
+    let pair: auto = pack(20, 22);
+    if (@entries<type_of(empty)>() != 0 || @entries<type_of(pair)>() != 2) {
+        return 1;
+    }
+    if (pair.item0 + pair.item1 != 42) {
+        return 2;
+    }
+
+    #collect(.flags, true, false);
+    if (!flags.item0 || flags.item1) {
+        return 3;
+    }
+
+    #collect(.p, Pin(42));
+    if (p.item0.at != &p.item0 || p.item0.value != 42) {
+        return 4;
+    }
+
+    // The callback is one tuple entry and has two signal parameters.
+    let on_event: fn(i32, bool) -> void = record;
+    let wrapped: auto = pack(on_event);
+    let changed: auto = signal(on_event);
+    wrapped.item0(10, true);
+    changed.emit(32, true);
+    if (total != 42) {
+        return 5;
+    }
+    total = 0;
+
+    // The captures run only inside the generated branch.
+    #record_if(false, next(), true);
+    if (ticks != 0 || total != 0) {
+        return 6;
+    }
+
+    // The later arguments fix the callback type for the overloaded name.
+    #record_if(true, next(), true);
+    #record_if(true);
+    if (ticks != 1 || total != 42) {
+        return 7;
+    }
+
+    relay(on_event, 8, true);
+    if (total != 50) {
+        return 8;
+    }
+
+    // Select flip at each call. The tuple entries have different types.
+    #map(.row, .flip, -42, false);
+    let mut count: i32 = 0;
+    let mut ready: bool = false;
+    unpack(&row, &count, &ready);
+    if (count != 42 || !ready) {
+        return 9;
+    }
+
+    #map(.none, .flip);
+    unpack(&none);
+    if (@entries<type_of(none)>() != 0) {
+        return 10;
+    }
+
+    // Supply the whole list for the builder. The literal takes type u32.
+    #collect<u32, bool>(.data, 7, true);
+    let flag: bool = data.item1;
+    let destination: mut i32* = pick<0>(&count, &flag);
+    let enabled: bool* = pick<1, i32, bool>(&count, &flag);
+    *destination += 1;
+    if (count != 43 || !*enabled) {
+        return 11;
+    }
+
+    // No mut? position remains. The factory deduces Signal<u32>.
+    let clock: auto = signal(on_tick<>);
+    clock.emit(data.item0);
+    if (last_tick != 7) {
+        return 12;
+    }
+
+    // With two entries, the destination selects both permissions.
+    let handler: fn(u32, mut i32*, bool*) -> void = on_tick<i32, bool>;
+    handler(8, &count, &flag);
+    return last_tick == 8 ? 0 : 13;
+}

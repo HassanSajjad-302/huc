@@ -1,126 +1,74 @@
 # HUC Implementation Plan
 
-Status: controlling implementation plan
+This plan sets implementation scope and sequencing. The
+[specifications](README.md) define language behavior. The
+[architecture](compiler-architecture.md) describes the passes
+and their interfaces.
 
-Language name: HUC, “Hassan’s Update on C”
-
-Implementation language: C++20
-
-First backend target: LLVM IR
-
-License: MIT
-
-This document controls implementation scope and sequencing. The language
-specification defines semantics; this plan records how much of that design
-the compiler implements and how it is built. The current direction replaces
-the earlier C17 backend and mandatory HUC0-first milestone order.
-
-Some terms used below:
-
-- **Bootstrap**: the first implementation, with a deliberately limited scope.
-- **Concrete type or function**: a type or function whose generic arguments
-  have all been resolved.
-- **Residual code**: runtime code left after compile-time work. Producing it
-  is called **residualization**.
-- **Lowering**: turning a language operation into simpler compiler operations.
-- **AST**, **HIR**, and **MIR**: the syntax tree, high-level intermediate
-  representation, and mid-level intermediate representation. Each records
-  more of the decisions needed to generate code.
+| Work | Current position | Where to look |
+|---|---|---|
+| HUC0 | Experimental compiler for x86-64 Linux, including C integration, LLVM output and linking | [Support](README.md#compiler-support) and [acceptance cases](#10-huc0-to-llvm-workstream) |
+| HUC1 | Language design and library examples. The compiler and evaluator are planned. | [First milestone](#12-first-huc1-milestone) and [workstream](#11-huc1-to-huc0-workstream) |
+| Tooling | The HUC0 analysis library supports snapshots and source queries. A language server and synchronized debugger views are planned. | [Client tests](../tests/unit/Client.cpp) and [source maps](#12-source-maps-and-diagnostics) |
 
 ## 1. Outcome
 
-HUC will have two independently usable source levels and two independently
-testable translators:
+Keep HUC0 independently usable. The HUC1 compiler will print a
+HUC0 source file that the existing HUC0 compiler can check, lower
+and build. Preserve the file and its source origins so a developer
+can reproduce a problem without rerunning the generator.
 
 ```text
-HUC1 source
-    |
-    | huc1_expand
-    v
-printable flattened HUC0 source
-    |
-    | huc0_compile
-    v
-LLVM IR (.ll / .bc)
-    |
-    | LLVM optimization and target code generation
-    v
-object files -> linker -> executable
+HUC1 source  ->  huc1_expand  ->  HUC0 source and origin map   (planned)
+HUC0 source  ->  huc0_compile ->  LLVM IR, bitcode or object
+Object files ->  driver       ->  native executable
 ```
 
 ### 1.1 Specification and release scope
 
-Make the specification as complete as possible rather than limiting design
-work to what the first compiler can implement. Release 0.1 may support only
-parts of that specification. No complete release feature list is fixed yet.
-Keep an implementation-support list for each translator and target, identifying
-what is specified, implemented, and tested. Unsupported features need explicit
-diagnostics; implementing only part of the language does not permit changing
-the semantics of supported features.
+Record support and tests for each feature and target separately.
+Release 0.1 may implement a subset of the design. Unsupported
+features need explicit errors. A supported feature must obey its
+specification. Open proposals, including full reflection, need
+separate design decisions.
 
-Existing deferred/proposed features still need their designs completed and
-adopted. They may be specified before implementation reaches them. Neither
-the full reflection design nor any other unfinished proposal is automatically
-enabled by this planning change.
+### 1.2 First HUC1 milestone
 
-### 1.2 Implementation routes
+Run a scalar function twice, once in the compiler and once in the
+program. Use the same definition. Include a branch, an entry point
+and a C call in the program. Compare each result with a separately
+specified answer. The two executions can agree even when both
+share a bug in the intermediate representation.
 
-The recommended first milestone is a thin end-to-end slice. Two routes remain
-available; neither requires implementing the entire specification at once:
+1. Index the root and imports, select declarations and prepare
+   program bodies. Keep unrequested generic bodies deferred.
+2. For `@`, prepare a compiler body and run it on the shared
+   [final MIR](compiler-architecture.md#112-three-stages).
+   Materialize its result in the program.
+3. Compare the printed HUC0 with a reviewed source file. Check it
+   with `huc check`, build it at `-O0` and `-O2` and run both.
+   Keep independently compiled C fixtures for the ABI checks.
+4. Verify that an error in the printed file can be traced to its
+   HUC1 origin. Reduce one such failure to standalone HUC0.
 
-- **End to end (recommended):** implement both translators and the LLVM backend
-  for a small, coherent feature slice. Start with scalar types, functions,
-  arithmetic, branches, one C call through a C block, and an ordinary function
-  tested both through `@` and as compiled code. This exercises shared MIR, the
-  entry point, foreign ABI, and linking early.
-- **Staging first:** implement a selected HUC1-to-HUC0 subset, with readable
-  output and golden tests. Evaluating ordinary functions still requires shared
-  HUC0 parsing, semantic analysis, HIR, and sequenced MIR for those features.
-  This route postpones LLVM emission and native execution, not the shared
-  semantic work. A pass-through-only demonstration can start with less, but
-  does not demonstrate ordinary-function evaluation.
-
-Before either route, build the small Clang-library prototype described in
-[architecture section 19](compiler-architecture.md#19-first-implementation-subset).
-It must exercise one parse of a C unit with facts filed by block, the end of
-the unit, module imports that emit no second definition, emission of
-HUC-referenced static helpers, explicit ABI lowering, and a backend error
-traced to its C line. Keep it as a regression test when the pinned toolchain
-changes.
-
-Sections 10 and 11 describe workstreams with shared dependencies, not independent
-implementations or an enforced order. The interpreter in section 11.3 depends
-on the frontend and HIR/MIR in sections 10.2 through 10.5 for its supported
-subset; it does not depend on LLVM emission in section 10.6. Both routes retain
-independently usable HUC0 and HUC1 translators and the written HUC0 boundary.
-Choose the exact release subset when implementation begins. Matching `@` and
-native results is useful differential testing, not an independent correctness
-oracle: both paths can share a MIR bug. Keep separately specified expected
-results and independently compiled C ABI fixtures too.
-
-Both translators and the driver remain C++20 programs. HUC0 lowers directly
-to LLVM IR; no C or C++ source emitter is required. HUC still implements
-construction, relocation, evaluation order, and cleanup explicitly before
-LLVM optimization. LLVM supplies optimization and target code generation,
-not HUC semantics. Foreign ABI lowering, target layout, debug information,
-runtime support, and linking remain explicit compiler responsibilities.
+The evaluator depends on the shared frontend and MIR. It can be
+tested independently of LLVM emission. Maintain the existing
+[Clang integration checks](compiler-architecture.md#19-integration-checks-and-the-first-huc1-milestone)
+as the pinned toolchain changes.
 
 ## 2. Product position
 
-HUC is an unchecked systems language compiled ahead of time. It aims to offer
-C++-like values, objects, and generic programming with simpler rules.
+HUC aims to offer ahead-of-time compilation, direct control over
+layout and C interoperability with a small set of rules for values,
+cleanup and generic programming. The [README](../README.md) gives
+a short example.
 
-HUC is not a memory-safe Rust alternative. It deliberately permits:
-
-- dangling and invalid raw pointers;
-- null dereferences;
-- unchecked indexing and pointer arithmetic;
-- access to relocated storage through raw pointers or untyped addresses;
-- data races;
-- signed overflow and other specified undefined behavior.
-
-The language provides deterministic cleanup for active values, but it
-does not infer or prove the safety of raw observers.
+HUC is unchecked. The compiler schedules deterministic cleanup
+and rejects some provable lifetime violations. A successful build
+cannot establish pointer validity, array bounds, race freedom or
+the absence of signed overflow. The programmer must satisfy the
+[preconditions](huc0/huc0-specification.md#8-lifetime-and-safety-model)
+of the operations that run.
 
 The following remain outside the adopted core design or need separate designs;
 none is made a release requirement by the completeness goal:
@@ -156,7 +104,7 @@ names, searchability, and trademark concerns must be reviewed before a public
 ### 4.1 HUC0
 
 HUC0 is the standalone runtime language. It may be written directly by a user
-or generated from HUC1. The HUC0 translator applies the same parser and
+or generated from HUC1. The HUC0 compiler applies the same parser and
 semantic checker in either case.
 
 HUC0 contains:
@@ -193,16 +141,15 @@ HUC0 contains:
 - built-in attribute lists with literal integer arguments and option names, such as
   `struct [align(64)] Slot` and `if [unlikely] (err)`.
 
-HUC0 does not contain:
+HUC0 excludes the following constructs.
 
-- numbered declarations or control-flow keywords;
-- `@`;
-- family binders or specialization requests;
-- compiler-only values or handles;
-- text-generation operations or C preprocessing of HUC tokens;
-- `auto`, the four `is_*` property queries, or inferred function results;
-- an `init` or a `copy` that the text does not declare. The HUC0 compiler
-  adds none (HUC0 specification section 4.6).
+- Numbered declarations and control flow
+- `@`, braced builders and insertions
+- Family binders and specialization requests
+- Compiler-only values and handles
+- C preprocessing of HUC tokens
+- `auto`, the four `is_*` property queries and inferred function results
+- Any undeclared `init` or `copy` (HUC0 specification section 4.6)
 
 The only angle forms HUC0 accepts are the concrete type operands of
 `as`, `ptr_as`, `enum_as`, `bit_as`, `size_of`, `align_of` and `offset_of`.
@@ -257,7 +204,7 @@ let mut counter: i32; // writable scalar, initialized to zero
 Each `mut` controls the layer where it appears:
 
 ```huc
-let observer: T*; // fixed pointer field; constructor obligation
+let observer: T*; // fixed field holding a pointer
 let observer: mut T*; // fixed field; mutable T; constructor obligation
 let mut observer: T*; // reseatable pointer field; defaults to null
 let mut observer: mut T*; // reseatable field; mutable T; defaults to null
@@ -278,11 +225,11 @@ A self-link may use a runtime index without reading the global.
 A build without `main` rejects globals needing startup or shutdown.
 
 A fixed object prevents assignment to its fields and mutation of values
-stored inline in those fields. A `mut T*` field still allows
+stored directly in those fields. A `mut T*` field still allows
 mutation of the separate object it points to (the pointee). The field itself
-cannot be replaced, and an inline field cannot be used to call a writable
+cannot be replaced, and a field cannot be used to call a writable
 method. This keeps each layer's permissions separate; it does not allow
-mutation of fixed inline storage.
+mutation of fixed storage.
 
 ### 5.2 Raw pointers
 
@@ -303,15 +250,15 @@ General aliasing-reference types do not exist. HUC0 has only the raw-pointer
 type constructor `T*`; the constructor composes, so `T**` and longer pointer
 chains are valid non-owning types.
 
-The non-overloadable unary `&place` produces `T*` for a fixed inline
-`T` place and `mut T*` for a writable inline `T` place. It evaluates
+The non-overloadable unary `&place` produces `T*` for a fixed
+`T` place and `mut T*` for a writable `T` place. It evaluates
 its addressable operand once without creating a temporary, transferring a
 value, extending a lifetime, or changing cleanup state. It adds one pointer
 level for pointer slots and rejects non-place results, literals, types, and
 function symbols.
 Binary `&` remains bitwise AND.
 
-An ordinary function can receive a slot's typed address from `&place`,
+A function can receive a slot's typed address from `&place`,
 including a pointer to a pointer slot. `ptr_as<usize>(pointer)` converts a raw
 data pointer to an integer address, and `ptr_as<T*>(address)` reconstructs a
 raw pointer, including a pointer-chain type. Require exactly one operand;
@@ -319,7 +266,7 @@ permit pointer-to-pointer, pointer-to-`usize`, and `usize`-to-pointer casts,
 and reject other pairs. Preserve the unchanged-address round trip for the target.
 Byte views use `u8*` or `c8*`; casts do not make incompatible typed access valid.
 
-Taking `&` of an Inactive or MaybeActive named root remains a diagnostic,
+Taking `&` of an Inactive or MaybeActive named root remains an error,
 including when nested in a cast. Manual-storage code retains a pointer before
 transfer or uses byte-array backing storage. Casts do not preserve permission metadata or
 update activation and cleanup state. The programmer must preserve storage
@@ -332,7 +279,7 @@ Resource-managing structures use ordinary `drop` and Advanced relocation.
 Allocation and deallocation are explicit library or external operations;
 HUC0 has no built-in allocating constructor expression.
 
-Relocating a named Advanced root requires binding `mut`. Extraction through
+Relocating a named Advanced root requires `mut` on the name. Extraction through
 `*pointer` requires pointee `mut` and programmer-managed source cleanup;
 the pointer binding itself can be fixed. Fresh unnamed
 function results, evaluated `copy` results, and other temporary Advanced
@@ -359,45 +306,32 @@ Advanced types include:
 - structures declaring a `copy` method or `drop`;
 - structures marked `[nocopy]` or `[norelocate]`.
 
-Classification is recursive through inline fields and base parts. Having
+Classification is recursive through fields and base parts. Having
 `init()` alone does not make a structure Advanced. A raw `T*` remains Basic
 even when its pointee is Advanced. Explicit `copy` uses the method that the
 structure declares, with a body or as a fieldwise copy, when duplicating an
 Advanced structure.
 
-`Advanced` means ordinary binding never implicitly copies. An eligible
-existing value transfers by **destructive relocation**, not C++ move
-construction. Binding a non-relocatable existing value this way is an error;
-direct results still build in place. Relocating an Advanced value continues
-that value in destination storage and ends the active value in the source
-storage. No source `drop` or field cleanup runs.
+Binding an Advanced value never copies it implicitly. A
+[relocation](huc0/huc0-specification.md#64-bitwise-relocation-of-advanced-values)
+moves the representation and ends the lifetimes of the source
+and its fields. The destination owns the value. No user code
+or field cleanup runs on the source. Fixed fields move with
+a writable enclosing object. A `[norelocate]` type requires
+construction in place.
 
-Relocation transfers the stored representation using these fixed rules:
+Check [cleanup state](huc0/huc0-specification.md#tracked-state)
+and [lifetime evidence](huc0/huc0-specification.md#lifetime-evidence)
+separately. The first governs direct uses and schedules cleanup.
+The second can reject an operation on a provably empty slot.
+An explicit flag write changes only cleanup state.
 
-1. Transfer the whole value's representation to the destination without
-   invoking a `copy` method, `drop`, or any user transfer hook.
-2. Make the entire source, including all its field subobjects, inactive.
-3. Make the destination responsible for cleanup; do not clean up the source.
-
-Source fields become inactive as part of the same transfer; they receive
-no recursive transfer operation or cleanup, and need not be cleared. This
-rule applies whether the type is Advanced because of a `copy` method, `drop`,
-`[nocopy]`, or an Advanced field. Ordinary Basic binding duplicates the value
-and leaves its source active.
-
-A fixed field cannot be assigned to directly, but it can be transferred as
-part of a whole writable source value.
-
-The bytes of an inactive source need not be cleared or form a valid `T`.
-Assigning to a root tracked as inactive begins a new active lifetime there.
-Inactive manual storage requires construction without old-value destruction;
-ordinary indirect assignment assumes a live destination.
-
-Using an Advanced local or parameter whose tracked state is Inactive or
-MaybeActive is a required diagnostic in every compilation mode. The existing
-drop-state analysis supplies that state. Whole-value assignment does not use
-the old value, although reads in its operands are still checked. Scope-exit
-cleanup skips inactive values. `&` is a checked use, including inside `ptr_as`.
+Reject a direct use of an `Inactive` or `MaybeActive` place.
+Taking an address counts as a use, including inside `ptr_as`.
+Whole assignment checks its operands, destroys the old value
+where cleanup is due and builds the replacement. A tracked
+`Inactive` destination skips the destruction. An indirect
+assignment to an Advanced value always requires a live destination.
 
 The checker follows operations inside conditions without predicting their
 results: every runtime branch outcome counts as possible. It follows
@@ -413,7 +347,7 @@ the next statement. Carry surviving binding states along every legal
 Two additional checks recognize direct receiver and pointer-argument forms.
 A call is rejected if argument evaluation transfers the root of its receiver
 (`x.absorb(x)`), or transfers a root while another argument of that call is
-its address or the address of one of its inline fields (`f(&x, x)`,
+its address or the address of one of its fields (`f(&x, x)`,
 `f(&x.payload, x)`, and `f(x, (old &x))`).
 The recognized spellings are defined in HUC0 specification section 6.12;
 this is not general alias tracking. Pointer extraction does not update the
@@ -461,11 +395,11 @@ Relocation from a tracked root into an indirect destination makes that source
 Inactive; possible self-aliasing adds no defined no-op path. Keep existing
 within-call relocation and containing-root checks. They look through `old`.
 
-An inline value that needs its address to stay unchanged cannot be safely
+A value that needs its address to stay unchanged cannot be safely
 relocated bitwise. HUC0 does not repair self-pointers. Mark such a type
 `[norelocate]`: it becomes Advanced, and every relocation of it is a required
 error, while direct results still build in their final slot. The property
-propagates through inline fields and arrays, not pointers. A fieldwise init
+propagates through fields and arrays, not pointers. A fieldwise init
 may have a parameter for such a field, because a call builds the argument in
 the field, and a fieldwise copy copies such a field in place. `[norelocate]`
 does not forbid a `copy` declaration.
@@ -476,33 +410,32 @@ Bitwise relocation is the language rule, not an optimization of separate
 field transfers. It does not require a memory-copy instruction or give padding
 bytes a defined meaning. The backend may copy memory, use loads and stores or
 registers, or remove the transfer when the program still behaves the same.
-The source must become inactive, and cleanup must still happen exactly once.
+Preserve the lifetime boundary and perform the required cleanup
+exactly once.
 
-Relocation has two source-cleanup modes:
+**The source path determines cleanup.** Evaluate the source once.
 
-- A whole named local or parameter, or a fresh temporary/result. The compiler
-  updates that root place's active state and suppresses source cleanup.
-- `*pointer` through `mut T*`, or a writable field or element. The source
-  slot becomes inactive, but the programmer must prevent later cleanup of
-  that slot. Evaluate the source place once; extraction does not change a
-  pointer address, clear source bytes, or install a replacement value.
+- A move from a tracked Advanced local, by-value parameter,
+  owned `self` or direct field makes that place `Inactive` and
+  cancels its cleanup. Include inherited and nested fields of
+  `self`. Moving a field leaves intact siblings usable.
+- Stop tracking the path at a pointer, array index or union member.
+  A move leaves an empty slot and any scheduled cleanup still due.
+  Even `*(&local)` follows this rule. Inlining or recognizing an
+  alias cannot change it. Restore a live value before cleanup or
+  prevent cleanup.
+- A fresh relocatable argument or result follows [handover](huc0/abi.md#4-ownership-and-lifetime-across-calls)
+  at call entry or return. The source lifetime ends there.
 
-Pointer extraction never finds and cancels automatic cleanup through aliases,
-including aliases of locals or their fields. Its semantics must not depend on
-inlining or whether the compiler can recognize `&local`. Cleanup reaching an
-inactive extracted slot is undefined behavior. Stack versus heap allocation
-does not determine cleanup responsibility.
-
-A move from a writable direct field makes it Inactive. Track inherited
-and nested fields of locals, parameters and `self`, stopping at a pointer,
-index or union. `self.buffer = grow(old self.buffer);` cancels the
-field's cleanup before replacement. Through a fixed pointer the same
-operation reads or destroys an empty slot
-([err-empty-slot](huc0/diagnostics.md#err-empty-slot)).
+For a mutable receiver, `self.buffer = grow(old self.buffer);`
+moves the field and rebuilds it without a second destruction.
+With a fixed binding `p: mut Box*`, `p->buffer = grow(old p->buffer);`
+would destroy an empty slot ([err-empty-slot](huc0/diagnostics.md#err-empty-slot)).
+Use `init_at(&p->buffer, grow(old p->buffer));`.
 
 Implement unary `take` in both parsers. Basic `take` is an ordinary read:
 the source stays unchanged, including fixed values and raw pointers, and no
-default constructor is required. For Advanced `T`, require a writable place
+default `init` is required. For Advanced `T`, require a writable place
 and `T()`. Evaluate its address once, relocate the value straight into the
 destination that the `take` is given, and then construct `T()` in the source
 slot. No separate result exists in between. No source
@@ -526,7 +459,7 @@ still copies, leaving the source active.
 
 Container implementations manage backing storage and initialized element
 ranges. For example, a pop implementation extracts its last element through
-a writable pointer and reduces the length, excluding that inactive slot from
+a writable pointer and reduces the length, excluding that empty slot from
 later cleanup. No replacement value, per-element flag, or extraction intrinsic
 is required. `init_at(pointer, value)` initializes a slot without cleanup and
 `drop_at(pointer)` destroys a live Advanced value without freeing storage.
@@ -586,7 +519,7 @@ before stores. Preserve normal extraction and `take` behavior on elements.
 
 `[noinit]` is valid on a `let` with no initializer: a local, or a mutable
 field or global, of any type. It suppresses the default stores and the
-zero-argument `init` call. Reject it on a fixed field or global, beside a
+default `init` call. Reject it on a fixed field or global, beside a
 declaration initializer, and on a parameter. Whole-aggregate representation
 copies may carry unwritten scalar bytes without typed reads. A local
 starts Inactive. An omitted field starts in the state of its object.
@@ -642,7 +575,7 @@ let value: Widget = Widget(7);
 A constructor in a local or field sees that place. Arrays and conditional
 arms forward the immediate destination, including the temporary of a
 conditional outside a direct-result position. Advanced assignment supplies
-the inactive destination after cleanup. A Basic assignment evaluates its RHS
+the empty destination after cleanup. A Basic assignment evaluates its RHS
 before storing.
 
 Fresh relocatable by-value arguments and owned receivers are handed over
@@ -651,7 +584,7 @@ over at each return. A written copy method is a call, a fieldwise copy is not.
 Only non-relocatable values keep a final address across those boundaries.
 A marked relocatable local ends at return; a marked non-relocatable local
 is the caller's object (HUC0 specification sections 6.2 and 7.8).
-Use the target's [native HUC0 calling convention](huc0/abi.md#3-native-calling-convention).
+Use the target's [native HUC0 calling convention](huc0/abi.md#3-huc0-calling-convention).
 An all-address bootstrap is acceptable; the source semantics do not change.
 
 A constructor is named `init`:
@@ -683,13 +616,13 @@ Rules:
 - omitted mutable scalar storage initializes to zero. A closed enum
   needs a named zero, also when defaulting a field, global or array;
 - omitted mutable pointers initialize to null;
-- omitted mutable structures invoke zero-argument construction; arrays
+- omitted mutable structures use default construction; arrays
   default-initialize each element in increasing index order;
 - a `[noinit]` field with no entry is left alone: no store and no `init`
   call;
 - a structure has exactly the inits that it declares, and the compiler adds
   none; a structure with no `init` is a valid type that cannot be built, so
-  a constructor call and every place that needs its zero-argument `init`
+  a constructor call and every place that needs its default `init`
   are errors;
 - a fieldwise init, `fn [fieldwise] init(&mut self, x: i32, name: Text);`,
   ends at its semicolon. Each parameter names a field that the structure
@@ -786,8 +719,8 @@ Users cannot customize relocation initialization or relocation assignment.
 The complete rules, diagnostics, and side-by-side C++20 examples are in
 [Value Semantics and Special Operations](huc0/value-semantics.md).
 
-HUC has no exception unwinding. A fatal runtime error requires a
-diagnostic and process termination. Pending cleanup need not run
+A fatal runtime error requires a report and process termination.
+HUC has no exception unwinding. Pending cleanup need not run
 (HUC0 specification section 6.5). A function named `panic` follows
 ordinary lookup and its declared result type (HUC0 specification section 7.1).
 
@@ -846,7 +779,7 @@ program behaves the same.
 
 ### 5.8 Runtime overloading
 
-HUC1 ordinary `fn` overloads are selected by:
+HUC1 non-generic `fn` overloads are selected by:
 
 1. exact type match;
 2. lossless built-in numeric promotion;
@@ -855,11 +788,11 @@ HUC1 ordinary `fn` overloads are selected by:
 The selected overload is at least as good as each other one for every
 argument, and better for at least one.
 User-defined implicit conversions do not participate. Values and pointers do
-not implicitly convert to each other; observing an inline value requires `&`.
-A derived value never matches a parameter of a base type; the caller writes
-`as<Base>(value)`.
+not implicitly convert to each other; observing a value stored directly
+requires `&`. A derived value never matches a parameter of a base type; the
+caller writes `as<Base>(value)`.
 
-HUC0 admits no ordinary overload sets. Print unique selected-target names;
+In HUC0 only constructors can be overloaded. Print unique selected-target names;
 constructor overloads remain, with candidate sets fixed by type completion.
 Reject receiver-only overloads, and check receiver permissions after ordinary
 parameter ranking without retrying another candidate. No ADL is performed.
@@ -901,8 +834,8 @@ HUC0 specification section 4.10 gives the rules. In short:
 
 - A structure has at most one base. The base is marked `[base]` or
   `[virtual]`, and it is laid out as a first field, at offset 0.
-- A plain hierarchy has no hidden pointer, no table, and no dispatched call.
-  A structure marked `[virtual]` holds one hidden pointer, which its derived
+- A plain hierarchy has no table pointer, no table, and no dispatched call.
+  A structure marked `[virtual]` holds one table pointer, which its derived
   structures share. The mark is written only on a structure with no base.
 - `[virtual]`, `[abstract]`, and `[override]` mark virtual methods, in a
   virtual structure only. The structure body alone decides the table.
@@ -912,9 +845,9 @@ HUC0 specification section 4.10 gives the rules. In short:
   value needs `as<Base>(value)`. For an Advanced value the cast destroys the
   derived part first and then relocates the base part.
 - Whole-value operations through a base pointer act on the base part. This
-  slicing is allowed and unchecked. Building a value sets the hidden pointer
+  slicing is allowed and unchecked. Building a value sets the table pointer
   of the structure being built. Assigning to a live base part keeps the
-  hidden pointer of the object.
+  table pointer of the object.
 - `drop_at` through a base pointer is a direct call that cleans up the
   base part. It is dispatched only when the base marks its `drop` as
   `[virtual]`.
@@ -954,26 +887,22 @@ HUC0 specification section 4.11 gives the rules. In short:
 Architecture section 13.9 describes the lowering, and section 13.6 of this
 plan lists the tests.
 
-## 6. HUC1 phase semantics
+## 6. HUC1 staging rules
 
 ### 6.1 Number meaning
 
-The suffix is part of the keyword:
-
-- no suffix: an ordinary declaration; an angle header defers a family definition;
-- suffix `1`: compiler-only storage and imports, or
-  compiler-stage control flow;
-- `<...>`: generic binders, specialization patterns, or specialization requests;
-- `@`: entry into compiler execution.
-
-There is one numbered compiler stage, not an arbitrary number of passes.
-Former `fn1`/`struct1`, suffix-2 spellings, and parenthesized generic binders are rejected rather
-than accepted as compatibility aliases.
+The numbered keywords are indivisible. Use `fn1` for builders,
+`let1` for compiler storage, `import1` for compiler-only access and
+`if1`, `for1` and `while1` for compile-time control flow. Angle lists declare
+and select families. Use `@` to request compiler execution and `#`
+to call a builder or insert code. Reject `struct1`, suffix-2 spellings
+and parenthesized generic binders.
 
 ### 6.2 Generic families
 
-All three family declarations put their name before an angle-bracket binder list. Each
-binder uses `name: Type` or `name: auto`; binders are not writable slots.
+Families put the name before the angle list. A builder with no
+written angle header has an implicit empty one. Each binder uses
+`name: Type` or `name: auto`. Reject `mut` on a binder name.
 
 The primary forms are:
 
@@ -1045,35 +974,64 @@ types:
 struct Buffer<T: auto, N: usize> { ... }
 ```
 
-Primary declarations may provide trailing defaults. Partial and full
-specializations may not introduce defaults. Packs, when implemented, must be
-last, and a pattern pack expansion must also be last.
+A primary may give trailing defaults to its leading binders.
+Specializations cannot introduce defaults. A final
+[`Types: meta::Args`](huc1/huc1-specification.md#variadic-families)
+binder takes zero or more types or eligible values. The list has
+no default or storage. A final `args: Types` takes one parameter
+per entry and requires types throughout. Add [pointer levels](huc1/huc1-specification.md#pointers-to-list-entries)
+to each entry for `Types*` and its variants. Resolve each `mut?`
+permission independently. Use values in `fn` and captures in `fn1`.
 
-Normal generic `fn` calls may infer binders by unifying runtime parameter types with
-runtime argument types. Compiler calls also deduce from an expression parameter's
-represented type (section 6.8.1). Non-deducible parameters must be supplied explicitly.
+[Expand known lists](huc1/huc1-specification.md#forwarding-arguments)
+before checking arity, deducing binders or ranking overloads. A
+list can supply both leading and variadic arguments, including in
+angle requests and C calls. Use the same expansion for function
+types. Preserve each entry's binding and source position. An empty
+list contributes nothing.
 
-A `let` with `auto` in its type is deduced the way a parameter is, with one
-unnamed binder for each `auto`. A `mut?` parameter takes its permission from
-the argument and gives the function two versions. The version is chosen
-before the body is prepared. A computed permission, `mut<E>`, is evaluated
-when the type that holds it is prepared, so a local's is evaluated when
-its declaration is reached. `type_of(expression)` works out a
-type without evaluating its operand
-(HUC1 specification sections 5.2.1, 5.13, and 5.14).
+Bind the leading angle arguments from the left. Any remaining entries
+supply the [entire list](huc1/huc1-specification.md#deducing-a-list).
+Otherwise deduce it from the primary alone. For a capture, use its
+represented type (section 6.8.1). Collect types before resolving
+contextual operands. Independent deductions must agree in length
+and type. Supply undetermined binders explicitly. Check the expanded
+header for missing or extra operands.
+
+Deduce a `let` with one unnamed binder per `auto` in its type.
+Apply the same rules to a named binder and each entry of a
+parameter list once its length is known.
+
+Select a structure specialization before considering its inits. HUC1
+has no deduction guides. A [generic factory](huc1/use-cases-and-examples.md#451-factory-functions)
+uses its parameter types to deduce its result's arguments. A
+builder can insert direct fieldwise construction when forwarding
+a value through a parameter would require relocation.
+
+Choose one permission per `mut?` position in the expanded header,
+including a borrowed receiver. For a direct call use the corresponding
+arguments. For a function value, require an expected type for permission
+selection only when at least one choice remains. Otherwise its type
+can supply a deduction to an enclosing call.
+
+Resolve `mut<args[i]>` through the selected parameter, just as for
+its expanded name. Evaluate the index once when reached. Resolve
+a computed `mut<E>` when preparing the type that holds it. Resolve
+`type_of(expression)` without evaluating the operand (HUC1
+specification sections 5.2.1, 5.13 and 5.14).
 
 ### 6.4 Specialization selection
 
-Each generic `struct` and generic `let` name has one primary family per scope. Each generic `fn`
-name also has one primary family per scope; normal runtime `fn`
-overloading remains available. A name in one scope is either a non-generic
-overload set or one generic family, never both; concrete family cases use full
-specializations rather than ordinary overload declarations.
+Allow one primary per family in its scope. A `fn` name
+can have overloads or a generic family. Either can share its name
+with one `fn1` family. Select the group by spelling, before deduction.
+A builder specialization uses `fn1`. A function or builder
+specialization preserves the expanded parameter forms and types,
+including any caller block requirement.
 
-Generic structures are module-scope. Generic functions are allowed at
-module or type-member scope. Variable families are allowed at module, function,
-or nested-block scope and never as fields. Local generic functions/structures
-and nested type families are deferred.
+Declare structure families and builders at module scope. Generic
+functions can also be members. Variable families can also appear
+inside functions and nested blocks. They cannot be fields.
 
 The primary must precede its specializations. Every specialization
 must be declared in the primary's namespace, in an owning file: the file that
@@ -1097,12 +1055,24 @@ file for the primary, or the owning file for a specialization, with that
 file's imports, aliases, private declarations, and `#` ownership. Flattened
 HUC0 uses canonical references and namespace sections. Module-level
 generated output uses the anchor of its own declaration (section 6.11). A
-caller's private type may be a phase argument, because the family never
+caller's private type may be an angle argument, because the family never
 names it.
 
-Selection:
+Reject `meta::Args` and all three special builder forms as type
+or value arguments. Include each list's length and ordered entries
+in the key, plus the permissions chosen after expansion. Exclude the
+types of operands before conversion.
+A value must be Basic with no data pointer. Check each part recursively,
+including a virtual structure's table pointer and every union
+member. Apply the same rule to `auto` when it binds a value. Types and
+families keep their own keys. Ordinary arguments remain independent
+of this test. Follow [HUC1 specification section 1.11](huc1/huc1-specification.md#111-identity-recursion-and-determinism)
+for conversion and comparison.
 
-1. Match argument count and structural angle pattern.
+Select the declaration in three steps.
+
+1. Match the expanded arguments against the fixed and variable
+   parts of the structural angle pattern.
 2. Bind pattern variables.
 3. Choose the unique structurally most-specific matching candidate.
 
@@ -1120,6 +1090,12 @@ repeated binders that match only identical arguments, and family binders such
 as `C<T>`. Ranking stays "matches a strict subset". Constraint-based and
 substitution-failure forms are not supported.
 
+A final list binder in a pattern matches the remaining entries.
+Allow it in a nested type and at the end of a function parameter
+pattern, including an empty remainder. Only a primary whose sole
+binder is a list accepts `<><>`. Check overlaps before any request
+is needed, under the same strict subset rule.
+
 HUC intentionally applies partial specialization uniformly to structures,
 functions, and variable families. This is inspired by C++ partial
 specialization but does not copy C++ substitution failure or its restriction
@@ -1127,8 +1103,8 @@ against function-template partial specialization.
 
 ### 6.5 Deferred bodies
 
-An unselected `if1` branch, zero-iteration phase-loop body, or unchosen family
-body is not lexed or parsed.
+An unselected `if1` branch, zero-iteration compile-time loop body, or unchosen
+family body is not lexed or parsed.
 
 A dedicated delimiter scanner only locates the matching outer `}` while
 recognizing:
@@ -1146,27 +1122,26 @@ If a body is selected, it is then lexed and parsed normally.
 
 A generic `let` always has a selection block, for primaries (including `<>`)
 and partial/full specializations alike. The outer header has only the family
-name and angle lists after `let`: no attributes, binding `mut`, type, or
+name and angle lists after `let`: no attributes, `mut` on the name, type, or
 initializer. There is no direct-declaration or implicit-name shorthand.
 Every selected path must leave:
 
 - exactly one ordinary runtime `let`;
 - with the same identifier as the family;
-- with no other residual runtime declaration or statement.
+- with no other program declaration or statement.
 
-Compiler-only setup and `if1`/`for1`/`while1` are permitted. Text generation
-is not permitted inside a generic `let` selection body because it would obscure the
-rule that exactly one variable must remain.
+A generic `let` selection body permits compiler setup and compile-time
+control flow. Forbid code insertion there so exactly one variable remains.
 
-Attributes belong only to that inner ordinary `let`. Evaluate and check them
+Attributes belong only to that inner `let`. Evaluate and check them
 when it is reached, with the family binders and earlier compiler locals in
-scope. The ban on text generation also covers `#` in its attribute list.
+scope. The ban on insertion also covers `#` in its attribute list.
 There is no outer list to merge.
 
 Different specializations may choose different:
 
 - value types;
-- inline values versus raw-pointer forms;
+- values versus raw-pointer forms;
 - pointee permissions;
 - slot mutability;
 - attributes;
@@ -1178,7 +1153,7 @@ declaration site. A function-local specialization therefore initializes on
 each runtime execution that reaches that declaration; no lazy runtime flag is
 introduced.
 
-### 6.7 Phase control
+### 6.7 Compile-time control flow
 
 `if1`, `for1`, and `while1` execute while HUC1 prepares code and are allowed at:
 
@@ -1187,8 +1162,8 @@ introduced.
 - function scope;
 - nested block scope.
 
-At module or type-body scope, residual output must be declarations or members
-valid at that insertion point. At function/block scope, residual declarations
+At module or type-body scope, output must be declarations or members
+valid at that insertion point. At function/block scope, program declarations
 and statements are allowed.
 
 A selected module/type body may also contain ordinary compiler-only
@@ -1197,38 +1172,38 @@ Their operands must be compiler-available and the statements erase. The
 selected-body parser uses the inherited module, type, function, or block
 context; skipped bodies remain opaque.
 
-`for1` uses the same three-part header as ordinary `for`:
+`for1` uses the same three-part header as `for`:
 `for1 (initialization; condition; updates)`, with `let1` instead of `let` for
 a header declaration. Its binding is initialized once and scoped to the loop;
 it creates no runtime scope or storage. Clauses execute at compile time; an
 omitted condition means `true`, and updates form the same ordered expression
 list. A predeclared compiler variable remains valid too. `while1` reevaluates
-a compiler boolean. Both phase
-loops are bounded by interpreter resource limits, and a zero-iteration body
-remains opaque. Neither `for` nor `for1` has a range-based form; `in` is not
-reserved.
+a compiler boolean. Both compile-time loops are bounded by interpreter resource
+limits, and a zero-iteration body remains opaque. Neither `for` nor `for1` has
+a range-based form; `in` is not reserved.
 
-During compiler execution an ordinary function can use `if`, `switch`,
+During compiler execution a function can use `if`, `switch`,
 `goto`, `for` and `while`. Ordinary `for` uses plain `let` for a header
 binding, including in selected module and type bodies. HUC therefore
 has no `if2`, `for2` or `while2`.
 
 ### 6.8 Unified declarations and compiler storage
 
-An angle header on `fn` or `struct` defers the definition, even for
-empty `<>`. Closed enums have no family header. `let1` marks explicit
-compiler storage. Fields and working
-locals use plain `let` and live in the evaluator or runtime according to use.
-Compiler-only field types propagate to the containing type. Deferred functions
-may accept/return compiler-only values for compiler calls, but not runtime calls.
-A deferred function/type without compiler-only types is runtime-capable if its
-prepared definition is valid. No separate compiler-only declaration marker is
-inferred.
+An angle header on `fn` or `struct` defers the definition, even
+for empty `<>`. Closed enums have no family header. Defer every
+`fn1` body. Use `let` for fields and working locals. Use `let1`
+for compiler storage, never for a parameter.
+
+Reject `meta::Args`, `meta::Block`, `meta::Name` and `meta::Code` in fields,
+containers, arrays, pointers and all specialization arguments. Apply
+the restrictions after resolving aliases, defaults, patterns and
+deduced types. The builder header can use the three special forms
+under section 6.11. A `fn` cannot take or return them.
 
 A `let1` is typed, scoped compiler storage. A module-level declaration has one
 identity with values in each importing module's compiler state. A function-local
 one has a lifetime per preparation or call. Compile-time code can assign a
-`let1 mut`, including an imported one, subject to existing phase and mutation
+`let1 mut`, including an imported one, subject to existing staging and mutation
 rules. Ordinary evaluated functions retain HUC1 specification section 4.1's
 restrictions on naming mutable compiler storage; they may modify objects
 through received pointers.
@@ -1236,187 +1211,130 @@ through received pointers.
 Each module begins from its own ordered dependencies, not its importer's state.
 Merge completed imported states by logical object identity, with the later
 whole-object value winning even if unchanged. Pointers, structures, and
-allocations follow the same rule. Writes affect only the active state, and
-compiler calls inherit that state. Completed dependencies remain unchanged.
-No separate configuration syntax or type category is required.
+allocations follow the same rule. Writes affect only the current compiler
+state, and compiler calls inherit that state. Completed dependencies remain
+unchanged. No separate configuration syntax or type category is required.
 
 Reads made during preparation are fixed into the prepared body; executing
-compiler code reads current values. Runtime definitions and canonical types
+compiler code reads current values. Program definitions and canonical types
 are prepared using their defining module's state, not requester overrides.
-Evaluation-mode calls use the caller's active state. Existing runtime
-definitions are not regenerated or renamed when an importer changes a value.
+Compiler calls use the caller's current compiler state. A change by an importer
+does not regenerate a program body or change its name.
 
-Every late program-mode preparation gets a fresh view of its defining module's
+Each late program definition gets a fresh view of its defining module's
 completed state, including when requested inside another preparation. Compiler
 calls within a preparation share its view. A module-level object absent from
-the active state may be read from its declaring module's completed state,
-read-only. Do not borrow from unfinished modules or bypass existing lifetime
-records. Borrowed entries are not merged or cleaned up as locally owned values.
+the current compiler state may be read from its declaring module's completed
+state, read-only. Do not borrow from unfinished modules or bypass existing
+lifetime records. Borrowed entries are not merged or cleaned up as locally
+owned values.
 
-A function-local `let1` lasts until preparation completes in program mode,
-or until its compiler call finishes in evaluation mode. Save completed module
+A function-local `let1` lives through preparation of a program body
+or through the entire compiler call. Save completed module
 states through translation. After output, clean each in a private view, in
 reverse module-processing order, with reverse initialization-order cleanup of
 its remaining live values and leak checks. Cleanup cannot change other saved
 states. State merging itself invokes no `copy` method or `drop`; actual HUC
 assignment and destruction still do. Redeclaring a `let1` remains an error.
 
-Register family headers and select specializations without preparing
-their bodies. For runtime code, defer generic function and method bodies
-to the end of the requesting file. Each compiler call prepares a fresh,
-private evaluation body at the call. Its `#` insertions and other
-compiler operations run afresh.
+Register headers and select specializations without opening the
+bodies. Queue generic functions and methods for the program until
+the end of the requesting file. Each compiler call prepares a fresh
+compiler body, repeating its insertions and other compile-time work.
 
-Check ordinary functions when encountered, even if uncalled. Check
-ordinary inline methods after the closing brace of the type. Resolve
-jumps within each prepared body. Every use needing a complete type
-requires it then. Only the two early property answers are verified
-later (HUC1 specification section 5.3).
+Check non-generic user functions when encountered, even if uncalled. Check
+non-generic methods defined in the structure after the closing brace of the
+type. Resolve jumps within each prepared body. Every use needing a complete
+type requires it then. Only the two early property answers are verified later
+(HUC1 specification section 5.3).
 
-A compiler evaluation can call an ordinary `fn` without another `@` when the
-call meets HUC1 specification section 4.1. No marker is needed: ordinary value
-operations compute what they would at run time, or evaluation fails.
-Compiler-state reads or queries of generation mode or binding kind, directly
-or through callees, can select different behavior; do not require those
-branches to be equivalent. Support the runtime language on available HUC
-bodies: every scalar type including `c8` and floats, Basic and Advanced
+Compiler code can call a `fn` directly (HUC1
+specification section 4.1). Value operations must compute the same
+answer as in the program or fail. Compiler state and
+`meta::for_program()` can select different behavior. The compiler
+does not prove the branches equivalent. Support every scalar type,
+including `c8` and floats, Basic and Advanced
 structures with constructors, methods, `copy`, relocation, and `drop`, pointers
 to compile-time objects, raw storage with `init_at` and `drop_at`, and
 compile-time allocation (HUC1 specification section 4.3).
-Locals in the ordinary function retain their `let` spelling and use
+Locals in the function retain their `let` spelling and use
 evaluator-owned storage during the call.
 
 Check executed operations transitively. Untaken ordinary branches remain
 normally parsed and type-checked, but do not execute unsupported operations.
-Reject runtime-storage access, naming `let1 mut` from an ordinary function,
+Reject runtime-storage access, naming `let1 mut` from a non-generic function,
 foreign or native calls, untracked external effects, and observing numeric
-addresses. Every undefined operation, including null, dangling, out-of-bounds,
-uninitialized, and inactive-slot access, is a diagnostic. Target arithmetic,
+addresses. Reject undefined operations, including null or dangling pointer
+access, out-of-bounds access, a read of unwritten data and use of an
+empty slot. Target arithmetic,
 strict IEEE floating point, and evaluator limits determine results and
 diagnostics; failed evaluation never falls back to runtime.
 
-### 6.8.1 Argument-driven bindings and text extraction
+### 6.8.1 Values and captures
 
-Keep ordinary parameter syntax. Each compiler-call argument determines a value
-or expression binding; no declaration-level marker or family kind map is
-needed. `let1` values, literals, and actual evaluator-owned `let` objects supply
-values. Runtime-dependent expressions, including references to runtime globals,
-supply descriptions, not objects. Use the structural classification in
-HUC1 specification section 1.7.1, before execution
-or optimization. Calls without runtime inputs are value computations; failed
-evaluation never falls back to capture. An explicit inner `@` requests compiler
-evaluation of that subexpression, whose calls can themselves bind expressions.
+For `fn` compute argument values. For an expression parameter of
+`fn1`, determine the operand's type without evaluating it. This
+includes literals and calls with no program inputs. Process
+arguments from left to right.
+Preserve explicit `@` results and angle arguments. Keep unresolved
+execution in the operand. Apply ordinary literal context and
+require exact types and pointer permissions, including `mut?`
+selection. Capturing an operand creates no object to move or
+destroy. Reject `mut` on the capture's name.
 
-Bind descriptions by resolving their types without executing runtime effects
-or changing source lifetime/cleanup state. Deduce from the represented type and
-apply ordinary structural specialization, with exact substituted-type matching
-and no hidden conversion. Binding kind adds neither overload ranking nor symbol
-mangling. An expression binding has no writable slot, even on a `mut` parameter;
-pointee permissions remain part of the represented type. Runtime calls continue
-to bind values, and constructors/receivers/intrinsics keep their own contracts.
+Fix existing compiler values at capture, including locals of a
+running builder. Reject a value without a HUC0 spelling of its
+own type. References to the parameters and locals of a body
+being prepared retain their declarations. Reject a hidden or
+out-of-scope declaration at insertion. Store source origins and
+C type facts. Look up plain generated names and caller block
+names at the insertion.
 
-`meta::is_expr_param(parameter)` is a compiler-known, non-overloadable bool
-query on a parameter of the current function, optionally parenthesized. It is
-available during preparation and compiler execution. Supply per-call binding
-metadata before preparing `if1`; the unselected branch is not parsed or checked.
-For runtime preparation it returns false for all ordinary parameters. This
-reveals neither parameter values nor expression text. Two compiler calls of
-the same specialization can prepare different branches; no caching is added.
+Forward an incoming capture unchanged during execution.
+`type_of(x)` reports the represented type. `meta::expr(x)` returns
+a read-only view of the parenthesized spelling. Reject premature
+inspection, storage, address-taking, ordinary value use and calls
+on the represented object. `$x` supplies the parenthesized operand.
+Only a use retained in the program requests a printed definition.
+Each inserted use can repeat effects. Generate a local to evaluate
+once and use ordinary cleanup for any owner.
 
-Use `meta::expr(parameter)` during execution to obtain parenthesized
-`meta::Text` from an expression binding. It is not a first-class function or
-public AST handle. Allow unchanged forwarding, preserving either binding kind.
-Reject reads, represented-object method calls, assignment, and storage of an
-expression-bound parameter. Its type and kind are available during preparation,
-but its text is not: `@meta::expr(parameter)` inside its function body is
-too early. The query's false result also does not make a runtime value readable
-by preparation. Do not confuse evaluator-owned plain `let` objects with runtime
-bindings, even when both have the same type and declaration spelling.
-
-Compiler-known components within captured runtime expressions must be
-materializable and are rendered using normal HUC1 substitutions. Runtime
-locals known to an optimizer remain runtime expressions.
-
-This works in `#`, `@`, `let1` initializers, and nested compiler calls. Code can
-be built, stored, and inserted later; it is not tied to a direct `#` call.
-`meta::expr` produces plain expression text for existing `Code` constructors.
-Resolved family references use the specialization engine's canonical concrete
-names. Insertion resolves those names through the existing definition records;
-only a retained program reference creates runtime demand. Capturing or keeping
-unused text must not emit the referenced function. Final HUC0 includes its
-needed definitions and needs no private name table.
-Only insertion parses/checks generated fragments. Names resolve at insertion,
-without bound-reference preservation or automatic hygiene. Capture-specific
-runtime lifetime checks, temporary bans, and lifetime extensions are not added.
-Generated bindings can own temporary containers; repeated inserted text can
-repeat side effects. Ordinary runtime calls and scalar materialization stay
-unchanged. HUC1 specification section 1.7.1 defines the full contract.
+See [HUC1 specification section 1.7.1](huc1/huc1-specification.md#171-values-and-captures).
 
 ### 6.9 The `@` operator
 
-`@` starts compile-time evaluation of an expression. This is called an
-evaluation island: the marked expression runs in the compiler even when the
-surrounding code is runtime code.
+`@` evaluates an expression in the compiler even when the surrounding
+code runs in the program. It never forms part of a type.
 
-It is never attached to a type:
+Inside `@`, compile-time control flow, `let1` initializers and compiler calls,
+ordinary calls need no further `@`. A builder always needs `#`.
+During preparation, `@` cannot read the body's ordinary parameters
+or locals. An inner `@` in a capture forces just that part.
 
-```huc
-let1 function: meta::Function =
-    @meta::find_function("render");
-```
+A standalone `@expression;` needs `void` or `never`. A compiler
+call inserts nothing into its caller. Intrinsics such as
+`meta::for_program()` use the current preparation. Module actions
+are braced `#` items (section 6.11).
 
-The type is `meta::Function`, not `@Function`.
+A call to a generic `fn` in the program requests a program body.
+An `@family<arguments>(...)` call runs in the compiler. Only a
+materializable result can enter HUC0.
 
-The whole operand of `@` is compiler code, so nested value calls need no further `@`.
-The same holds in phase-control clauses, `let1` initializers, `#`
-operands, and code executing in a compiler call. Inside a function body, `@`
-marks a value computed once while the body is prepared; it cannot read the
-body's parameters or `let` locals. Ordinary runtime-capable calls inside an
-evaluated body follow the ordinary-function rules above.
+Track the two uses separately. A later program call still needs
+a printed definition even after a compiler call to the same
+specialization. An unrequested family body stays deferred.
+Print non-generic user functions even when uncalled. A later
+optimization can remove unused functions.
 
-Argument-driven expression binding permits describing code being prepared
-without reading its runtime value. At a call's argument boundary, a runtime-
-dependent expression is captured unless an explicit inner `@` requests its
-evaluation. This does not let a body's own preparation inspect parameter values
-or text. Only the binding-kind metadata is available through
-`meta::is_expr_param(parameter)` before the call executes.
-
-A standalone `@expression;` is an erased phase-expression item. It is legal at
-module, type-body, function, and nested-block scope, must evaluate completely
-at translation time, and must have type `void` or `never`. Direct module actions
-are its program-mode code-generation exception; a
-`meta::Code` result is rejected with a hint to use `#`. Every user-function `@` call,
-including one in an initializer, argument, condition, or return expression,
-uses a private evaluation body and inserts nothing into its caller. Compiler
-intrinsics query or operate on the active preparation without a private
-user-function body; `meta::emitting()` must still see that active mode.
-
-A generic `fn` call retained in runtime code produces or calls a concrete runtime specialization. An
-`@family<arguments>(...)` requires complete compile-time evaluation and may embed only a
-result that can be written as a HUC0 value (a materializable result).
-
-Completing a generic `fn` for compiler execution does not require emitting its runtime
-definition. Track runtime demand separately and emit the specialization when
-retained runtime code needs it, including a later request after compile-time
-evaluation. A never-requested family body stays deferred. Ordinary `fn`
-declarations in retained modules still pass through even when only evaluated
-at compile time or never called; unused-function removal is a later optimization.
-
-The same ordinary-function evaluator is available through explicit `@`
-entry. Prepare and evaluate the callee privately in evaluation mode. Deferred
-compiler calls can use their concrete ordinary inputs during execution, but
-not during preparation. These are evaluator inputs, not family binders, and
-never affect runtime mangling. Each compiler call gets a fresh private
-preparation and executes again; no results or evaluation preparations are
-cached. Runtime preparation still has symbolic parameters and
-rejects phase work requiring their unknown values. Local generated code is
-parsed into the private body. A module action in evaluation mode is an
-error. Never replay the callee's generation into its evaluator caller. A later
-program-mode request still needs its own preparation and module output.
+Prepare a compiler body for each call, then bind and run it with
+that call's arguments. Repeated calls run again. Program bodies
+and compiler bodies both accept local insertions. Only preparation
+of the program can publish module declarations. Completing a
+compiler call leaves any future program request independent.
 
 ### 6.10 Imports
 
-HUC1 has two import forms, and an ordinary import may also re-export:
+HUC1 has two import forms, and `pub import` also re-exports the module.
 
 ```huc
 import app.data;
@@ -1427,27 +1345,30 @@ pub import app.shapes;
 Keep `module` and `import` syntax. Each source file is a module with its own
 namespace, lookup environment, and private declarations; modules are not
 separately compiled. `import` exposes a module's `pub` declarations of every
-kind under their phase rules; process the imported source at its first import
+kind under their staging rules; process the imported source at its first import
 in deterministic depth-first order, then resume the importer with its lexical
 context restored. A source is processed once per translation unit; a later
 import from another file merges its completed state without repeating
-declarations or execution. `import1` exposes a user module's compiler-only
-declarations without creating a runtime dependency. `pub import` also
-re-exports the module.
+declarations or execution. `import1` gives compiler-only access to
+the same public names. An ordinary `pub import` re-exports its module.
 
-Bind the compiler's [`meta` namespace](huc1/huc1-specification.md#21-bootstrap-boundary)
-before each HUC1 file's imports, including for lookup in generated
-source. This binding creates no import edge or module state to merge.
+Bind the [compiler interface](huc1/huc1-specification.md#21-bootstrap-boundary)
+as `meta` before imports, including for inserted code. This creates no
+import edge or module state to merge. Reserve `meta` and `std` as
+module roots and top-level names in HUC1. Provide `std` through `import`,
+alias, re-export and `import1`. Neither supplied module uses project search
+paths. Emit only the needed runtime dependencies of `std`, including functions.
+Keep its C unit private and record its inputs for independent lowering.
 
 Each file has one import block, directly after its first `module`
-declaration. Importing one module twice in a file, by any form or alias, is a
-diagnostic, and `as _` binds no alias. The visible source modules are the
-file's own module, its direct imports and modules reached through `pub import`
-edges. Only `pub` declarations of other files are visible. A later namespace section
-may reopen only the file's own namespace. Foreign specializations use the
-specialize prefix. A module saves its completed compiler state for importers
-to merge without changing it (section 6.8). The
-[compilation model](huc1/compilation-model.md) explains these rules with examples.
+declaration. Importing one module twice in a file, by any form or alias, is an
+error, and `as _` binds no alias. The visible source modules are the file's own
+module, its direct imports and modules reached through `pub import` edges. Only
+`pub` declarations of other files are visible. A later namespace section may
+reopen only the file's own namespace. Foreign specializations use the
+specialize prefix. A module saves its completed compiler state for importers to
+merge without changing it (section 6.8). The [compilation model](huc1/compilation-model.md) explains these
+rules with examples.
 
 A root and its imports form one translation unit. Both import forms disappear
 from flattened HUC0. Repeated `module name;` sections select or reopen naming
@@ -1456,20 +1377,51 @@ scopes, preserving generated placement across namespace boundaries; canonical
 root. Original and imported sources retain their own buffers and locations.
 The same namespace-section grammar is accepted by the standalone HUC0 parser;
 no general `namespace` keyword or private bundle format is needed. `lower`
-reads that root under ordinary HUC0 rules: root namespaces are unrestricted
+reads that root under HUC0 rules: root namespaces are unrestricted
 and privacy is per file.
 
 Import cycles are rejected with the complete cycle path.
 
-### 6.11 Text generation and generation modes
+### 6.11 Builders and insertion
 
-`meta::Code` holds local fragments and one optional around hole; `+`
-joins values and `#` inserts locally. Module builders return `meta::Text`.
-The void actions `meta::module(text)` and `meta::module_before(text)`
-run directly in program-mode preparation, usually at an @ item. Every user
-compiler function runs in evaluation mode and cannot call an action.
+Index `fn1` with a single identifier and no receiver or written
+result. Require a `meta::Code` result on every returning path.
+Reject fallthrough. Register a matching primary forward as for
+any function family. Only a visible module or import alias can
+qualify a call. A builder has no function value.
 
-Implement the normative [generation rules](huc1/declarations-and-preparation.md#34-generated-code):
+1. **Prepare.** Resolve every `$identifier` in selected braced
+   code, including nested substitutions and branches skipped during execution.
+   Keep unselected source compile-time bodies opaque.
+2. **Construct.** `meta::local { … }` builds a fragment. Keep
+   incomplete items with balanced braces. Snapshot names, quoted
+   bytes and typed numbers. Keep token boundaries, resolved bindings,
+   origins and the caller block requirement through copies, assignment
+   and splicing. Join a name ending only within one fragment.
+3. **Insert.** A standalone `#f();` inserts here. In an expression
+   `#f()` produces a fragment. End the call at `)` so `render()` can
+   inspect the result. Support saved fragments, parenthesized choices
+   and `#meta::local { … }`. Reject discarded fragments.
+
+A `meta::Name` argument is a name literal or an unchanged incoming
+name. Its `str()` makes an owned string. In an executing builder
+validate and copy one identifier from a `std::StringView` with
+`let id: meta::Name = meta::Name(view);`. The fixed local permits
+only substitution.
+
+A header declaring `meta::Block` first requires `: { … }` at
+insertion. Preserve the requirement even for empty fragments.
+Check the header before invoking a builder directly. At each reached
+placeholder, parse a fresh copy of the braced span with its imports
+and positions. Zero uses keep the block opaque. Reject forwarding
+through another call or a nested literal, even after repeated splices.
+A `meta::Code` parameter accepts only a fragment needing no block.
+
+Only preparation of the program may publish declarations through
+`#meta::module { … }` or `#meta::module_before { … }`. Each ends
+at its closing brace. Neither takes a caller block. A builder can
+return a fragment containing actions. Construction publishes nothing.
+Follow the [anchor rules](huc1/declarations-and-preparation.md#34-generated-code).
 
 - A function, or a method's explicit or implicit `impl`, anchors its module
   output. A structure anchors the compile-time items in its body and in its
@@ -1479,39 +1431,37 @@ Implement the normative [generation rules](huc1/declarations-and-preparation.md#
 - Publish before-output as soon as the site runs. No module code can be
   generated while processing that output. A body queued there can
   generate module output later. Local generation remains allowed.
-- Generated text is HUC1, including phase constructs, families, specialize,
-  and impl. Process it in order and enforce limits on recursive generation.
-- Canonical module paths, site ownership, privacy, and original-block aliases
-  follow HUC1 specification section 3.2. Foreign specializations cannot emit module helpers.
-- Evaluation-mode actions fail; they are not silently suppressed. Pending
-  declarations cannot satisfy calls. Late ordinary names remain preparation-
-  local; late specializations/impls affect later requests under late checks.
+- Parse generated HUC1 in the receiving scope. Keep compile-time constructs,
+  families, `specialize` and `impl`. Reject generated imports, C blocks
+  and foreign module sections. Enforce resource limits.
+- Preserve bound identities, canonical written paths, site ownership,
+  ordinary privacy and the original aliases of a caller block. A
+  foreign specialization cannot add ordinary declarations there.
+- Reject module actions reached in a compiler body. Pending names
+  cannot satisfy earlier references. Keep ordinary late names local to
+  their preparation and check later specializations and `impl` blocks.
 - Print resolved targets; never redo lookup after moving a definition.
 
-Publish program-mode module output once per translation unit and owning
-function or specialization. Distinct `#` statements and phase-loop iterations
-within that preparation all remain. A generated module declaration with the
-same tokens and lexical naming context as one already inserted in that
-namespace is inserted once and records both origins; other duplicates
-diagnose. Evaluation-mode completion never marks program output published.
-Keep program definition/publication records, immutable source buffers, and origin
-chains linking generated spans to their `#` site, anchor, import chain, and
-building call chain. Preparations never depend on ordinary argument values;
-the separate per-call binding-kind metadata is available to `is_expr_param`.
-Every compiler call gets a fresh evaluation-mode body, using currently
-published, checked declarations; it cannot publish pending output early.
-That state never enters name mangling. No caching or cache-eligibility analysis
-is part of the current design. Definition identity, recursion tracking, and
-once-only program publication remain required.
+Publish module declarations once per program definition in a translation
+unit. Distinct insertions and compile-time loop iterations
+within that preparation all remain. A generated module declaration
+can be shared only for identical tokens and bindings in the same
+namespace and lexical context. Preserve each origin, verify the C
+requirements and compare any positions actually read. Never share
+a generated `let1`. Retain spans and insertion, anchor, import and
+call chains. A compiler call uses only declarations available at that
+point. Its private work never satisfies a later program request.
+Keep recursion tracking and program publication separate from call
+results. Compiler state never enters name mangling.
 
-`meta::error(message)` is also part of the bootstrap module. It accepts
-one compile-time text argument and has result type `never`: it fails
-translation rather than returning. Run it whenever compiler execution reaches
-it, in either generation mode. Report the message, operation location, request
-site, and compiler call/specialization chain. An unselected phase body or an
-untaken ordinary compiler branch does not execute it. Use `if1` with an
-`@meta::error(...)` statement to validate a selected body's phase arguments;
-do not treat the error as permission to select another definition.
+`meta::error(message)` takes one compiler-known literal string or
+`std::StringView` and returns `never`. Build a dynamic message with
+`std::String.append` and `append_number`, then pass its view. At a
+reached error report the message, operation location, request site and
+compiler call chain, including specializations.
+Unselected compile-time bodies and branches skipped during execution never
+execute the call. Use `if1` with `@meta::error(...)` to validate a selected
+body's angle arguments. An error ends the request.
 
 Bootstrap HUC does not include:
 
@@ -1521,8 +1471,9 @@ Bootstrap HUC does not include:
 - `parse_huc`;
 - structural syntax objects.
 
-Typed expression arguments use section 6.8.1 and yield plain text. They do not
-add a first-class expression object, typed code placeholder, or structural splice.
+The only public operation on a fragment is `render()`. It returns
+a fresh `std::String`. Render the placeholder spelling, never the
+caller's statements. Text cannot become code.
 
 ### 6.12 Declarations that HUC1 adds to a structure
 
@@ -1544,105 +1495,60 @@ completes, HUC1 adds up to three declarations to it
   neither `copy` nor `drop`, is neither `[nocopy]` nor explicitly
   `[norelocate]`, and every field and the base part can be copied.
 
-A structure that declares any `init`, or an Advanced `[noinit]` field, gets
-no init added. Decide each specialization independently. Treat the
+A structure that declares any `init`, or an Advanced `[noinit]` field,
+gets no init added. Exclude all three special builder forms from
+implicit declarations. Decide each specialization independently. Treat the
 added declarations as ordinary ones for init selection, evaluation,
 type queries and constant initializers. Print them whole at the end
 of the structure after one `// generated` line. HUC0 checks that text.
 
 ## 7. Future compiler library boundary
 
-The full compiler/reflection library is a separate design project. The initial
-architecture must nevertheless preserve a clean boundary for future types such
-as:
+Register `meta` and the supplied library provider before user modules.
+Keep the [bootstrap interface](huc1/huc1-specification.md#21-bootstrap-boundary)
+and library sources available for navigation and validation.
 
-- `meta::Environment`;
-- `meta::Module`;
-- `meta::Declaration`;
-- `meta::Type`;
-- `meta::Function`;
-- `meta::Class`;
-- `meta::Statement`;
-- `meta::Expression`;
-- `meta::Instruction`.
-
-`meta::Code` already exists in the bootstrap as generated text; a structured
-API may extend it. These will be ordinary qualified type names declared as
-compiler-only types by the compiler module. Their names will not contain `2`
-and will never use `@` as a type marker.
-
-The HUC1 frontend loads the versioned, inspectable interface of `meta`
-before user modules.
-[HUC1 specification section 2.1](huc1/huc1-specification.md#21-bootstrap-boundary)
-lists its bootstrap declarations. The public handles above can extend
-that interface without exposing internal compiler objects.
-
-The future API should provide read-only snapshots of checked code and stable
-IDs, not direct access to the compiler's internal AST objects. Structured edits
-and commits will be explicit. Queries can list concrete runtime declarations
-and family specializations already produced, not all the possible members of
-an infinite family.
-
-Reserve `@this` for a later contextual-reflection proposal. The intended
-direction is the narrowest enclosing handle: `meta::Function` in a
-function/method/block, a class or type-declaration handle in a type body, and
-`meta::Module` at module scope. Broader context is reached through that
-handle rather than injected as a universal environment. Bootstrap HUC1 must
-diagnose `@this`; exact APIs and dependency semantics are a separate design.
+Defer reflection until the compiler has working declaration indices.
+Keep `@this` reserved and diagnose it during bootstrap. Choose the
+first public queries from concrete uses. Record their dependencies
+and preserve identities for the translation (HUC1 specification
+section 2.2).
 
 ## 8. Compiler organization
 
-Both translators and the command-line driver are C++20 programs. HUC1 emits
-HUC0 source; HUC0 emits LLVM IR through LLVM's C++ APIs. Pin a supported LLVM
-version and keep LLVM-specific ownership and APIs behind the backend boundary.
-Both translators also embed the matching Clang for C blocks
-([C integration](huc0/c-integration.md)). Implementation and output languages
-remain separate choices.
+HUC0 and the driver use C++20 and the pinned LLVM and Clang
+libraries. HUC owns evaluation order, construction, relocation and
+cleanup. LLVM optimizes the lowered IR and produces machine code.
+[`huc_clang`](../src/clang/) reads C blocks and supplies target
+declarations, layouts and calling conventions.
 
-Writing textual `.ll` and invoking a pinned LLVM tool such as `llc` is an
-optional bootstrap alternative if linking LLVM becomes an initial obstacle.
-It is still direct LLVM lowering, not a C-source backend, and does not remove
-HUC's ABI or semantic responsibilities. The planned path remains in-process
-LLVM through its C++ APIs, which can also print `.ll` for inspection and golden
-tests. Keep either transport behind the same backend boundary.
-
-The [architecture's repository and library layout](compiler-architecture.md#4-proposed-repository-layout)
-is the single maintained description of the directories, libraries, and their
-dependency direction. Establish those boundaries in the initial project
-infrastructure, before implementing translator-specific work.
-
-Both translators use the same parser, forward-reading checker, HIR, MIR,
-lifetime passes, and MIR checker in `huc_front`. `huc_interp` interprets final
-MIR, independently of LLVM emission. `huc_clang` owns the Clang-facing
-implementation and exposes HUC IDs and records. Compiler sources and
-public HUC headers may use the pinned LLVM headers. Check that clients
-inherit them through the [library targets](compiler-architecture.md#4-proposed-repository-layout).
-See [toolchain licensing](compiler-architecture.md#152-llvm-and-target-toolchain).
-
-HUC1 uses these shared libraries, not the HUC0 backend. Both public
-translators remain independently usable, and chaining them still goes through
-written HUC0 source rather than a private AST handoff.
+Keep the [library boundaries](compiler-architecture.md#4-compiler-libraries-and-dependencies)
+and [client tests](../tests/unit/Client.cpp) in step with the
+CMake targets. HUC1 will reuse the parser, checker, HIR, MIR and
+C integration. Its interpreter will execute final MIR independently
+of the LLVM backend. The HUC0 compiler must remain usable on the
+written output alone.
 
 ## 9. Public compiler interfaces
 
-Implement the value-oriented C++20 request/result interfaces in
-[architecture section 4.2](compiler-architecture.md#42-public-translator-interfaces).
-That section owns the struct definitions; do not maintain a second copy here.
-The implementation must preserve explicit inputs, RAII-managed results,
-structured diagnostics, and the written artifact boundary.
+The [public headers](../include/huc/) define the HUC0 API.
+[Architecture section 4.2](compiler-architecture.md#42-public-compiler-interfaces)
+maps the existing requests to their results and sketches the HUC1
+interface. Keep inputs explicit, result ownership clear and
+diagnostics structured.
 
 Acceptance:
 
-- Staging receives target settings, C settings, and phase limits, and returns
-  source plus origin/dependency sidecars.
+- Staging receives target settings, C settings, and compiler resource limits,
+  and returns source plus origin/dependency sidecars.
 - Lowering receives handwritten inputs or staged source with its dependency
   record, plus backend optimization and emission options.
 - One optimization level serves C and HUC code. Staging records it with the
   complete C configuration. Lowering accepts another level only when C code
   sees no difference: levels 1 to 3 replace each other, and a change between
-  level 0 and a higher level is a diagnostic.
+  level 0 and a higher level is an error.
 - Conflicting explicit C settings, a changed C configuration, or changed
-  dependencies are diagnostics.
+  dependencies are errors.
 - Linking stays in the driver, with explicit libraries, extra objects, and
   target startup files; it is not part of `huc0_compile`.
 - Ordinary source and toolchain failures are diagnostics. Compiler bugs use
@@ -1665,15 +1571,17 @@ for the selected release subset reports that limitation explicitly.
 
 ### 10.1 Exit result
 
-Given a `.huc0` translation unit with acyclic source imports, or a flattened
-file with namespace sections, the translator emits:
+The HUC0 compiler accepts a root with acyclic imports or one file
+with module sections. For `module app.main;` and an output directory
+of `build/llvm`, the [driver options](building.md#compile-a-program)
+select the following artifacts.
 
-```text
-build/llvm/
-  app/main.ll
-  app/main.bc       # optional bitcode serialization
-  app/main.huc.map
-```
+| Path | When written |
+|---|---|
+| `build/llvm/app/main.ll` | Every successful lowering |
+| `build/llvm/app/main.huc.map` | By default, omitted with `--no-source-map` |
+| `build/llvm/app/main.bc` | With `--emit-bc` |
+| `build/llvm/app/main.o` | With `--emit-obj` or for linking |
 
 One HUC translation unit produces an LLVM module with deterministic symbols
 for namespace-qualified concrete declarations; HUC1 overloads have distinct
@@ -1721,7 +1629,7 @@ Acceptance:
 ### 10.3 Increment B: lexer and parser
 
 Implement one hand-written lexer and recursive-descent/Pratt parser, shared
-by both translators. An explicit language switch admits staged syntax only
+by both compilers. An explicit language switch admits staged syntax only
 in HUC1 mode. Reuse literal/comment scanning in the deferred-body scanner.
 
 Cover:
@@ -1742,10 +1650,10 @@ Cover:
 - a single `label name:` prefix on an ordinary statement, `goto name;`
   and `switch (selector)` with braced `case` arms and an optional final
   `else`. Keep `default` an identifier. Allow one optional label name
-  after `break` or `continue` in ordinary function bodies.
+  after `break` or `continue` in function bodies.
 - `fn`;
 - `init` and `drop`;
-- `T*` and independent binding/pointee `mut` permissions;
+- `T*` and independent uses of `mut` on the name and in the pointer type,
 - required braces for control-flow bodies, including `else if` chains;
 - C-style `for` headers with a loop-local initializer binding and an ordered
   update list; reject declaration lists and a general comma operator;
@@ -1758,7 +1666,7 @@ Cover:
   ordinary calls with no arguments;
 - explicit local types; reject `auto`, `is_*`, `++`, and `--`;
 - leading-zero octal, including rejection of invalid digits;
-- attribute lists after `struct`, `union`, `fn`, ordinary `let`, `if`,
+- attribute lists after `struct`, `union`, `fn`, `let`, `if`,
   `else`, `case`, `while` and `for`, and before parameters. HUC0
   accepts integer literals and option names. Reject layout
   expressions in HUC0 counts and `align` arguments;
@@ -1774,8 +1682,9 @@ Acceptance:
 - generic declarations use angle binders and partial/full patterns, with the
   body immediately after the header; declaration-level `if1` conditions are rejected;
 - a zero-binder primary `fn f<>()` stays deferred; non-generic `fn f()` does not;
-- old parenthesized generic binders, removed `fn1`/`struct1`, and suffix-2 keywords
-  are rejected; a full specialization without its empty first list is diagnosed;
+- accept `fn1` only as a module-level builder in HUC1. Reject `struct1`,
+  parenthesized generic binders, suffix-2 words and missing first angle
+  lists on full specializations.
 - malformed inputs produce multiple useful diagnostics without crashing;
 - HUC1-only syntax is explicitly rejected as unavailable in HUC0;
 - old declaration spellings, malformed separators, empty comma items,
@@ -1794,9 +1703,9 @@ the entire `offset_of` path at that point. Keep each C operation's
 original C view.
 
 In HUC0 register fields and headers first and compute the layout. Then
-check field defaults in field order and inline bodies in source order.
-An inline constructor target must be an earlier field. Defaults, entries
-and bodies see all members. A method or static function may have one
+check field defaults in field order and method bodies in source order.
+An initializer target in the structure must be an earlier field. Defaults,
+entries and bodies see all members. A method or static function may have one
 forward in the type or its `impl` blocks. Preserve the binding across
 declarations and definitions for editor and debugger queries.
 
@@ -1856,7 +1765,7 @@ Implement:
   fixed by the structure body; abstract structures; exact and inexact places;
   conversion of a pointer to a base pointer; and `as<Base>(value)`;
 - structure layout with `align` and `pack`, explicit alignment through
-  inline fields, and under-aligned field rules; bit-field layout from
+  fields, and under-aligned field rules; bit-field layout from
   Clang records that preserve natural versus explicit alignment, including
   nested layout descriptions, rather than aligned byte-array replacements.
 
@@ -1870,7 +1779,7 @@ Acceptance:
 - fixed Advanced values cannot be relocated;
 - direct field moves update cleanup state. Indexed moves leave cleanup due,
 - `take` requires a place; Advanced `take` also requires writable access and
-  a zero-argument constructor, while Basic `take` needs neither;
+  a default `init`, while Basic `take` needs neither;
 - pointer extraction requires `mut T*` and accepts a fixed pointer binding;
 - all constructor field obligations are checked.
 - every foreign signature is lowered with Clang's description of the target's
@@ -1901,7 +1810,7 @@ MIR records:
 - full-expression boundaries and the temporaries belonging to each boundary;
 - places and assignments;
 - calls and control-flow blocks;
-- active/inactive Advanced state;
+- cleanup state for Advanced places;
 - cleanup edges;
 - the active flag at run time only where control flow requires it, and
   the statements that set it, which store to that flag and emit nothing
@@ -1922,8 +1831,8 @@ Use the three MIR stages and two profiles defined in
   Evaluation-profile MIR permits concrete compiler values and registered
   intrinsics, without adding a second lifetime model.
 
-Implement the stage-aware MIR checker alongside these passes. Run it after
-every stage in tests and debug builds; expose it as a release-build option.
+Run the [MIR checker](compiler-architecture.md#113-the-mir-checker)
+after each stage in every build, including release builds.
 Its final cleanup check independently reconstructs tracked-root states and
 checks guards and normal exits, without reusing drop elaboration's answers.
 
@@ -2036,7 +1945,7 @@ Acceptance:
   multiply-add and a case that would change under reassociation;
 - generated output is stable across repeated builds.
 
-### 10.7 Increment F: value transfer and lifecycle
+### 10.7 Increment F: relocation and cleanup
 
 Run the automatic state check on built MIR. Resolve exits and
 replacement into ordinary, skipped, guarded or partial cleanup. Require a
@@ -2077,10 +1986,10 @@ Implement:
 - calls through plain and `[virtual]` function values (architecture
   section 13.9);
 - `init_at` and `drop_at` with manual destination lifetime and cleanup;
-- base-first construction and derived-first destruction, with the hidden
+- base-first construction and derived-first destruction, with the table
   pointer stored by each `init` and each destruction step;
-- whole-value operations on a base part: the hidden pointer of the result set
-  on a read, and the hidden pointer of the object kept across assignment and
+- whole-value operations on a base part: the table pointer of the result set
+  on a read, and the table pointer of the object kept across assignment and
   Advanced `take`;
 - `as<Base>(value)`: a Basic copy of the base part, or destruction of the
   derived parts followed by relocation of the base part;
@@ -2141,9 +2050,9 @@ Acceptance:
   backend double destruction;
 - optimized operation counts match equivalent explicit C resource-management
   code;
-- the [native ABI checks](#1310-the-result-local) cover result forwarding,
+- the [HUC0 ABI checks](#1310-the-result-local) cover result forwarding,
   cleanup and generated code with and without a marked result local.
-- a plain hierarchy lowers with no table, no hidden pointer, and no indirect
+- a plain hierarchy lowers with no table, no table pointer, and no indirect
   call; `drop_at` through a base pointer is a direct call unless the
   structure has a virtual `drop`;
 - `as<Base>(value)` on an Advanced object runs the derived `drop` once, while
@@ -2212,9 +2121,10 @@ Acceptance:
 - optimization-only inline bodies add no external definition, while
   `static inline` functions retain their per-unit copies; test at `-O0` and
   `-O2` so correctness does not rely on inlining;
-- deferred bodies retain their declaration environment; generated text uses
-  its insertion point; printed C blocks precede concrete HUC uses without
-  changing each C unit's block order;
+- Preserve declaration environments for deferred bodies. Resolve written
+  C names in fragments at insertion. Keep the bindings and C views of
+  substituted types and functions. Check block order in each C unit,
+  including the library's private unit.
 - a changed header, or one that now resolves to a different path, stops
   compilation at the HUC0 stage;
 - a C code-generation error remains a C diagnostic, not a HUC internal error,
@@ -2237,15 +2147,15 @@ The chosen HUC0 implementation subset is complete when:
 
 ### 11.1 Exit result
 
-Given a `.huc1` root and its imports, the stage translator writes one flattened
-`.huc0` file with namespace sections. Both import forms and every phase
+Given a `.huc1` root and its imports, the HUC1 compiler writes one flattened
+`.huc0` file with namespace sections. Both import forms and every compiler-only
 declaration disappear; imported aliases become canonical qualified references.
 
 The generated HUC0 is checked using the shared HUC0 frontend for the supported
 subset. Ordinary-function evaluation also requires that frontend's HIR and MIR;
 section 11.3 depends on sections 10.2 through 10.5, not on LLVM emission. This
 workstream can precede native code generation. Once the backend is available,
-the same output goes through the public HUC0-to-LLVM translator without a
+the same output goes through the public HUC0 compiler without a
 private compatibility mode. Staging guarantees the shared HUC frontend checks,
 not successful C code generation or linking; those later failures retain their
 ordinary diagnostics (section 11.7).
@@ -2256,8 +2166,9 @@ Implement:
 
 - `.huc1` module loading with file import blocks, `import1`, `pub import`,
   visible-module checks, and `pub` checks;
-- the built-in `meta` binding in every HUC1 file, with the
-  [namespace and alias checks](huc1/huc1-specification.md#51-source-keywords-and-imports);
+- Bind `meta` implicitly and reserve both `meta` and `std` module roots
+  in every HUC1 file. Apply the
+  [namespace and alias checks](huc1/huc1-specification.md#51-source-keywords-and-imports).
 - indexed primary families and specialization headers;
 - stable declaration/family IDs;
 - module-state records separate from shared declaration identities;
@@ -2265,8 +2176,8 @@ Implement:
 - pass-through of ordinary selected HUC0 syntax;
 - the declarations HUC1 adds to a completed structure (section 6.12),
   at the end of the structure after one `// generated` line. Every method
-  or static function body goes in an `impl`, including ordinary inline
-  bodies and constructor entries;
+  or static function body goes in an `impl`, including bodies defined in
+  the structure and constructor entries;
 - `source_file()` and `source_line()` folded to literals in every file of the
   HUC1 translation unit. Keep `staged_file()` and
   `staged_line()` typed as runtime-only and printed unchanged (HUC1
@@ -2280,27 +2191,39 @@ Implement:
 
 Acceptance:
 
-- a phase-free HUC1 program translates to semantically equivalent HUC0;
+- an unstaged HUC1 program translates to semantically equivalent HUC0;
+- compare the [printed grouping](huc1/huc1-specification.md#grouping-in-printed-huc0)
+  with expected text. Remove redundant pairs in `f((x))` and
+  `if ((ok)) { { work(); } }`. Keep `a - (b - c)`, `(old x).size()`,
+  `mut (mut T*)*` and a block that ends a guard's lifetime before
+  the next call. Recheck the printed program with HUC0.
+- print `-(-x)` as `- -x`. Check a single `old` argument and two
+  marked arguments. Keep the braces when the last block shadows a
+  parameter or [two sibling blocks](huc1/huc1-specification.md#582-labels-after-preparation)
+  reuse a label. Keep them around a single `if` in the `else` of a
+  `switch`. Print a block with a local before an empty block twice
+  and compare the texts.
 - a structure with no written `init` prints its added inits, and the
   printed file builds it through them; an Advanced one with copyable fields
   and no `drop` prints its added `copy`;
-- zero-binder functions/types remain deferred until requested; ones without
-  compiler-only types are runtime-capable if requested, while compiler-only
-  fields/signatures cannot enter runtime code;
-- ordinary imports are processed once and their namespace identities preserved;
+- defer zero-binder families until requested. Keep builder forms
+  out of program storage and function values.
+- modules reached by `import` are processed once and their namespace identities
+  preserved;
 - a `source_*` call in an imported HUC1 module keeps its file and line.
   Check that `staged_line()` in a moved method gives its printed line;
 - all import forms accept only HUC1 providers, including when a HUC0
   module of the same name appears first on the search path;
-- HUC1 resolves `meta::` without an import and accepts a local variable
-  called `meta`. Reject `module meta;`, explicit imports of `meta` and
-  aliases that would bind `meta`. Keep standalone HUC0 lookup unchanged;
-- `import1` for a user module is erased, and the built-in `meta` binding
-  leaves no declaration in HUC0;
+- HUC1 resolves `meta::` without an import. Both `meta` and `std` can
+  name locals. Reject user modules rooted at either, ordinary top-level
+  declarations with either name, imports of `meta` and conflicting
+  aliases. Preserve standalone HUC0 lookup.
+- Erase `import1` and the implicit binding. No project path replaces
+  either supplied module.
 - skipped bodies, including unrequested zero-binder bodies, are never sent to the lexer/parser;
-- prepare ordinary functions and ordinary `impl` definitions where
-  written, even if uncalled. Prepare ordinary inline methods of a
-  non-generic structure immediately after completion.
+- Prepare non-generic user functions and non-generic `impl` definitions where
+  written, even if uncalled. When a non-generic structure becomes complete,
+  prepare any non-generic methods defined inside it.
 
 Before printing, run the shared HUC semantic and flow checks on every retained
 body, using MIR even when that body is never interpreted. The standalone HUC0
@@ -2311,21 +2234,22 @@ that boundary.
 
 Interpret final MIR in process. Use the evaluation profile of section 10.5,
 so evaluation order, relocation, and cleanup share the backend's semantics.
-Preparation is a source-order rewrite: it executes phase work, checks and
+Preparation is a source-order rewrite: it executes compile-time work, checks and
 retains ordinary code, and lowers the prepared body before execution. It does
 not execute runtime expressions with unknown values.
 
-Values include:
+Represent the following kinds of values.
 
-- booleans, integers, `c8`, closed enums and IEEE `f32`/`f64` with strict rounding;
-- immutable UTF-8 text;
-- indexed lists/tuples for compiler-only computations;
-- structures, both compiler-only and runtime-capable;
-- pointers as a block ID plus a path to a slot or subobject, never a host
-  address;
-- canonical type and stable semantic IDs as implementation values;
-- expression-argument records describing unevaluated code, not symbolic
-  values on which the interpreter performs arithmetic or method calls.
+- Booleans, integers, `c8`, closed enums and strictly rounded IEEE `f32`/`f64`
+- Counted literal bytes including embedded zeros and non-UTF-8 bytes
+- Indexed lists and tuples for compiler-only computations
+- Compiler-only and runtime-capable structures
+- Pointers represented by a block ID and a path to a slot or subobject
+- Canonical type IDs and stable semantic IDs for internal use
+- Records of unevaluated expressions
+
+Keep host addresses private. An expression record permits neither
+arithmetic nor method calls on the object it describes.
 
 Runtime parameters in retained generic code are typed HIR names. They are
 not interpreter values. During a compiler call, concrete ordinary arguments
@@ -2384,7 +2308,8 @@ Acceptance:
 - `let1 mut` assignments follow processing order within their module, and
   redeclaring a `let1` in the same scope is an error;
 - assignment, pointer writes, methods, and compiler calls can change imported
-  objects in the active state, without altering dependencies or siblings;
+  objects in the current compiler state, without altering dependencies or
+  siblings;
 - reversing the root's imports of two modules that only read a shared module
   leaves all compile-time values unchanged;
 - diamond imports merge complete values, including unchanged inherited values,
@@ -2393,8 +2318,8 @@ Acceptance:
   and allocation blocks are selected rather than fields combined;
 - inactive/deallocated entries remain meaningful after merging, and invalid
   accesses or ownership operations still diagnose;
-- runtime definitions and canonical types use their defining module's state;
-  evaluation-mode calls use the active caller state; mangling does not gain
+- program definitions and canonical types use their defining module's state;
+  compiler calls use the caller's current compiler state. Mangling does not gain
   hidden state arguments;
 - a specialization may read its completed defining module's missing object
   through read-only fallback; writes through any alias diagnose, and missing
@@ -2406,10 +2331,11 @@ Acceptance:
 - ordinary `fn` calls from compiler execution use available checked HUC
   bodies, structures, methods, pointers, raw storage, floats, target-width
   arithmetic, local mutation, and shared call/instruction limits;
-- unsupported signatures and reached operations fail; an untaken ordinary
-  branch is still checked as HUC but its unsupported operations are not executed;
+- unsupported signatures and reached operations fail; a branch skipped during
+  execution is still checked as HUC but its unsupported operations are not
+  executed;
 - mutable globals, runtime memory, `let1 mut` names, and arbitrary foreign calls
-  cannot be evaluated through an ordinary function, though it may change a
+  cannot be evaluated through a non-generic function, though it may change a
   `let1` object through a pointer it receives;
 - for `&a[i]` evaluate both operands once. Allow `i == N` and diagnose
   an executed read or write through the end. Check actual byte offsets,
@@ -2419,28 +2345,25 @@ Acceptance:
   [err-eval-empty-drop](huc1/diagnostics.md#err-eval-empty-drop) on
   an executed path. Reject any live Advanced value in deallocated
   storage, even in a union or byte buffer. Allow remaining Basic slots.
-- null, dangling, out-of-bounds, uninitialized, and inactive-slot accesses,
-  pointer-to-integer conversion, and ordering of unrelated pointers are
-  diagnostics with the evaluation call stack;
+- Report the evaluation call stack on null, dangling or out-of-bounds
+  access, reading unwritten data, use of an empty slot, conversion of
+  a pointer to an integer or ordering of unrelated pointers.
 - a function-local `let1` assigned by its executing body stays alive until the
   compiler call finishes, then is destroyed with `drop` running in the
   compiler; module-level ones are destroyed at the end of translation;
-- local generated code is parsed and can run in evaluation mode;
+- local code is parsed into the compiler body before execution;
 - repeated identical compiler calls prepare and execute again, preserving all
   permitted compiler-state effects; there is no caching analysis;
-- failure includes the phase call stack;
+- failure includes the compiler call stack;
 - no host pointer is observable or used as a persistent key.
 
-### 11.4 Increment C: phase control
+### 11.4 Increment C: compile-time control flow
 
-Implement:
-
-- `if1`;
-- three-part, resource-limited `for1`;
-- resource-limited `while1`;
-- module, type-body, function, and block insertion contexts;
-- phase-only statements in declaration staging blocks;
-- selected-body parsing on demand.
+Implement `if1` chains with `else if1` and an optional final `else`.
+Apply resource limits to three-part `for1` loops and to `while1`.
+Handle insertion in modules, type bodies, functions and nested blocks,
+including compiler-only statements in declaration staging blocks.
+Parse each selected body on demand.
 
 Acceptance:
 
@@ -2455,10 +2378,15 @@ Acceptance:
 Implement:
 
 - generic `struct`;
-- generic `fn`;
+- generic `fn` and `fn1`, including implicit empty headers on builders;
 - generic `let`;
-- `auto` and typed binders;
-- type/value deduction;
+- `auto` and typed binders, type and value deduction, and structural
+  keys for eligible Basic values under the family rules and
+  [architecture section 9.1](compiler-architecture.md#91-keys).
+- Expand list entries in function types and signatures. Resolve
+  `Types.size()` and the first index during preparation. Use a
+  single declaration for `args[i]` and its expanded name. Keep
+  per-entry permissions, lifetimes, operand locations and C views.
 - lexical definition contexts for free calls, HUC facts at preparation
   and supplied completeness contexts for C types. Forward C views through
   nested requests and recheck requirements on every reuse;
@@ -2472,7 +2400,7 @@ Implement:
 - deferred base clauses of generic structures, resolved when a specialization
   is prepared; each specialization decides for itself whether it is virtual
   (HUC1 specification section 5.11);
-- block-only generic `let`, with attributes and binding `mut` accepted only
+- block-only generic `let`, with attributes and `mut` on the name accepted only
   on its same-name inner declaration, never on the outer header;
 - structural partial ordering;
 - errors for a specialization declared after a request whose selection it
@@ -2491,13 +2419,43 @@ Implement:
 A request from an importer may supply its own type without a reverse import.
 Substitution carries canonical identities; it does not change where body
 names are looked up, which is the file that wrote the selected definition.
-Queue each program body once at the first runtime need. Treat the
+Queue each program body once at the first need in the program. Treat the
 function or `impl` as its module output anchor. Use the defining
 module's working state or a fresh private view for each late body.
 
 Acceptance:
 
-- the same pattern system works for all three family kinds;
+- Apply the same pattern rules to `fn`, `fn1`, `struct` and `let`.
+- Test zero, one and eleven entries, leading defaults and complete
+  deductions from a tuple and a callback. Compare `tag<7>` with the
+  fully supplied [`tag` request](huc1/huc1-specification.md#deducing-a-list).
+  Reject both shorter and longer supplied lists in `fn` and `fn1`.
+  Resolve an overloaded name from a later operand. Compare `f<>(5)`
+  with `f<>` as a function value.
+- Check an empty forwarded angle list. With `args: Types`,
+  `print_all<Types>(args, "\n")` has an extra operand for nonempty
+  `Types`. Check `print_all<Types, c8*>(args, "\n")` at every length.
+  Verify that widening an argument to a supplied type reuses the
+  same specialization as passing that type directly.
+- Give `pack` and `signal` the same callback. Check that the
+  former wraps it as one entry and the latter deduces its parameter
+  types. Reject `signal<i32>(on_event)` for a two-parameter callback.
+  Reject a missing structure angle list even if one init would appear
+  to fit.
+- Test `<><>`, `<i32, Rest>`, repeated entries, nested function types
+  and the exact overlap of two list patterns. Match the pointees for
+  `read<i32, Rest>` and check that `rest: Rest*` keeps the pointer
+  types of the primary.
+- Compare `join(args)`, `join(args, ", ")`, `Row<Types>` and
+  `c::printf(args)` with the calls and requests written out.
+  Include empty lists before, between and after other arguments.
+- Exercise `unpack` with writable outputs and `map` with zero
+  and two operands in [the example](huc1/examples/variadics.huc1).
+  Test nested pointers and mixed `mut?` permissions in `fn` and
+  `fn1`. Compare keys and printed signatures with explicit arguments.
+- Expand a structure list in an init, an ordinary method and a
+  virtual method. Preserve overload ranking and check duplicate
+  signatures even if no call uses them.
 - library traits such as `is_same` and `is_pointer` work through repeated
   binders and `mut`-sensitive pointer patterns, ranked by strict subset;
 - a later specialization that would change an earlier selection is rejected,
@@ -2509,152 +2467,192 @@ Acceptance:
   overlap;
 - only the selected body is parsed;
 - recursive functions resolve through in-progress entries;
-- compile-time completion and runtime emission demand are tracked separately;
-- a runtime-needed specialization brings in its retained runtime dependencies,
+- track compiler calls and requests for program bodies separately;
+- a specialization needed by the program brings in its dependencies,
   even if it was first evaluated at compile time;
 - infinitely recursive type layout fails;
-- generic `let` enforces exactly one correctly named residual `let`;
+- generic `let` enforces exactly one correctly named program `let`;
 - function-local generic `let` declarations materialize at the family site;
 - generated HUC0 contains no unresolved family request;
-- flattened output depends on the full runtime-needed specialization closure
+- flattened output depends on all specializations needed by the program
   and source-ordered publication boundaries;
 - imported generics accept caller-defined types, including private ones,
   without separate-module barriers.
+- Use a counted `c8[N]` key with an embedded zero. In
+  [`middle`](huc1/huc1-specification.md#values-in-angle-brackets),
+  a tag and its matching literal share a specialization. Changing the
+  last byte selects another. Reject a bare `Tag` in runtime code.
+  Compare structures with different padding, native unions in different
+  states, signed zero, NaN payloads, concrete functions and virtual slots.
+  Check defaults, patterns and repeated binders under the same identity
+  rules. Reject a missing stored value, a data pointer in a base or
+  inactive union member, a virtual table pointer or a C union with
+  no active-member key.
+  Accept a callback taking a pointer and a pointer passed as a type.
 
-### 11.6 Increment E: `@` and parsed text generation
+### 11.6 Increment E: Compiler calls and builders
 
-Implement:
+Register the intrinsic forms of `meta`. Complete `std::Slice<c8>`,
+`std::StringView` and `std::String` in dependency order. Prepare
+library bodies on demand. Check both supplied sources against the
+compiler version and expose them for Go to Definition.
 
-- compile-time evaluation islands;
-- erased module/type/function/block phase-expression items;
-- attribute arguments evaluated as compiler expressions, and `#` entries in
-  attribute lists, run left to right and merged, with empty lists omitted
-  from HUC0;
-- erased module- and type-body-level assignment items that change compiler
-  storage, such as `defaults::checks = false;`, rejecting runtime fields,
-  runtime `let` targets, and `pub`;
-- forced generic `fn` evaluation;
-- ordinary `fn` evaluation from compiler code and explicit `@` entry;
-- result materialization rules;
-- the [bootstrap operations of `meta`](huc1/huc1-specification.md#21-bootstrap-boundary);
-- argument-driven value/expression bindings, exact-type deduction, unchanged
-  forwarding, `meta::is_expr_param(parameter)` available to `if1`, and
-  `meta::expr(parameter)` returning expression text during execution;
-- local `meta::Code` with `local`, `around`, and `+`, plus void module actions;
-- `#` insertion statements, including holes filled by the next block;
-- source positions in generated text taken from the generation site, also
-  through nested insertion; `meta::expr` rendering the source pair as
-  literals and keeping the staged pair as written; the position check for
-  shared generated declarations;
-- `meta::emitting()` and `meta::error(message)`;
-- `meta::allocate` and `meta::deallocate`, with allocations that can
-  persist in `let1` storage, leak checks at the end of each top-level
-  evaluation and of the translation unit, and rejection of retained runtime
-  calls;
-- local insertion in both generation modes and program-only module actions;
-- immutable generated buffers parsed before following source;
-- ordered module output around the generating function, structure or
-  `impl`, with no retroactive name visibility;
-- fresh private preparation for each compiler call, program definition records,
-  once-per-owner publication, and shared identical generated declarations.
+**Evaluation.** Support explicit `@` expressions, forced generic
+calls, functions called by compiler code and materialization
+of results. Erase compiler expression items at module, type, function and
+block scope. Erase compiler assignments in module and type bodies such
+as `defaults::checks = false;`. Reject runtime fields and variables as
+targets and reject `pub` on assignments.
 
-HUC1 prepares inserted HUC1 together with original source. Reuse the
-runtime frontend rules while retaining a printable, independently checked HUC0
-boundary. A code value is built before its `#` inserts it; queued declarations
-are not visible to the call that built them. Code with a hole joins the next
-source block, establishing names and loop context before that block is checked.
-Generated loops use the ordinary C-style header from the runtime frontend;
-this increment needs no generator-specific loop syntax. Keep `meta::around`
-for wrapping an original block in loops, scoped resources, or other statements.
-It is not limited to filling a loop body, and it does not make its suffix run
-on early exit. Cleanup must use ordinary value destruction. No range-based
-loop syntax is introduced.
+Implement the [bootstrap operations of `meta`](huc1/huc1-specification.md#21-bootstrap-boundary),
+including the `Args` binder marker, `for_program`, `error`, `allocate`
+and `deallocate`. Allocations can persist in `let1` storage. Check
+for leaks after each top-level evaluation and at the end of the
+unit. Reject retained runtime calls to compiler operations.
 
-Program-mode preparation retains a checked body and ordered module output;
-each compiler call prepares a fresh private evaluation-mode body without
-consuming publication state. Module actions in that mode are errors. A later runtime request must
-obtain the program definition even if evaluation has already succeeded.
-Repeated runtime uses do not rerun a definition's `#` insertions. Code builders
-execute on every compiler call, like other functions; insertion is the effect
-of a `#` statement. An explicit `let1` may store the returned code for later
-use, and each `#` still inserts it. Do not implement result/preparation caches,
-frontend/build-artifact caches, or function classification for caching.
+**Insertion.** Implement builder calls as expressions and insertions.
+Use immutable fragments, validated identifiers, typed substitutions,
+rendering, block parameters and both braced module actions. Check each
+insertion before advancing. Merge generated attributes left to right
+and omit empty lists from HUC0.
 
-Acceptance:
+Read the caller's syntax before running a builder. Save a block after
+`:` as an opaque span. Parse each reached `$body` before checking
+names and loop exits. An ordinary block can carry a label. Compile-time
+control flow needs its own braces. Put guard objects in generated blocks
+so early exits run cleanup.
 
-- `@` cannot appear on a type;
-- expression arguments resolve their represented type without executing calls,
-  reading storage, or producing transfer/cleanup effects;
-- one ordinary parameter accepts value and expression bindings on different
-  compiler calls; kinds come from arguments, not callee use or trial execution;
-- literals, `let1` objects, and evaluator-owned plain `let` objects bind as
-  values; runtime-dependent arguments bind as expressions regardless of folding;
-- compound arguments, explicit inner evaluation, and no-runtime-input calls
-  follow the classification rules; unsupported value evaluation diagnoses;
-- `is_expr_param` supports mixed bindings in one call and `if1` discards the
-  incompatible branch, without exposing argument contents to preparation;
-- runtime preparation resolves the query to false without a runtime tag or
-  changes to symbol identity; ordinary eager functions still emit normally;
-- generic deduction and partial/full specialization select container-specific
-  builders, including writable versus read-only pointer types;
-- nested forwarding retains the original expression, and text can be retained
-  in `let1` after a builder returns;
-- captured expressions receive normal HUC1 substitutions and parenthesization,
-  with origin records but no hidden binding-preservation metadata at insertion;
-- runtime globals trigger expression binding without a read, including globals
-  whose initializers are constants;
-- concrete family names in captured text resolve on insertion, including in a
-  different namespace; unused text creates no runtime definition demand, and
-  retained references emit definitions readable by the independent HUC0 frontend;
-- inserted text uses insertion-site lookup, including valid same-type shadowing,
-  and missing names diagnose at insertion rather than code construction;
-- generated bindings evaluate container expressions once and destroy owned
-  temporaries normally; repeated insertion can execute an expression repeatedly;
-- invalid binding-query operands, `meta::expr` on a value binding or during
-  preparation, and direct represented-object operations diagnose; no compiler
-  query or expression-binding metadata survives in HUC0;
-- nested calls inside an `@` or `#` operand, and compiler API calls in code
-  executing in a compiler call, need no further `@`; inside a body, `@` cannot
-  read parameters or `let` locals;
-- every user-function `@` call uses a private body and inserts nothing into its caller; a
-  standalone `@` must have type `void` or `never`, and a `meta::Code` result is
-  rejected with a hint to use `#`;
-- `fn answer<>()` with a generated local works as both `@answer()` in a value
-  expression and `answer()` at runtime, without introducing caller locals;
-- preparation never depends on ordinary argument values or expression text;
-  only types and binding-kind metadata are available before execution;
-- a compile-time-only generic `fn` request does not emit a runtime definition, while a
-  later retained runtime reference requires one;
-- ordinary `fn` declarations are prepared when encountered and remain in HUC0
-  even when called only at compile time or not called;
-- a `#` inserts into the body that contains it; a code builder called from
-  another body inserts nothing until that body's `#`;
-- local output is in place. Module actions use the anchor of the function,
-  structure or `impl` being prepared;
-- in `main -> A -> B`, queue `A` from `main` and `B` from `A` at file end.
-  A compiler evaluation in a later ordinary function cannot see output
-  awaiting preparation of `A`;
-- evaluation-mode module actions diagnose rather than silently discarding output;
-- `meta::emitting()` selects mode-specific `if1` branches;
-  evaluation after publication can use generated declarations,
-  including those generated by the evaluated function itself;
-- repeated runtime uses publish once while distinct emissions and iterations
-  remain distinct; identical generated declarations are inserted once, and other
-  duplicates are errors. A generated module-level `let1` is never shared: two
-  identical ones are a duplicate error, and the initializer runs once;
-- code with a hole joins the following block, with correct `break` and
-  `continue` handling, generated names scoped to the inserted block, and
-  diagnostics for missing blocks and second holes;
-- generated HUC1 is prepared by HUC1; standalone HUC0 rejects residual phase syntax;
-- names require prior declarations; missing/cyclic compile-time
-  dependencies and retroactive changes diagnose;
-- diagnostics preserve mixed original/generated spans without renumbering input;
-- `meta::error` reports user text and call/request origins in both modes;
-  untaken compiler branches do not report it, and selected-body errors never
-  cause specialization fallback;
-- malformed error calls (wrong arity or non-text/runtime arguments) are rejected;
-- repeated identical compiler calls, including code builders, run again;
-  explicitly stored results and once-only program definitions remain distinct.
+**Preparation.** Support local insertion in both kinds of body. Keep
+each program definition with its ordered module output. Each compiler
+call gets a fresh compiler body. It cannot consume publication state
+or satisfy later program demand. A `let1` may keep a fragment and
+insert it several times. Each insertion performs its own work.
+
+**Acceptance for calls and bindings** (section 6.8.1)
+
+- Reject `@` on a type. Require `void` or `never` for a standalone
+  `@`. Suggest `#` for a discarded `meta::Code` result.
+- Call functions in `@` and evaluate nested builders in
+  compiler expressions. A compiler call can use the compiler APIs
+  directly. An `@` during preparation
+  cannot read the body's ordinary parameters or locals.
+- Check a plain `fn` and a `fn1` sharing a name. Separate the groups
+  before deduction. Neither a failed request nor the result type can
+  switch groups. Verify expression calls, nested calls and the end of
+  the call before `.render()`. Reject a discarded fragment, a missing
+  prefix and a builder used as a callback.
+- Capture literals, variables, compound operands, global references and
+  calls with no program inputs. Leave side effects for inserted uses.
+  Force only explicit `@` parts. Diagnose hidden or out-of-scope locals
+  with [err-capture-scope](huc1/diagnostics.md#err-capture-scope).
+- Snapshot compiler inputs in both kinds of body. Reject pointers into
+  compiler objects and unprintable aggregates. Check a computed length
+  from a running builder after its local has gone out of scope.
+- Use deduction and partial and full specializations to select builders
+  for different containers and pointer permissions.
+- Forward unchanged, keep bound declarations and C facts, then insert
+  twice. Check repeated effects and cleanup. Distinguish a plain generated
+  name from a captured reference. Reject an unknown `$` binding.
+- Test `meta::expr(args[i])`, `$args[i][j]`, `$table[i]` and whole
+  `$args` and `$Types` substitutions, including `fn($Types) -> void`.
+  Preserve the list through splices, rendering and insertion. An
+  empty list between two arguments must leave both in place. Check
+  both pointer permissions, a literal with explicit context and a
+  capture forwarded through two builders.
+- Inspect `meta::expr` only during execution and check its lifetime and
+  parentheses. A capture of `x + y` gives the text `"(x + y)"` even
+  when the printer writes `use(x + y)`. In a product it must keep
+  `(x + y) * z`. Reject values, arbitrary expressions, early inspection
+  and a call on the represented object in a builder.
+- Test `#std::check(false);` in reached and skipped program paths and
+  `@std::check(false);` in an `if` and a skipped `if1`.
+  Reject a bare check in a program body. Verify the source position
+  and spelling on failure.
+
+**Acceptance for insertion and publication**
+
+- Call `answer<>()` with an inserted local both as `@answer()` and as
+  `answer()`. Neither call introduces a caller local. Each `#` inserts
+  into its own body. Repeat identical compiler calls and check every
+  explicit insertion.
+- Omit generic functions used only in compiler calls. Request one at
+  runtime later and verify its definition. Keep ordinary user definitions
+  even when uncalled and omit unused library definitions.
+- Require `: { … }` exactly when declared, even for empty output.
+  Test repeated and skipped uses, two blocks on separate insertions of
+  one fragment, labels, `break`, `continue`, early return and cleanup.
+  Reject passing a block directly, through a fragment, or through
+  multiple splices. Check nested code and generated insertions.
+- Publish module output around its function, structure or `impl` anchor
+  without retroactive visibility. For `main -> A -> B`, queue `A` from
+  `main` and `B` from `A` at file end. Compiler calls in a later
+  function cannot see output still pending from `A`.
+- Reject module actions in a compiler body. Exercise both outcomes
+  of `meta::for_program()`. Only earlier, visible declarations can
+  supply helpers to compiler calls.
+- Publish once per program definition. Preserve distinct emission sites
+  and iterations. Share identical declarations and reject conflicting
+  duplicates. A second identical module `let1` fails before a second
+  initialization.
+- Preserve mixed spans, including the original positions of captures
+  and caller blocks and the insertion or action position through nested
+  fragments. Keep the original input offsets.
+- Report missing or cyclic compiler dependencies and retroactive changes.
+  Check error text and call origins in both bodies. No error runs on an
+  untaken branch. A selected body failure ends selection. Reject a wrong
+  message count or type and a reached `std::print_line` in the evaluator.
+- Prepare generated HUC1, then check the flattened result independently
+  with the HUC0 frontend. Retained references must resolve there.
+  Standalone HUC0 rejects staging syntax.
+
+**Focused checks for builders.** Keep these cases with the
+[worked examples](huc1/examples/code-builders.huc1).
+
+- Put an unknown binding in a skipped `if1` and an untaken `if`. Diagnose only
+  the ordinary arm. Check a negative identifier ending even in a skipped arm of
+  a generated `if1`. Try a width of 32, 64 and an unsupported width in the
+  `else if1` example.
+- Exercise every [insertion form](huc1/huc1-specification.md#32-code-values-and--insertion).
+  Check `#when(ok): {}` and an independent block after a semicolon.
+  Reject missing colons, an extra semicolon after direct braces, a
+  fragment needing a block in attributes or a module action, and an
+  attachment on an expression call. Run `repeat` for 0, 1 and 4 rounds.
+- Reject duplicate, misplaced or mutable block parameters and a changed
+  requirement in a specialization. Check `#locked(mutex): { … }` around
+  another insertion. Verify cleanup on early return. Check `count_calls`,
+  `Packet` and `square` with both actions, with and without a forward.
+- Test `$item$i`, `.$item` and `.old` on a C field. Reject names completed
+  with code, a type, a captured expression or a negative integer.
+  Reject `old` as a variable name and `.item` as a runtime value.
+  Match `1 2`, `> >`, `>>`, `$body` and a quoted double space in
+  rendering. With an empty fragment in `8/$part/2`, diagnose the second
+  slash. Preserve the separate minuses in `a - - 1i32`.
+- Check signed minima in initializers, cases and enums. Substitute
+  `u8`, `c8` and enum values in `case` clauses. Substitute `8usize` in
+  `u8[$n]` and `[align($n)]` at both pointer widths.
+  Compare exact bits for subnormals, signed zeros, infinities
+  and NaN payloads at both float widths.
+- Quote a literal, a name's string, a file name and a counted view with
+  embedded zeros, dollar signs, escapes and invalid UTF-8. Reject
+  arbitrary pointers. Construct the name `hel` from a three-byte prefix.
+  Reject embedded zeros, empty spellings, `_` and a leading dot.
+- Copy a validated spelling before a temporary dies. Clear the owner.
+  Reject `str()` on a constructed local, direct string construction,
+  `auto` or `mut` on the local and forwarding it. Reject default
+  initialization of a fragment and any special form as a container
+  element or [angle argument](huc1/huc1-specification.md#values-in-angle-brackets).
+- Check `trace` with a literal, an ordinary call and an explicit `@`.
+  In `counters` use a vector of strings, evaluate the view once after
+  filling it and validate each name as the loop runs. Reject early reads.
+- Test direct import, alias, re-export, compiler-only access and omitted
+  import of `std`. Check user C with `#ifdef EOF` before and after
+  importing the library. Lower the printed output independently.
+- Share declarations with equal bindings. Reject equal renderings with
+  different private identities or a binding on only one side. Recheck
+  supplied C views and resolved source positions at every origin.
+- Compose 1,000 and 10,000 fragments and retain a copy halfway. Expect
+  roughly tenfold growth in token visits and storage including references.
+  Render both copies and verify that the shorter one is unchanged.
 
 ### 11.7 HUC1 subset and end-to-end completion gates
 
@@ -2682,8 +2680,8 @@ Every node or emitted range carries an origin chain:
 ```text
 LLVM instruction/debug location
   -> HUC0 range
-  -> HUC1 selected source or generated text
-  -> compile-time call site
+  -> authored token, substituted binding, captured expression or caller block
+  -> insertion or module action and compiler call site
   -> specialization request chain
 ```
 
@@ -2706,12 +2704,12 @@ location. It retains distinct insertion or specialization origins and
 every executed evaluator failure. Standalone lowering checks the text
 with its own settings.
 
-Original and generated text use separate immutable buffers. Insertion changes
-logical parse order, not earlier source offsets. A node can have multiple
-spans, such as a generated loop header with an original body. Imports also
-retain their buffers; record import chains, namespaces, and module insertion
-anchors separately from offsets. Evaluation-mode
-bodies have source origins even when they have no printed HUC0 range.
+Keep original buffers immutable. Fragments retain per-token spans
+through composition. Insertion changes only logical order. A node can
+have several spans, as in a generated loop header with an original
+body. Retain imported buffers. Record import chains, namespaces and
+module anchors separately from offsets. A compiler body has source
+origins even though it has no printed HUC0 range.
 
 Source maps must use stable file IDs based on normalized module paths and
 deterministic generated-buffer identities, not process addresses.
@@ -2778,7 +2776,7 @@ Cover:
 - the stop at the first error;
 - canonical types;
 - overload ranking;
-- phase pattern matching and ordering;
+- specialization pattern matching and ordering;
 - interpreter arithmetic and control flow;
 - source-map composition.
 
@@ -2830,14 +2828,14 @@ Include:
   imported twice in one file;
 - naming a loaded but invisible module, another file's private declaration,
   or a module through an alias declared only in another file;
-- generated text that uses an import alias as a module path, or names a
-  builder's private helper;
+- Reject a generated path relying on an import alias or an unbound
+  spelling naming a private helper in another file.
 - a foreign namespace section that adds an ordinary declaration, or a
   section for a namespace with no visible module;
 - a specialization outside an owning file, a binder before the file's own
   type, and an unresolved clash between two files' specializations;
 - writes that violate `mut`, and stale, inactive, or deallocated accesses in
-  the active compiler state, including after merging imports;
+  the current compiler state, including after merging imports;
 - another file, or a later evaluation, naming a declaration that a deferred
   body generated into its module after that module finished;
 - invalid lifetime operations or leaks during a state's private teardown;
@@ -2845,7 +2843,7 @@ Include:
   namespace;
 - malformed selected code;
 - malformed but skipped code;
-- phase leaks;
+- compiler-only values in program code;
 - relocation from fixed storage;
 - use of an Advanced local or parameter after an unconditional relocation;
 - use after a relocation in one branch, in a short-circuit operand, in a `?:`
@@ -2866,7 +2864,7 @@ Include:
 - attempts to use former address-taking or `std::` intrinsic spellings;
 - `ptr_as` with incorrect arity or a pair outside the raw-pointer, plain
   function and `usize` conversions of HUC0 specification section 5.5;
-- zero or invalid array counts, layout overflow, recursive inline layout,
+- zero or invalid array counts, layout overflow, recursive layout by value,
   literal count/type mismatches, and unsupported element copying;
 - the errors of the result local (section 13.10);
 - `[noinit]` on a fixed field or global, beside a declaration initializer,
@@ -2884,35 +2882,50 @@ Include:
   direct Advanced `drop` requires a whole Active place (section 13.9).
 - attempted custom move or relocation hooks;
 - constructor obligation failures;
-- ambiguous partial specialization;
+- Check ambiguous partial specializations, including an overlap
+  between a repeated binder and a list pattern.
+- Reject a second or misplaced list binder, a non-final list parameter,
+  a value in a parameter type list, conflicting lengths or element
+  types and a capture with a different pointer permission. Reject
+  `<><>` with leading binders and `<Rest, T>` with a non-final list.
+- [err-list-use](huc1/diagnostics.md#err-list-use) for `Types*[i]`,
+  `mut<args>` and `return args;`, [err-list-index](huc1/diagnostics.md#err-list-index)
+  for a negative or past-end index. Reject `<Rest*>` in a pattern,
+  `read(null)` without a pointee type, a read-only destination in
+  `unpack` and a forwarded list with too few entries for the target.
+- Reject an index read from a program variable, `args_00` and a
+  local or inserted declaration named `args_0`. Move an owner via
+  `args[0]`, then try to move it via `args_0`. Verify the same cases
+  are skipped in an unselected arm, a zero-iteration `for1` and
+  an unrequested family body.
 - declaration-level specialization conditions;
 - a reached `meta::error`, including in a selected specialization with an
   otherwise valid primary fallback;
-- zero or multiple residual declarations from generic `let`, or an inner
+- zero or multiple program declarations from generic `let`, or an inner
   declaration with a missing or different name;
-- generic `let` outer attributes or binding `mut`, even on an unrequested
+- generic `let` outer attributes or `mut` on the name, even on an unrequested
   family; reject these headers without evaluating their attribute expressions;
 - direct-form generic variables without a selection block, or a selection
   block without an angle header;
 - duplicate attributes on an inner `let`, including equal arguments, and
   `#` insertion in a generic variable's selection body or inner attribute list;
-- compile-time undefined behavior: null, dangling, out-of-bounds,
-  uninitialized, and inactive-slot access, and destroying an inactive slot;
-  constructing over a live value is valid and must not be rejected for that;
+- Invalid compiler operations include null, dangling or out-of-bounds
+  access, reading unwritten data and using or destroying an empty
+  slot. Construction over a live value remains valid.
 - compile-time pointer-to-integer conversion, ordering of unrelated pointers,
   and viewing an object of another type through `u8*` or `c8*`;
-- an ordinary function naming `let1 mut` storage during evaluation;
+- a non-generic function naming `let1 mut` storage during evaluation;
 - a reached foreign call or runtime-storage access during evaluation;
 - source positions: an argument to one of the four intrinsics, its address,
   an assignment to it, its use as an array count or attribute argument in
   HUC0, and a function declared with one of the names; `staged_file()` or
   `staged_line()` reached in a `let1` initializer, an `if1` condition, an
   `@` operand, a binder default, an attribute argument, or an array count; a
-  compiler call that reaches one, including `#builder(where_staged());`
-  where the body of `where_staged` returns `staged_line()`; an explicit
-  `@staged_line()` in an argument; one generated helper inserted from two
-  lines that reads `source_line()`, directly and through nested insertion,
-  whichever insertion comes first;
+  compiler call that reaches one, including `#builder(@where_staged());`
+  where `where_staged` returns `staged_line()`. Reject an explicit
+  `@staged_line()` in an argument. Reject sharing a helper that reads
+  different `source_line()` values at two sites, directly or through
+  nested insertion, in either order.
 - `meta::deallocate` with the wrong pointer, type or count or a live Advanced value,
   allocations leaked at the end of a top-level evaluation, and a retained
   runtime call to either allocation operation;
@@ -2946,7 +2959,7 @@ Include:
   [err-fallthrough](huc0/diagnostics.md#err-fallthrough).
 - resource-limit exhaustion;
 - numbered syntax emitted into HUC0.
-- invalid C-linkage structures, arrays, and phase types,
+- invalid C-linkage structures, arrays, and compiler-only types,
   opaque handles, variadics, or `never` parameters.
 
 #### Labels, switches and enums
@@ -2972,8 +2985,8 @@ default warning set unchanged.
   and a jump past a binding still in scope at the target, including
   fixed `[noinit]` and `[result]` locals. Check a moved owner on a
   back edge. Jump back across active, dropped, moved and uninitialized
-  locals. Only active values receive cleanup and a `[noinit]` declaration
-  starts Inactive again.
+  locals. Check which cleanups run on each path. A `[noinit]`
+  declaration starts `Inactive` again.
 - Check [labeled loop exits](huc0/huc0-specification.md#733-labeled-loop-exits).
   Accept both forms with and without a name, also from switch arms.
   Reject `break label rows;` and `continue label rows;`. Require
@@ -2997,7 +3010,7 @@ default warning set unchanged.
   `continue` and an update counter in authored and inserted code,
   including an authored exit in a generated loop. Keep the insertion
   origin on a failing exit. A discarded `if1` supplies no label.
-  Reject a label on a phase loop. Compare cleanup order in both modes.
+  Reject a label on a compile-time loop. Compare cleanup order in both bodies.
 - Reject missing cases, an empty case list, a global as a case value,
   a case of a different enum, duplicates after conversion, a C-style
   colon, a nonfinal `else` or a second `else`. Check duplicates within
@@ -3051,7 +3064,7 @@ text printed after
   in the evaluator and the reparsed program. Repeat for `f64`.
   Include quiet and signaling NaNs. Copies, unary `+` and same-type
   floating casts preserve all bits. Unary `-` flips only the sign.
-  Verify exact printing and distinct phase keys for the two zeros
+  Verify exact printing and distinct specialization keys for the two zeros
   and for different NaN payloads.
 - **Arithmetic NaNs.** In compiler execution require
   `bit_as<u32>(0.0f32 / 0.0f32)` to give `0x7fc00000u32` and the
@@ -3119,8 +3132,8 @@ errors and the meaning of each valid program must stay the same.
   destructors. Compare a missing whole child with a missing part of a
   surviving child. Keep disjoint siblings usable.
 - [Lifetime evidence](../tests/negative/empty-slots.huc0) covers
-  fixed pointer copies, jumps, opaque repairs and guarded cleanup.
-  A flag write cannot restore the lifetime. Test a dead repair behind
+  copies of pointers in fixed bindings, jumps, opaque repairs and guarded
+  cleanup. A flag write cannot restore the lifetime. Test a dead repair behind
   `if (false)` and a cancelled cleanup behind `if (true)`.
 - [Changed addresses](../tests/unit/Lifetimes.cpp) cover stores, calls
   and loops. A change can invalidate a match. A saved copy keeps the old
@@ -3149,7 +3162,7 @@ errors and the meaning of each valid program must stay the same.
   Run a dynamic case in the evaluator and check its stack.
 - Prepare the `renew` example from HUC1 specification section 5.8
   for Basic, relocatable Advanced and non-relocatable types. Check
-  discarded phase branches, separate generation sites, preservation
+  discarded `if1` arms, separate generation sites, preservation
   of all markers and the same lifetime checks on printed text.
   Report an executed invalid cleanup even when static evidence was
   insufficient.
@@ -3180,9 +3193,17 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - evaluated-path-only cleanup for short-circuit operands and `?:` arms;
 - return-result binding before temporary cleanup, followed by local and
   parameter cleanup, with no cleanup of the value transferred to the caller;
+- Run [variadics.huc1](huc1/examples/variadics.huc1) through
+  translation and the standalone HUC0 driver. Check zero-argument
+  callbacks, ordinary fieldwise initialization and skipped captures.
+  Check that `#collect(.p, Pin(42));` builds the self-pointer in
+  place and reject `pack(Pin(42))` for `[norelocate]`.
+  Repeat a list of values and a list of calls to count side effects.
+  Check [string pieces](huc1/use-cases-and-examples.md#78-variadic-builders)
+  with embedded zeros, a temporary owner and a later reallocation.
 - constructors and field initialization order;
 - raw-pointer observation and Advanced-value consumption;
-- raw inline storage starting with no live elements, partial initialization,
+- a byte array starting with no live elements, partial initialization,
   Advanced pop, Basic copying and live-slot reuse, clear, and container relocation;
 - one-slot optional storage without any default construction of its payload;
 - optional Basic source destruction and reuse without that extra operation;
@@ -3197,7 +3218,7 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   Repeat `usize`, `isize` and `c8` on the first target with 32-bit pointers
   or an unsigned C `char`;
 - target query results matching LLVM data layout, including cross targets;
-- slot addresses for inline, pointer, and fixed storage;
+- addresses of value and pointer slots, including fixed bindings;
 - slot-address round trips and byte access without extra ownership operations;
 - conditional relocations;
 - Basic-value binding and assignment;
@@ -3230,7 +3251,7 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - bitwise relocation and whole-source deactivation;
 - Basic self-assignment, `old` and explicit preparation for self-copying.
   Reject tracked self-assignment and the same operation through a
-  fixed pointer to an Advanced value,
+  fixed pointer binding to an Advanced value,
 - relocation of nested Advanced aggregates with exactly-once destination
   cleanup and no inactive-source cleanup;
 - extraction from manually managed slots with initialized-range bookkeeping,
@@ -3241,13 +3262,14 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   branches, loops, inherited fields, replacement and reverse cleanup.
   Count the actual drops on each path. Repair indirect extractions
   with `init_at` or adjust the container's initialized range.
-- Basic `take` from fixed values, raw pointers, structures without a default
-  constructor, bit-fields, and packed fields, with no source mutation;
+- Basic `take` from fixed values, raw pointers, structures without
+  a default `init`, bit-fields and packed fields. The source stays
+  unchanged.
 - Advanced `take` default construction at the source address, single operand
   evaluation, unchanged source cleanup, and exactly-once result cleanup;
 - `destination = take source` with separate slots, and discarded
   `take` results, tested at `-O0` and with optimization; an Advanced
-  self-take assignment is an error for both a local and a fixed pointer,
+  self-take assignment is an error for both a local and a fixed pointer binding,
 - single evaluation and pointer-before-initializer ordering for `init_at`;
 - both `init_at` orders, `old` operands first, no old cleanup, no
   result pointer, and no enclosing-lifetime end. A large Basic copy
@@ -3282,7 +3304,7 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   and manually cleaning a value constructed in a root tracked as Inactive;
 - user `drop` and reverse field cleanup;
 - module imports;
-- the same ordinary functions producing equal results through `@` and at run
+- the same functions producing equal results through `@` and at run
   time, covering structures, methods, pointers, raw storage, and strict IEEE
   floating point;
 - the [widening example](huc0/huc0-specification.md#521-contextual-numeric-literals)
@@ -3296,16 +3318,18 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
   HUC0, also with inlining and as initializers of fixed globals; the written
   and the staged position after staging, for ordinary code, two
   specializations of one generic, an imported HUC1 module, a wrapped block,
-  an expression argument, and a check builder that reports the line of its
+  a captured argument and a check builder that reports the line of its
   `#`, also through two levels of builders and a module action;
-- the source pair in a `let1` initializer, in an `if1` condition, and joined
-  to compile-time text; `count + staged_line()` captured, forwarded, and
-  inserted twice, giving two lines; a shared helper with a nested
-  `staged_line()` call, printed once with one line;
+- Exercise both source queries in a `let1` initializer and an `if1`
+  condition. Substitute a builder's line as a typed number. Capture,
+  forward and insert `count + staged_line()` twice with distinct lines.
+  Print a shared helper's nested `staged_line()` once.
 - staged calls as arguments: `#builder(staged_line());`,
   `#builder(staged_file());`, and
   `#builder(false && (staged_line() != 0u32));` are captured and printed as
-  written, like `count + staged_line()`;
+  written, like `count + staged_line()`. Keep `#builder(where_staged());`
+  unevaluated. Reject an explicit `@where_staged()` if it reads the
+  staged position, also inside a capture.
 - source positions that are never read:
   `let1 quiet: bool = false && (staged_line() != 0u32);` gives `false` with
   no error, and a helper inserted from two lines is still shared when its
@@ -3369,7 +3393,7 @@ Verify LLVM IR, compile to objects, link, and test the implemented subset:
 - For [generated labels](huc1/huc1-specification.md#582-labels-after-preparation)
   run `twice`, then check both declaration conflicts and their origins.
   Test jumps over inserted bindings, labels discarded by `if1`,
-  two prefixes produced by insertion and nested wrappers. A phase
+  two prefixes produced by insertion and nested wrappers. A compile-time
   loop supplies no ordinary loop target.
 
 **Base conversion during replacement.** Run the
@@ -3427,7 +3451,7 @@ Fuzz:
 - HUC0 parser;
 - HUC1 delimiter scanner;
 - selected-body parser;
-- phase interpreter inputs;
+- interpreter inputs;
 - specialization pattern matcher.
 
 Compile the same input repeatedly with different allocator and hash seeds and
@@ -3475,12 +3499,12 @@ Compile and run each positive case at unoptimized and optimized settings.
   `init` of the new `src`. Use a `drop` that changes a separate source. The
   destination then receives the changed value. With the two statements of
   HUC0 specification section 6.6.1 it receives the original. Check the address
-  that the default constructor sees, and that each place expression runs once.
+  that the default `init` sees, and that each place expression runs once.
 - Unoptimized MIR for `*p = take *q` with separate slots has one relocation
   straight into `*p`, no other `T`, and no branch on the two addresses. Compile
   the cases with equal or overlapping slots, and do not run them.
 - The owning list of HUC0 specification section 6.6.1. Reject the
-  one-line form when a fixed pointer proves the read after destruction.
+  one-line form when a fixed pointer binding proves the read after destruction.
   The two-statement form frees exactly the first node.
 - `return take *p`, a by-value argument, a selected arm of `?:`, an array
   element, and `init_at(pointer, take *p)` over live storage, which runs
@@ -3519,7 +3543,7 @@ Compile and run each positive case at unoptimized and optimized settings.
   `[base]` structure; a method that is not virtual. Unoptimized IR has a direct
   call and no load from the table.
 - The base entry: a constructor expression, a call result, and an existing
-  value as the first entry; no base entry, with a base that has a zero-argument
+  value as the first entry; no base entry, with a base that has a default
   `init`; an abstract base. The constructor of the base sees the address of the
   object.
 - The base part through `as<mut Base*>(&object)`, and through a saved pointer
@@ -3570,7 +3594,7 @@ Compile and run each positive case at unoptimized and optimized settings.
   named structure; `object.Type::field`; an owned receiver on a derived object.
 - Required errors for the base entry: an entry with no name that is not first;
   a base entry in a structure with no base; an expression of another type; no
-  base entry when the base has no zero-argument `init`; an expression that is
+  base entry when the base has no default `init`; an expression that is
   not a constructor expression, for an abstract base.
 - Required errors for the removed member, in a structure that declares no
   member named `base`: `object.base`, `pointer->base`, `self.base.method()`,
@@ -3627,21 +3651,21 @@ Compile and run each positive case at unoptimized and optimized settings.
 **Staging.** These tests cover HUC1 specification section 5.12 and the
 base-naming rules of HUC1 specification section 5.11:
 
-- A deferred helper that is only named and called in the compiler is not
-  printed. A helper that returns `meta::Code` is stored in a function value
-  and called through it.
+- Store a free function in a function value and call it in the
+  compiler. A deferred helper used only this way needs no program body.
+  Reject a builder as a function value or angle argument.
 - A function value that enters the program requests its function: the printed
   HUC0 holds the definition, and it lowers.
 - A compiler value made with `ptr_as` to another function type prints with the
   cast. The printed HUC0 lowers, and the call reaches the function.
-- A C function as a phase argument of another module's family: accepted when
+- A C function as an angle argument of another module's family: accepted when
   that module declares the same function; an error when it declares none, or
   one with another link name; an error for a `static` function whose name
   would be printed in that module's section. A `static` function passed to
   another module's compile-time helper that only compares it with null and
   returns a `bool` is accepted, and no name is printed. A HUC wrapper is
   accepted in each case.
-- A binder that holds an ordinary function prints a direct call. A virtual
+- A binder that holds a free function prints a direct call. A virtual
   binder holding a method named through a `[base]` structure prints a
   dispatched call, and the call reaches the override. Pass the same name to a
   plain binder: its call on the same receiver reaches the named structure's
@@ -3661,7 +3685,7 @@ base-naming rules of HUC1 specification section 5.11:
   name, with no helper binding and no wrapper. The same form initializes a
   printed global.
 - For plain and virtual binders, accept null as a value. Reject a substituted
-  null callee, even under an ordinary `if`; accept the `if1` guard in
+  null callee, even under an `if`; accept the `if1` guard in
   HUC1 specification section 5.12.3 and print no call. A nullable runtime
   parameter remains callable without an inserted check.
 - A call that names its structure, with a specialization and with a binder as
@@ -3722,7 +3746,7 @@ base-naming rules of HUC1 specification section 5.11:
 - Required errors: a family name alone as a value; `ptr_as<usize>` on a
   function value in the compiler; a call through a null function value in the
   compiler; a call in the compiler through a type that differs in more than
-  pointers; a value of a compiler-only function type that enters the program.
+  pointers. Reject the special builder forms in function types.
 
 ### 13.7 Globals and type deduction
 
@@ -3746,9 +3770,8 @@ positive case at unoptimized and optimized settings.
   optimizer turns the global into data.
 - A global built through a fieldwise init in an Advanced structure: a
   runtime initializer.
-- A global whose structure has a field of a type with an ordinary `init`
-  with no arguments: a runtime initializer, also when nothing names that
-  `init`.
+- A field that calls a default `init` with a body makes the enclosing
+  global's initializer a runtime initializer, even when that call is implicit.
 - In a build with no `main`: a global of a Basic structure with a
   fieldwise init is accepted.
 - A mutable global array of integers with no initializer gives zero
@@ -3789,7 +3812,7 @@ positive case at unoptimized and optimized settings.
 - In a build with no `main`: a global with a runtime initializer, and an
   Advanced global.
 - In a build with no `main`: `let value: Outer = Outer();` where a field
-  of `Outer` has a type with an ordinary `init`, and a global initialized
+  of `Outer` has a type with a non-fieldwise `init`, and a global initialized
   with `*(&earlier)`.
 - In a build with no `main`: a global of a Basic structure whose `init` is
   the long form of a fieldwise one, at every optimization level. The
@@ -3872,13 +3895,12 @@ for invalid operations without executing them.
   and check one concrete symbol per specialization. Repeat the
   typed overflow, `pick` and `pair` cases after substitution. Check
   the request site and one warning per site in a combined build.
-  Test an untaken ordinary path and a discarded phase arm separately.
+  Test an untaken ordinary path and a discarded `if1` arm separately.
 
 **Undefined operations.** Use `x` and `y` from
 HUC0 specification section 2.2.3 and
-[`Kind`](huc0/huc0-specification.md#411-closed-enums). Let ordinary
-functions `next_byte`, `next_kind` and `next_ptr` return `u8`, `Kind`
-and `mut i32*` respectively. Compile each case separately.
+[`Kind`](huc0/huc0-specification.md#411-closed-enums). Let functions `next_byte`, `next_kind` and `next_ptr` return `u8`,
+`Kind` and `mut i32*` respectively. Compile each case separately.
 
 ```huc
 let mut a: i32[3];
@@ -3960,11 +3982,18 @@ uses an existing C declaration and needs no native thread attribute.
 - `mut?` in a function with no angle list is rejected, with the hint
   to add `<>`. With `<>`, a function that is never called prints nothing
   and reports no error from its body.
-- The `pick` calls of HUC1 specification section 5.13.4: the fixed
-  receiver is accepted, and the
-  writable receiver with a read-only argument is rejected.
+- For the `pick` method in HUC1 specification section 5.13.4,
+  accept a fixed receiver with a writable argument. Reject a
+  writable receiver with a read-only argument.
 - `mut<self>` and `mut<meta::is_writable(self)>` in the same place
   accept and reject the same calls.
+- Compare `mut<args[i]>` with `mut<meta::is_writable(args[i])>`.
+  Check both permissions, a skipped index, an out-of-range index
+  and a capture whose side effect must never run for this query.
+  Keep `mut<flags[i]>` working for a compiler array of booleans.
+- Match `mut<args_0>` in a forward to `mut<items[0]>` in its
+  definition. Reject a different index. Check a dependent index
+  before any concrete list exists without evaluating it.
 - The `store` call of HUC1 specification section 5.13.4 is rejected; the
   same call with a
   writable `p` is accepted.
@@ -3972,8 +4001,8 @@ uses an existing C declaration and needs no native thread attribute.
   four pairs of arguments.
 - An untyped `null` at the `mut?` position picks the read-only
   version; with no other source for the pointee type it is rejected.
-- A captured expression at a position that follows, with another
-  permission than the chosen one, is rejected in a compiler call.
+- Reject a builder capture whose permission differs from the selected
+  permission. Check `meta::is_writable` on a captured pointer.
 - Storing the result of a writable call in a read-only pointer still runs
   the writable version; `as<Robot*>(...)` on the input runs the read-only
   one. A body with `if1 (meta::is_writable(...))` shows the difference.
@@ -3988,9 +4017,15 @@ uses an existing C declaration and needs no native thread attribute.
 - A forward declaration and a definition with other parameter names
   agree; a definition that moves `mut?` to another parameter is
   rejected.
-- The name as a value: with a read-only and with a writable function type
-  it gives that version; with `auto`, or with a type that fits neither,
-  it is rejected.
+- For a function value with a remaining `mut?` parameter or receiver,
+  select both versions by type. Reject `auto` and a type that fits
+  neither. In [the list examples](huc1/huc1-specification.md#5136-the-name-as-a-function-value),
+  accept `let f: auto = scan<>;`. Compare its key with `scan<>()`.
+  Reject `scan_after<>` without context and reject a destination
+  trying to supply an entry for `scan<>`.
+- Deduce `Signal<u32>` in `signal(on_tick<>)`. Also check `scan<>`
+  as an `auto` angle argument and through a family binder. No body
+  is needed to determine the function type.
 - A message about a failed call names the function without any extra
   argument.
 - `mut?` on a virtual method is rejected. `export` on such a
@@ -4035,13 +4070,13 @@ uses an existing C declaration and needs no native thread attribute.
 - `type_of(make<@next_count()>())`, where `next_count` adds one to a
   `let1` counter: the counter rises by exactly one, the type uses the
   returned count, and `make` neither runs nor is printed.
-- `@report(size_of<type_of(x)>())` with a runtime local `x`: `report` gets
-  a value binding.
+- With a program local `x`, `@report(size_of<type_of(x)>())` passes
+  a `usize` value to `report`.
 - `type_of` in a parameter type, a result type, a field, or a
   specialization pattern is rejected.
 - `null` and an overloaded name are rejected.
-- An expression-bound parameter gives its represented type.
-- Use as a phase argument and as an array element type.
+- A capture gives the type of its operand. A name or block has no such type.
+- Use as an angle argument and as an array element type.
 
 ### 13.8 Fieldwise inits and copies
 
@@ -4135,7 +4170,7 @@ through a fieldwise init are in section 13.7.
   No `init` runs, and no declaration initializer runs again.
 - A field of a `[norelocate]` type is copied in place. A `[noinit]` byte
   array that was written only in part is copied.
-- Each level of a virtual hierarchy sets its hidden pointer, and a virtual
+- Each level of a virtual hierarchy sets its table pointer, and a virtual
   call on the copy reaches the right method.
 - A fieldwise copy that stands above the fields copies every one of them.
 - Beside a `drop`: each of the two objects is destroyed once.
@@ -4161,7 +4196,7 @@ through a fieldwise init are in section 13.7.
   does not declare one. The message names the field or the base part.
 - A fieldwise copy in a structure marked `[nocopy]`, and a `copy` with a
   body there.
-- A fieldwise copy with a body, inline or in an `impl`.
+- A fieldwise copy with a body, in the structure or in an `impl`.
 - A `copy` expression on an abstract type, also when that type declares a
   fieldwise copy.
 
@@ -4232,7 +4267,7 @@ through a fieldwise init are in section 13.7.
   matched, and their transfers are checked, for each specialization. The
   init prints whole in the structure, with no part in an `impl`. A global
   of a Basic specialization is data.
-- The same init written in its long form stays an ordinary init in the
+- The same init written in its long form stays an `init` with a body in the
   printed file, a specialization splits it, and the global has a runtime
   initializer.
 - Layout: an init that fits on one line prints on one line. An init with
@@ -4277,7 +4312,7 @@ and HUC0 specification section 7.7.
 
 - A `[noinit]` Advanced local that is assigned in each arm of an `if`: one
   construction, and no destruction before it. The same for a type with no
-  zero-argument `init`, and for a `[norelocate]` type.
+  default `init`, and for a `[norelocate]` type.
 - A `[noinit]` local that only some paths build: it is cleaned up exactly
   when it was built. A `return` before the first assignment runs no cleanup
   for it.
@@ -4311,7 +4346,7 @@ and HUC0 specification section 7.7.
   leaves the field alone, and one with a parameter for it, which builds
   it; a virtual Basic structure built with `init_at`; a derived
   structure with a Basic `[noinit]` field of a type that has no
-  zero-argument `init`, whose fieldwise init with the receiver alone is
+  default `init`, whose fieldwise init with the receiver alone is
   still valid.
 - An enclosing structure follows the ordinary rules: with
   `let link: Link = Link("pipe");` its fieldwise init with the receiver
@@ -4325,10 +4360,10 @@ and HUC0 specification section 7.7.
 - A Basic virtual local that starts `[noinit]`, is assigned on one branch,
   and is assigned again after the join: a virtual call then reaches the
   right method on both paths, and no flag is kept at run time.
-- A `[noinit]` global: a Basic structure with an ordinary `init`, with no
+- A `[noinit]` global: a Basic structure whose `init` has a body, with no
   startup code, also in a build with no `main`; an Advanced global built in
-  `main` with `init_at` and destroyed once, in its turn, after `main`
-  returns; a later global's initializer that builds it.
+  `main` with `init_at` and destroyed once, in its turn, after `main` returns;
+  a later global's initializer that builds it.
 - A local that is declared before another one and built after it is still
   destroyed in the turn of its declaration.
 - In a checking mode, after `x.[active] = false;` on a live object, a read
@@ -4367,7 +4402,7 @@ The HUC1 evaluator reports each of these when it executes one.
 - A structure that declares no `init` has no init at all: a constructor
   call, a local with no initializer, and `take` are errors. In a structure
   with `let mut link: Link;`, a fieldwise init with the receiver alone is
-  an error, because `Link` has no zero-argument `init`.
+  an error, because `Link` has no default `init`.
 - In HUC1, a structure with an Advanced `[noinit]` field and no written
   `init` gets no init added, so the same three uses are errors. The same
   for a field of the nested array type `File[2][3]`. A structure with
@@ -4411,7 +4446,7 @@ optional checking build, not in native tests expecting a particular UB result.
 - Return an unmarked relocatable Advanced record with an integer field
   holding 1. During cleanup, store 2 through a pointer saved from that
   field. The caller receives 1.
-- Compare inline construction with a factory feeding `init_at`. For the
+- Compare construction in place with a factory feeding `init_at`. For the
   direct constructor the addresses compare equal; for a relocatable factory
   result accept either answer. A non-relocatable factory result compares equal.
 - For `table = rebuild(old &table);` merely passing the pointer is valid.
@@ -4460,7 +4495,7 @@ optional checking build, not in native tests expecting a particular UB result.
   Such a field has a Basic type, so the value is copied in, with the mark
   and without it (HUC0 specification section 4.9.5).
 
-**Native ABI checks on x86-64 Linux.** Inspect
+**HUC0 ABI checks on x86-64 Linux.** Inspect
 [definitions and calls](../tests/unit/CodeGen.cpp) for the destination
 in the first argument position, before any receiver. Check the same
 three-word record on both sides of the [C boundary](../tests/abi/boundary.huc0).
@@ -4524,7 +4559,7 @@ after return binding must leave the caller's block unchanged.
 - A register-eligible value with unwritten scalar data survives handover;
   reading its written part works. Report handing over an unbuilt HUC field,
   an extracted field not rebuilt, or an Advanced owner with a live
-  non-relocatable payload in inline bytes. Test arguments and marked returns,
+  non-relocatable payload in a byte array. Test arguments and marked returns,
   even when no byte would physically move. Rebuilding the field first works.
 - A comparison with an outside address may skip a bad access. The evaluator
   chooses separate objects, does not report the skipped access, and reports
@@ -4569,7 +4604,7 @@ in the evaluator separately with warnings disabled.
 
 - Check matching forwards, pointer use before completion, maximum
   size rounded to alignment, layout overflow and zero offsets.
-  Reject kind mismatch, inline recursion, an empty body, duplicate
+  Reject kind mismatch, recursion by value, an empty body, duplicate
   names, member initializers or attributes, and a union in a
   `callconv(c)` signature even through a typed pointer or alias.
 - Reverse member order with an integer, a closed enum without zero,
@@ -4585,7 +4620,7 @@ in the evaluator separately with warnings disabled.
 - Copy a live integer, replace the source and read the original
   integer from the copy. Repeat inside arrays, structures and
   unions. Switching members ends the whole prior lifetime.
-  Distinguish a read of an inactive member from an unwritten
+  Distinguish a read of a member outside its lifetime from an unwritten
   element after restarting an array. Reject an executed store
   through an unbuilt structure in the evaluator.
 - Return the owning `Value` and observe one destruction. Pass an
@@ -4687,21 +4722,21 @@ documentation checker. Positive smoke sources live in
   assignment, construction, `init_at`, `drop_at` and all three layout
   queries. Expect [err-incomplete-type](huc0/diagnostics.md#err-incomplete-type)
   even if a definition follows. Keep the recursive layout diagnostic
-  for inline self fields and arrays.
+  for fields of the enclosing type and arrays.
 - Accept `fn(A) -> void` before and after an abstract `A`. Reject a call
   through it and a definition taking `A` by value. Allow a fieldwise copy
   declaration for the abstract base.
 - Check `Box(1).shifted(3).bits == 8` with a global `k`. Cover a constructor,
   copy, drop and virtual method using later members. Reject a later field
-  as an inline entry target or fieldwise parameter, including after
-  staging. Allow an early forward with its body in `impl`.
+  as an initializer target in the structure or fieldwise parameter, including
+  after staging. Allow an early forward with its body in `impl`.
 - Write each expression as a field default and as an entry, and expect the
   same result. Cover the size of the enclosing type, a later member, a
   field of the base part, `&self`, a virtual call, a conversion to a base
   pointer, and a name declared below the structure.
 - In a fieldwise init, let a default read a field with a parameter that is
-  declared below it. Run the defaults of an ordinary init, inline and in an
-  `impl`, in field order with its entries.
+  declared below it. Run the defaults of an `init` with a body, in the
+  structure and in an `impl`, in field order with its entries.
 - Take three levels of structures. Test each pair of pointer parameters of
   an init, with and without `mut`, alone and beside an `i32` or `i64`
   parameter. Strict C++ gives the expected results. A bare `null` is
@@ -4735,7 +4770,7 @@ documentation checker. Positive smoke sources live in
   dropping either attribute even without a query. Omit both from printed
   forwards. A queried type must complete. An early-answer error must not
   suggest `[nocopy]` on an abstract base with a fieldwise copy.
-- Copy `Json` and call its inline `first_key`. With a noncopyable field
+- Copy `Json` and call its `first_key`. With a noncopyable field
   expect `Entry.value → Json.file → File`. Test the repair with `[nocopy]`
   and the independent case `Vector<Entry<File, Json>>` without it.
 - In [`Tree<T>`](huc1/declarations-and-preparation.md#53-requests-during-preparation)
@@ -4776,29 +4811,29 @@ names a `let1` of its structure.
 - Request `bytes<Item>()` above `Item`'s definition, also with a full
   specialization. Reject `@bytes<Item>()` at that point. Test a field
   default using the queued helper. Reject a compile-time item executing
-  its own structure's inline method. Check mutually recursive functions
+  a method defined in its own structure. Check mutually recursive functions
   and a shared specialization requested from two files.
 - Select a specialization without emitting it through `type_of(f<1>())`,
   `@f<2>()` or a function value kept in the compiler. Test a compiler-only
   generic structure and an unused `push` for a noncopyable node. In
   `Arena<Node>` with `drop`, ask copyability in a `let1` after the `impl`
   and before `count`. Expect false, one type preparation, no queued body
-  until runtime demand, then one `drop` and one `size` body.
-- Call `self.children.push(Node(1, Vector<Node>()))` in an inline method.
-  Check that `reserve` sees `is_basic<Node>()` as false. Put an inline
-  `make<>` at file end. Use `meta::module_before` to place a `Pair`
-  holding two nodes between `Node` and its `impl`.
+  until the program needs it, then one `drop` and one `size` body.
+- Call `self.children.push(Node(1, Vector<Node>()))` in a method defined in the
+  structure. Check that `reserve` sees `is_basic<Node>()` as false. Put a
+  `make<>` defined in the structure at file end. Use `meta::module_before` to
+  place a `Pair` holding two nodes between `Node` and its `impl`.
 - Use a builder for `noinline`. Request the same generic twice above its
   definition through a forward and once below. The builder runs once
   with the body. With all requests below, it runs at the first request.
-- Change a `let1 mut` below a runtime request. The body sees the last
+- Change a `let1 mut` below a request from the program. The body sees the last
   source value. Two queued bodies incrementing a counter from zero get
   1 and 2 locally or 1 each for late requests from another file.
   Define two virtual methods in reverse order and check `@next_id()`
   follows declaration order. A later `let1` runs before a queued body.
 - Keep `Opaque` undefined. A `Handle<Opaque>` drop may pass its pointer to
   a release function. With `size_of<T>()` in the drop accept a pointer
-  alone and name the first runtime use needing the definition on failure.
+  alone and name the first use in the program needing the definition on failure.
   For an error in `grow` reached through `add` show the calls from the
   inside out. Adding a direct request for `grow` below `add` in the
   caller queues it first. Check the second of two `@` invocations can
@@ -4833,23 +4868,23 @@ names a `let1` of its structure.
   - mutual recursion through a forward declaration;
   - an overload declared after a call, ignored by both HUC1 and printed
     HUC0;
-  - an inline method reading a later field and the
+  - a method defined in the structure reading a later field and the
     [offset query](#bit-reinterpretation-and-field-offsets)
     at the same position, both accepted.
-  - a generic body calling a function declared below it but above its point
-    of call, rejected, with a note on the later declaration;
+  - a generic body calling a function declared below it but above its request
+    site, rejected, with a note on the later declaration;
   - a better overload declared below a generic, ignored, also when
     `#meta::local` inserts the call;
   - a local inserted by `#meta::local` in a generic body, used later in
     that body;
   - a method of a type argument and a specialization, each declared below a
-    generic but above its point of call, found;
+    generic but above its request site, found;
   - a local generic variable naming a local declared after its family,
-    rejected, and one reading an earlier `let1 mut` at its point of call;
+    rejected, and one reading an earlier `let1 mut` at its request site;
   - a compile-time call to a forward-declared function before its
     definition;
 - Accept repeated matching module-level function forwards. Repeat
-  `callconv` and, for eligible ordinary functions, `export`. Reject
+  `callconv` and, for eligible functions, `export`. Reject
   mismatched signatures, disallowed attributes, missing definitions
   and direct calls to a `gpu_kernel`.
 - Accept forward declarations of generic functions and structures,
@@ -4857,23 +4892,20 @@ names a `let1` of its structure.
   definition. Accept runtime calls there and reject compiler execution.
   Reject mismatched headers, missing definitions, binder defaults after
   the first declaration and `export` on a generic family.
-- direct module code: `meta::module` and `meta::module_before`
-  called from an `@` item and an `@` statement, with text that a builder
-  returns, each placed for its generation site; `meta::emitting()`,
-  true at those sites and false inside the builder; a body that guards its
-  actions with `if1 (meta::emitting())`, also called at compile time;
-  and, rejected, an action in evaluation mode: inside a builder, and in a
-  body prepared for a compile-time call;
+- Publish from `#meta::module` and `#meta::module_before` at their
+  insertion sites. Check `meta::for_program()` there and in the builder.
+  Guard program-only work in a function used for compiler calls too.
+  Reject publication in a compiler body. Constructing or rendering a
+  fragment containing an action must publish nothing.
 - module code from the compile-time items of a generic structure and of its
   generic `impl`, first needed inside a function. Expect `module_before`
   output above the printed structure and `module` output below it, both above
   that function, and once for two requests. Repeat with a compiler query as
   the first request;
-- generated text: module code containing a generic family, `if1`, `let1`,
-  and a call that generates more module code, processed when it is
-  published; local code containing `if1` and `#`; a generated family body
-  whose `if1` runs when it is prepared; and text that generates itself
-  again, stopped by a limit;
+- Process generated families, `if1`, `let1` and nested module actions
+  when published. Check local compile-time control flow and nested `#`. Open a
+  generated family body only on request. Stop a fragment that generates
+  itself repeatedly at the resource limit.
 - `meta::module_before`: a helper placed above a function and called
   by it, also from a generic body; a forward declaration placed above with
   its definition after; a structure definition with methods placed above;
@@ -4921,16 +4953,15 @@ names a `let1` of its structure.
   pointer to it, saved in a module-level `let1` and used after the brace,
   rejected; and a deferred function in a module-scope `for1` that names
   the loop's header `let1`, rejected;
-- borrowed receivers: methods with `&self` and `&mut self`, inline and in
-  an `impl`, including `init`, `copy`, and `drop`; `self.x`, `self.f()`,
-  `&self`, and `copy self`; a write through `&mut self`, accepted, and
-  through `&self`, rejected; `*self.target = 5` through a `mut i32*` field
-  in an `&self` method, accepted; a field moved out of `&mut self` and
-  refilled; a bare name that matches both a field and a module-level name,
-  finding the module-level one; and, rejected, `this`, a trailing `mut`,
-  `drop self;` and `self.[active] = false;`, a bare name that matches only
-  a field,
-  and a compile-time method call whose receiver is an expression binding;
+- borrowed receivers: methods with `&self` and `&mut self`, in the structure
+  and in an `impl`, including `init`, `copy`, and `drop`; `self.x`, `self.f()`,
+  `&self`, and `copy self`; a write through `&mut self`, accepted, and through
+  `&self`, rejected; `*self.target = 5` through a `mut i32*` field in an
+  `&self` method, accepted; a field moved out of `&mut self` and refilled; a
+  bare name that matches both a field and a module-level name, finding the
+  module-level one; and, rejected, `this`, a trailing `mut`, `drop self;` and
+  `self.[active] = false;`, a bare name that matches only a field, and a method
+  call on a capture inside a builder;
 - owned receivers: `self` and `mut self` methods called on a `mut` local
   of an Advanced type, which the caller cannot use afterwards, and on a
   Basic object, which is copied; `drop self;` and `self.[active] = false;`
@@ -4956,25 +4987,25 @@ names a `let1` of its structure.
   shared with a caller that passes a `Robot*`; a read-only pointer for a
   `mut T*` parameter, rejected; `P` bound to a whole pointer type, keeping
   `mut`; and, rejected, a captured expression of type `mut Robot*` for a
-  `T*` parameter in a compiler call;
+  `T*` builder parameter;
 - selected and generated `impl` blocks: one selected by a module-scope
-  `if1`, and one generated by a module-scope `@` item, whose methods code
+  `if1`, and one generated by a module-scope `#` item, whose methods code
   below its insertion point can call; and, rejected, a generated `impl`
   whose generation site is in another file or namespace than its target,
   and a generated generic `impl` published after preparation begins;
 - generic `impl` blocks for a primary and a partial specialization.
   Reject a header that matches no declaration. Test a name-only use
   before each block and a definition-requiring use after it;
-- a query in an `impl` body after completion, the same query in an inline
-  method, an inline method requesting a querying helper, and an inline
-  method passing `&self` to a helper that names members declared above;
+- a query in an `impl` body after completion, the same query in a method
+  defined in the structure, a method calling a helper that makes the query, and
+  a method passing `&self` to a helper that names members declared above;
 - compile-time calls, including implicit `drop` and `copy`, before a
   definition is available, and a deferred `impl` method prepared by its
   first compile-time call;
 - recursive `Vector<Node>` copying and cleanup;
 - printed HUC0 compiling on its own under declaration order and meaning
   what HUC1 resolved:
-  - renamed overloads, including an inline call to a later member and
+  - renamed overloads, including a call in a method body to a later member and
     an `impl` block that adds an overload after the calling method;
   - unchanged constructions with overloaded inits;
   - the declarations that HUC1 added, at the end of the structure body
@@ -4985,8 +5016,8 @@ names a `let1` of its structure.
     constructor or static function. Keep fieldwise and abstract methods
     complete in the structure. Print constructor entries in the `impl`;
   - concrete function declarations before first printed use. Emit queued
-    bodies in order at file end. Put ordinary inline bodies after the
-    structure and their dependencies;
+    bodies in order at file end. Put non-generic bodies written in the
+    structure after the structure and their dependencies;
   - `Mapper::id<Color>` with `Color` declared later. Print a forward in
     an `impl` after the enum and a single definition at file end;
   - placed code on each side of the function or `impl`, the added forward

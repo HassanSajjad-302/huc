@@ -135,7 +135,7 @@ std::optional<TypeLayout> Analysis::layout_at(FileId file, uint32_t offset) cons
 std::optional<ControlFlow> Analysis::control_flow_at(FileId file, uint32_t offset) const {
     if (cancelled())
         return {};
-    auto index = state_->functions.innermost(file, offset);
+    auto index = state_->queries().functions.innermost(file, offset);
     if (!index)
         return {};
     auto &body = state_->mir.bodies.at(*index);

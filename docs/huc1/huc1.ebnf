@@ -16,16 +16,14 @@
    does not turn the body into tokens. If selected, the body is parsed later
    using the grammar for its enclosing module, type, function, or block.
    A generic fn or struct declaration's attribute list is scanned the same
-   way, to its matching outer bracket. A runtime request may need attributes
+   way, to its matching outer bracket. A request for a program body can need attributes
    before the queued function body (HUC1 specification section 1.5).
 
-   HUC1 parses inserted text using the applicable HUC1 productions, including
-   deferred definitions and compile-time constructs. When an insertion-item's
-   code has a hole, the next original block-1 fills it; parse the text around
-   the hole and that block together as complete items. The HUC1 specification section 3 defines local insertion in both generation modes
-   and program-only module actions with before/after anchor placement.
+   Parse inserted tokens in the receiving scope. A builder may declare
+   meta::Block first. Save the block after ':' and parse a fresh statement
+   block at each reached substitution. See HUC1 specification section 3.
 
-   Semantic restrictions such as phase availability, family partial ordering,
+   Semantic restrictions such as availability at compile time, family partial ordering,
    and address-taking permissions are defined by the language specification,
    not by this grammar alone. *)
 
@@ -35,7 +33,8 @@ huc1-compilation-unit
 
 module-section-1 = module-decl, { module-item-1 } ;
 
-(* All three source import forms resolve .huc1 files only.
+(* Imports resolve HUC1 modules only. The compiler supplies std and
+   binds meta without an import. Neither uses a project search path.
    In HUC1 every file, including the root,
    may reopen only its own namespace. Foreign specializations use specialize.
    Neither construct creates a compilation boundary. *)
@@ -47,7 +46,7 @@ import-decl-1     = runtime-import | compiler-import ;
 (* There is no "pub import1". Importing one module twice in a file, by any
    import form or alias, is a semantic error. The compiler binds meta before
    the imports of every HUC1 file. It uses ordinary qualified names such as
-   meta::Code. The word meta remains an identifier. Module and alias conflicts
+   meta::Code. Both meta and std remain identifiers. Module and alias conflicts
    are checked under HUC1 specification section 5.1. *)
 
 (* ---------- Module and type declarations ---------- *)
@@ -66,7 +65,7 @@ module-item-1     = [ "pub" ], ( runtime-declaration-1
 (* "pub" works as in HUC0. Specializations take no "pub"; that is a semantic
    error, not a grammar rule. A c-block is a top-level module item only. At
    first it cannot appear in a body selected by if1, for1, or while1, or in
-   inserted text; those are semantic errors too. *)
+   inserted code. These are semantic restrictions. *)
 
 runtime-declaration-1
                   = function-decl-1
@@ -161,9 +160,21 @@ type-alias-decl-1 = "type", identifier, "=", type-1, ";" ;
 (* ---------- Generic families ---------- *)
 
 generic-family-decl
-                  = generic-function-decl
-                  | generic-struct-decl
-                  | generic-let-decl ;
+                  = generic-function-decl | builder-decl
+                  | generic-struct-decl | generic-let-decl ;
+
+builder-decl      = "fn1", identifier, [ generic-header ],
+                    builder-parameters, ( deferred-body | ";" ) ;
+builder-parameters
+                  = "(", [ builder-parameter, { ",", builder-parameter },
+                    [ "," ] ], ")" ;
+builder-parameter = [ "mut" ], identifier, ":", type-1 ;
+
+(* A builder belongs at module scope. It has no receiver or written
+   result type. The implicit result is meta::Code. An omitted header
+   means <>. Only a fragment parameter can take binding mut. Neither
+   the builder nor its parameters have attribute lists. Only a builder
+   can specialize a builder. *)
 
 generic-function-decl
                   = "fn", [ deferred-attribute-list ], identifier,
@@ -179,8 +190,8 @@ generic-struct-decl
 deferred-base-clause
                   = ":", ? scanner-delimited opaque source span ? ;
 
-(* Only fn/struct primaries admit a forward declaration. First declarations
-   own binder defaults; definitions repeat the header without defaults.
+(* Only fn, fn1 and struct primaries admit a forward declaration.
+   The first declaration owns binder defaults. Omit them on the definition.
    Specializations and generic let always require a body.
 
    A non-generic struct forward may carry nocopy and norelocate. All forwards
@@ -207,18 +218,19 @@ phase-binder-list = "<", [ phase-binder,
 phase-binder      = identifier, ":", ( "auto" | type-1 ),
                     [ "=", expression-1 ] ;
 
-phase-pattern-list
-                  = "<", phase-argument,
-                    { ",", phase-argument }, [ "," ], ">" ;
+phase-pattern-list = phase-argument-list ;
 
 (* After a declaration name, '<' starts a deferred declaration. The first
    angle list always declares binders; the optional second supplies the
    specialization pattern. '<>' alone is a zero-binder primary; '<><i32>'
    is a full specialization, and '<T: auto><T*>' is a partial specialization.
+   '<><>' specializes the empty list of a primary whose sole binder is
+   a list. Reject an empty pattern on every other primary.
    Diagnose '<T>' in a declaration with a hint for '<T: auto>' or '<><T>'.
    Declaration headers have no 'if1' condition; use 'if1' inside a body. Parenthesize
    '<' and '>' comparisons in angle-list value expressions and defaults.
-   Runtime overload sets and generic families cannot share a name in one scope. *)
+   A non-generic fn overload set and a generic fn family cannot share one name.
+   One fn1 family may use the same name as either. *)
 
 phase-argument-list
                   = "<", [ phase-argument,
@@ -243,25 +255,38 @@ function-type-pattern
    identical arguments. A binder followed by a phase-argument-list in a
    pattern stands for a family. These are semantic rules.
 
-   A phase argument is parsed as a type pattern, so a request such as
+   An angle argument can be a type pattern, so a request such as
    Wrapper<mut<self> T*> or is_same<type_of(value), i32>() parses. A
    declaration's specialization pattern takes plain "mut" only, and no
    "auto" and no type_of; these are semantic rules
    (HUC1 specification sections 5.13.9 and 5.14). In a request, "auto" is
    valid only inside the type of a let (HUC1 specification section 5.2.1). *)
 
-(* Open-ended phase packs are deferred pending a separate design. *)
+(* A final binder 'Types: meta::Args' names a list. A final parameter
+   can expand as 'args: Types' or with pointer levels, as in 'args: Types*'.
+   Apply 'mut?' separately to each expanded pointer parameter where allowed.
+   Parse Types.size(), args[i] and Types[i] with the usual name, call and
+   bracket rules. Types[i]* selects one entry and then adds a pointer.
+
+   Expand a known list in place before matching a call, angle request
+   or function type. At a call, angle arguments after the leading
+   binders supply the entire list. Otherwise deduce it from the primary.
+   For a function value the written list is complete even when empty.
+   Count 'mut?' positions after expansion, including the receiver.
+   A list binder in a specialization pattern must be bare and last
+   in its own angle or function parameter list.
+   See HUC1 specification section 1.2. *)
 
 (* ---------- Compiler-only storage ---------- *)
 
 (* Selecting a structure by name does not prepare it. A use needing its
-   definition prepares members and headers. Ordinary inline bodies see
-   the complete structure. Generic functions, generic methods and methods
+   definition prepares members and headers. Methods defined in a structure see
+   all its members. Generic functions, generic methods and methods
    of a generic structure use the file-end queue for program bodies.
    Compiler execution requires the definition at the call. Generated HUC0
    puts all method bodies in impl blocks. Authored bodies may be inline.
-   fn1 and struct1 are not declaration keywords. Fields and working locals
-   use let; let1 explicitly declares storage used during preparation. *)
+   Fields and working locals use let. Use let1 for compiler storage.
+   Neither fn nor fn1 permits let1 on a parameter. *)
 
 let1-binding      = "let1", [ "mut" ], identifier, ":", type-1,
                     [ "=", expression-1 ] ;
@@ -270,10 +295,10 @@ global-let1-decl  = let1-decl ;
 
 (* Module-level let1 objects have stable identities and per-module compiler
    state. Imports merge completed states in source order; later object values
-   win. Ordinary assignments and pointer writes affect only the active state.
+   win. Assignments and pointer writes affect only the current compiler state.
    No separate configuration keyword or declaration form is needed. *)
 
-(* ---------- Phase control and erased expression items ---------- *)
+(* ---------- Compile-time control flow and compiler expressions ---------- *)
 
 phase-control-item
                   = phase-if-item
@@ -281,18 +306,27 @@ phase-control-item
                   | phase-while-item ;
 
 phase-if-item     = "if1", "(", expression-1, ")", deferred-body,
-                    [ "else", deferred-body ] ;
+                    [ "else", ( deferred-body | phase-if-item ) ] ;
 phase-for-item    = "for1", "(", [ phase-for-init ], ";",
                     [ expression-1 ], ";", [ for-updates-1 ], ")",
                     deferred-body ;
 phase-for-init    = let1-binding | expression-1 ;
 phase-while-item  = "while1", "(", expression-1, ")", deferred-body ;
 
+code-in-braces    = "meta", "::", "local", deferred-body ;
+module-code       = "meta", "::", ( "module" | "module_before" ), deferred-body ;
+name-literal      = ".", name ;
+builder-call      = symbol-path, [ phase-argument-list ], argument-list-1 ;
+insertion-target  = builder-call | symbol-path | "(", expression-1, ")" ;
+caller-block      = ":", deferred-body ;
+
 phase-expression-item
                   = "@", unary-expression-1, ";" ;
 compiler-assignment-item
                   = unary-expression-1, assignment-op, expression-1, ";" ;
-insertion-item    = "#", expression-1, ";" ;
+insertion-item    = "#", ( module-code
+                         | code-in-braces, [ caller-block ]
+                         | insertion-target, ( ";" | caller-block ) ) ;
 
 (* A compiler-assignment-item is an assignment at module or type-body scope
    that runs in the compiler and is then erased. At module scope it runs in
@@ -302,23 +336,32 @@ insertion-item    = "#", expression-1, ";" ;
    let globals are not targets. Both sides are compiler code. It cannot have
    pub. *)
 
-(* A phase-expression-item evaluates its expression in the compiler; it must
-   have type void or never. It inserts no returned value; a module action that
-   it calls can still publish declarations. An insertion-item's expression is
-   compiler code of type meta::Code; the item inserts that code here. A
-   code value holds local code only. If the code has a hole, the next
-   source item must be a block-1, which fills it. Inside an @ or # operand,
-   and in other compiler-only clauses, nested value calls need no further @.
-   At compiler-call argument boundaries, runtime-dependent expressions instead
-   bind as descriptions; an explicit inner @ requests evaluation of that
-   subexpression under HUC1 specification section 1.7.1. These are semantic checks on the AST. *)
+(* At the start of an item or statement, # introduces insertion.
+   A bare path selects a saved fragment. A builder call uses a name
+   qualified only by a module path or import alias. In an expression
+   #builder(...) ends at ')', returns a fragment and takes no block.
+   A discarded fragment is an error. An @ item returns void or never.
+
+   The three braced forms end at '}'. Only #meta::local can attach
+   a block after ':'. The two module actions publish declarations
+   while preparing the program. Neither can produce a value.
+
+   Scan the caller's braces without preparing their contents. The
+   builder header or saved fragment determines whether a block is
+   required, even for zero substitutions. A reached $body supplies
+   a complete block-1. It can occur only in statement block positions.
+   The outer construction resolves every $identifier, including inside
+   nested braced code. For a list binding take the first bracket pair
+   of $args[i] as part of the substitution. Carry a whole $args or
+   $Types as one bound item until the receiving call, angle list or
+   function type is parsed. See HUC1 specification section 3.2. *)
 
 deferred-body     = "{", ? scanner-delimited opaque source span ?, "}" ;
 
 (* A selected deferred body is parsed according to where it appears in the
    source. A module or type body may mix runtime declarations or members with
    compiler-only statements. A function or nested block uses the ordinary
-   mixed HUC1 block grammar. The phase checker, not this grammar, checks
+   mixed HUC1 block grammar. The compiler checks during preparation
    whether an ordinary expression or control statement uses only values
    available at compile time. Such a statement runs during preparation and
    disappears from the output. *)
@@ -370,24 +413,26 @@ permission-1      = "mut" | "mut?" | "mut", "<", expression-1, ">" ;
    name mut and no "mut?" token is formed; c::mut?1:0 is a conditional.
 
    After "mut" in a type, "<" always opens the permission; no type starts
-   with "<". The angle list holds one expression and is never empty. A bare
-   name of a pointer parameter or self in it means that parameter's
-   permission; anything else is a bool expression. A comparison inside it
-   needs parentheses, as in every angle list. "mut?" is valid only on a
-   parameter's own pointer and on a borrowed receiver, in a function with an
-   angle list (HUC1 specification section 5.13.9).
+   with "<". The angle list holds one expression and is never empty.
+   Follow a pointer parameter or borrowed self by name. An entry
+   args[i] of an expanding parameter names the corresponding parameter,
+   just as for meta::is_writable. Any other expression must supply a
+   compiler bool, including an ordinary array access. A comparison
+   needs parentheses, as in every angle list. "mut?" is valid only on
+   a pointer parameter of a generic fn or builder, or on a borrowed
+   receiver of a generic fn (HUC1 specification section 5.13.9).
 
    "auto" is valid only in the type of a let that has an initializer: a
    local, a let1, or a global, but not a field. There it may stand as a
    type, as an argument of a family, or as an array count
-   (HUC1 specification section 5.2.1). A phase binder's "auto" is the binder
+   (HUC1 specification section 5.2.1). A binder's "auto" is the binder
    kind, not this form. type_of is a reserved name; it is valid in a body
    only (HUC1 specification section 5.14). *)
 function-type-1   = "fn", [ attribute-list-1 ],
                     "(", [ type-1, { ",", type-1 }, [ "," ] ], ")",
                     "->", type-1 ;
 
-(* fn cannot start an expression, so a phase argument that starts with fn is
+(* fn cannot start an expression, so an angle argument starting with fn is
    always a type. A call that names its structure needs no new production: a
    postfix chain already allows "." or "->", a name, an angle list, "::", and
    a name (HUC1 specification section 5.11). *)
@@ -402,7 +447,7 @@ type-suffix-1     = "*" | "[", ( expression-1 | "auto" ), "]" ;
 attribute-list-1  = "[", attribute-entry-1, { ",", attribute-entry-1 },
                     [ "," ], "]" ;
 attribute-entry-1 = attribute-1
-                  | "#", expression-1 ;
+                  | "#", ( code-in-braces | insertion-target ) ;
 attribute-1       = identifier, [ "(", [ expression-1,
                     { ",", expression-1 }, [ "," ] ], ")" ] ;
 
@@ -413,9 +458,10 @@ deferred-attribute-list
    integer argument may be any compiler expression; expansion writes a
    literal.
 
-   A "#" entry is one complete expression-1 of type meta::Code; the token
-   after it must be "," or "]". Commas and brackets inside the expression do
-   not end the entry. Its text must parse as zero or more attribute-0 items.
+   A # entry inserts a builder result, a saved fragment, direct local
+   code or a parenthesized expression of type meta::Code. The next
+   token is ',' or ']'. Require zero or more comma-separated attributes.
+   Reject a caller block, a fragment requiring one and module actions.
    Empty results drop their separators; a list left empty is omitted, so
    HUC0 never contains "[]".
 
@@ -438,16 +484,13 @@ receiver-1        = [ "&" ], [ permission-1 ], "self" ;
    (HUC1 specification section 5.13.5). *)
 parameter-1       = [ attribute-list-1 ], [ "mut" ], identifier, ":", type-1 ;
 
-(* No parameter marker distinguishes values from expressions. In compiler
-   calls, arguments determine the binding kind under HUC1 specification section 1.7.1.
-   A plain let in an executing compiler function holds an actual value.
-   An expression binding has no value slot even if its parameter spells mut.
-   meta::is_expr_param(parameter) queries the per-call binding metadata;
-   it is available to if1 without reading the argument. In runtime preparation
-   it is false for ordinary parameters. meta::expr(parameter) extracts
-   meta::Text from an expression binding during compiler execution.
-   Both accept a parameter name, optionally parenthesized; neither is a
-   first-class function. HUC0 has neither expression bindings nor these queries. *)
+(* A plain parameter takes a value in fn and captures a whole operand
+   in fn1. A capture requires an exact represented type and no binding mut.
+   Only fn1 admits meta::Block (first, at most once), meta::Name and
+   meta::Code. The compiler checks these forms after resolving aliases.
+   The block is absent from the argument list. A name literal is allowed
+   only for a name argument. meta::expr takes a capture, optionally
+   parenthesized, and returns its spelling while the builder runs. *)
 
 block-1           = "{", { statement-1 }, "}" ;
 statement-1       = let1-decl
@@ -481,11 +524,12 @@ switch-statement-1
 case-clause-1     = "case", [ attribute-list-1 ], case-value-0,
                     { ",", case-value-0 }, [ "," ], block-1 ;
 
-(* The optional label applies once to an ordinary statement. Phase and
-   insertion items cannot take a label. In particular, a standalone
-   @ item cannot take a label even if it also parses as an expression
-   statement. To label generated output, put it in an ordinary labeled
-   block. Check labels, jumps and switch arms in the prepared body before
+(* The optional label applies once to a statement. Compile-time control flow and
+   insertion items cannot take a label. At statement start, including
+   after a label, @ and # select items before the expression statement
+   alternative. Reject a label on either. To label generated output,
+   use a labeled block. A label before $body labels the substituted block.
+   Check labels, jumps and switch arms in the prepared body before
    folding ordinary control flow. *)
 
 local-let-binding-1
@@ -553,9 +597,14 @@ argument-list-1   = "(", [ ( old-operand-1
 old-operand-1     = "old", expression-1 ;
 (* On the prepared full expression, enforce the guard restriction of
    HUC0 specification section 5.1 before folding runtime conditions.
-   Phase selection and insertion follow HUC1 specification section 5.8. *)
+   Selection and insertion follow HUC1 specification section 5.8. *)
+(* A name-literal occurs at the start of an expression. A dot following
+   a value selects a member. A field-path-0 still describes an offset. *)
 primary-expression-1
-                  = symbol-path
+                  = "#", builder-call
+                  | code-in-braces
+                  | name-literal
+                  | symbol-path
                   | builtin-type
                   | array-literal-1
                   | literal

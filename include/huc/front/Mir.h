@@ -1,5 +1,6 @@
 #pragma once
 #include "huc/front/Program.h"
+#include <deque>
 
 namespace huc::mir {
 using front::Program;
@@ -147,7 +148,8 @@ struct Body {
     std::string dump(const Program &) const;
 };
 struct Unit {
-    std::vector<Body> bodies;
+    // Growing the unit must not copy earlier bodies. Their tables can throw on move.
+    std::deque<Body> bodies;
     std::string dump(const Program &) const;
 };
 

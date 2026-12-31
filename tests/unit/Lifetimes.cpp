@@ -47,6 +47,54 @@ TEST(lifetime_direct_parts) {
         .expect(D::err_partial_object);
 }
 
+TEST(lifetime_cleanup_notes) {
+    auto check = [](std::string body, D error, D cause, std::string_view source,
+                    std::string_view branch = {}) {
+        Fixture f(function(body));
+        f.expect(error);
+        auto &notes = f.diags.all().front().notes;
+        CHECK(notes.at(0).id == cause);
+        CHECK(f.sources.text(notes[0].span) == source);
+        if (!branch.empty()) {
+            CHECK(notes.at(1).id == D::note_branch);
+            CHECK(f.sources.text(notes[1].span) == branch);
+        } else {
+            CHECK(notes.at(1).id == D::note_declaration);
+        }
+    };
+    check("x.[active] = false; drop x;", D::err_inactive_root, D::note_active_flag,
+          "x.[active] = false");
+    check("let [noinit] mut n: i32; n = 1; n.[active] = false; n;", D::err_inactive_root,
+          D::note_active_flag, "n.[active] = false");
+    check("x.pair.a.[active] = false; x.pair.read();", D::err_partial_object, D::note_active_flag,
+          "x.pair.a.[active] = false");
+    check("drop x; drop x;", D::err_inactive_root, D::note_ended, "drop x;");
+
+    // A later, unrelated branch can be closer to the use than the cause.
+    check("if (b) { eat(x.pair.a); } if (i == 0) { i += 1; } x.pair.read();", D::err_partial_object,
+          D::note_moved, "x.pair.a", "b");
+    check("switch (b) { case true { x.[active] = false; } else {} } "
+          "if (i == 0) { i += 1; } drop x;",
+          D::err_inactive_root, D::note_active_flag, "x.[active] = false", "b");
+    check("eat(x.pair.a); if (b) { x.pair.a = Item(4); } if (i == 0) { i += 1; } "
+          "x.pair.a.n;",
+          D::err_inactive_root, D::note_moved, "x.pair.a", "b");
+    check("label again: entire(x); goto again;", D::err_inactive_root, D::note_moved, "x",
+          "goto again;");
+    check("while (i < 3) { if (i == 0) { i += 1; } x.pair.read(); "
+          "if (b) { eat(x.pair.a); } i += 1; }",
+          D::err_partial_object, D::note_moved, "x.pair.a", "b");
+    check("while (i < 3) { let mut j: usize = 0; while (j < 2) { j += 1; } "
+          "x.pair.read(); if (b) { eat(x.pair.a); } i += 1; }",
+          D::err_partial_object, D::note_moved, "x.pair.a", "b");
+    check("label retry: let q: bool = b && i < 3; x.pair.read(); "
+          "if (q) { eat(x.pair.a); goto retry; }",
+          D::err_partial_object, D::note_moved, "x.pair.a", "q");
+    // Rebuilding the parent discards the old cause for its children.
+    check("eat(x.pair.a); x.pair = Pair(Item(1),Item(2)); drop x.pair.a; x.pair.read();",
+          D::err_partial_object, D::note_ended, "drop x.pair.a;");
+}
+
 TEST(lifetime_conditional_cleanup) {
     Fixture(function("if (b) { drop_at(&x.pair.a); x.pair.a.[active] = false; }")).valid();
     // b is first in reverse cleanup order. There is no intervening

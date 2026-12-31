@@ -25,7 +25,7 @@ Use one compilation session for one HUC program:
    HUC1 sources, and those from standalone HUC0 only to HUC0.
 2. Give each source module its own name-lookup environment. Bind the
    [compiler interface](huc1-specification.md#21-bootstrap-boundary)
-   as `meta` in every HUC1 file.
+   as `meta` in every HUC1 file. Resolve `std` to the supplied library.
 3. Allow access to the source module itself, its direct imports, and modules
    deliberately re-exported by those imports with `pub import`.
 4. Keep each top-level declaration private to its file unless it is marked
@@ -36,9 +36,9 @@ Use one compilation session for one HUC program:
 6. Keep one shared registry of declarations and concrete specializations.
 7. Give each module its own compiler state. Merge completed dependency states
    in import order, with later values winning for the same logical object.
-   Writes change only the active state, never the saved dependency. A finished
-   module gains no new names (sections 8.4 and 10.7).
-8. Give each module-level `let` one runtime definition in the program.
+   Writes change only the current compiler state, never the saved dependency. A
+   finished module gains no new names (sections 8.4 and 10.7).
+8. Give each module-level `let` one definition in the program.
 9. Produce independently readable HUC0, then lower it to LLVM.
 10. Record observed inputs for diagnostics and reproducibility; consider
     finished-build reuse after 0.1.
@@ -88,8 +88,9 @@ benefit justifies the additional rules and implementation work (section 13.8).
   observed during a build. In 0.1, it supports diagnostics and reproducibility,
   not a decision to skip the next build.
 - **Declaration identity:** the compiler's record of which entity a name
-  denotes. Two references to one variable share storage within the active
-  state; different module states may hold different values for that identity.
+  denotes. Two references to one variable share storage within the current
+  compiler state; different module states may hold different values for that
+  identity.
 - **Build artifact:** a saved result, such as HUC0, an object file, or an
   executable, together with the inputs needed to validate that result.
 
@@ -112,7 +113,7 @@ diagnostics. These are design examples, not compiler-verified programs.
 | Declaration visibility | Every top-level declaration is public | Private to its file unless marked `pub`; structure members stay public |
 | Mutability keyword | `mod` | `mut`, as in Rust |
 | Import placement | Each namespace section can start with imports | One leading import block per source file |
-| Import access | Runtime/generic and compiler-only exposure are described separately | Ordinary source imports expose both, under the usual phase rules |
+| Import access | Runtime/generic and compiler-only exposure are described separately | Ordinary source imports expose both, under the usual staging rules |
 | Import aliases | Lexical aliases, with no wildcard imports | Keep in authored source; generated module paths use canonical names |
 | `as _` | Binds an ordinary alias named `_` | Import without binding an alias |
 | Repeated direct imports | A repeated import can bind another alias | Reject duplicate direct imports in one file |
@@ -120,13 +121,13 @@ diagnostics. These are design examples, not compiler-verified programs.
 | Specialization placement | Any file may specialize a family in the family's namespace | Only the family's file, or a type's file when no binder comes before that type |
 | Compiler calls | Execute freshly under the staging rules | Keep |
 | Module-level `let1` | One shared compiler object per declaration | One declaration identity with module-local state; later imports replace earlier values |
-| Runtime definitions | Shared identities and once-only program preparation | Keep and make duplicate checks explicit |
+| Program definitions | Shared identities and once-only program preparation | Keep and make duplicate checks explicit |
 | Build reuse | The architecture and plan prohibit build-artifact caches | Keep that policy for 0.1; section 12 is a later option |
 | HUC0 boundary | Printable, independently compilable text | Keep |
 | HUC0 input | Handwritten and generated source | One `lower` model; root namespaces are unrestricted and privacy remains per file |
 | Separate HUC libraries | Not specified | Packages after 0.1, under the rules in section 13 |
 | Build tool | Separate commands only | After 0.1, a package manifest and a package tool built into `huc` |
-| Text generation | Plain text, checked where inserted | Keep plain text; check generated module paths without import aliases |
+| Generation | Source assembled as text | Compose token fragments, preserve substitutions and check written paths at insertion |
 
 An implementation-only dependency no longer becomes visible automatically.
 A re-export makes it a deliberate public dependency. This is an explicit
@@ -280,7 +281,7 @@ import app.common; // Allowed: this is main's first direct import of common.
 ```
 
 `pub import app.common;` both imports and re-exports the module. Use that
-one statement rather than an ordinary import followed by a second,
+one statement rather than an `import` followed by a second,
 re-exporting import of the same module. A re-export does not cause a second
 load.
 
@@ -288,10 +289,10 @@ The duplicate check is file-wide, across all its import forms. Switching
 namespaces does not reset it. Different files still share the same
 program-wide module records.
 
-For source modules, ordinary `import` gives access to compiler-only
-declarations, including `let1`, as well as runtime declarations
+For source modules, `import` gives access to compiler-only
+declarations, including `let1`, as well as program declarations
 and generic families. It includes the access provided by `import1`, plus runtime access.
-Normal phase rules still apply: importing a compiler-only value does not
+Normal staging rules still apply: importing a compiler-only value does not
 make it usable as runtime storage. `import1` retains compiler-only access
 without creating a runtime dependency.
 
@@ -299,11 +300,22 @@ Thus one `import app.tools;` is enough when both kinds of declaration are
 needed. Adding `import1 app.tools;` would be a duplicate, not a required
 second permission.
 
-The compiler binds `meta` before processing the imports of a HUC1 file. This
-requires no source lookup, dependency edge or state merge. An explicit
-import of `meta` is an error, with any alias. A user module such as
-`app.meta` needs another alias or `as _` to avoid a conflict with the
-[built-in name](huc1-specification.md#51-source-keywords-and-imports).
+The compiler registers `meta` before imports. This needs no resolver
+lookup, import edge or state merge. Importing `meta` is an error.
+The compiler also owns `std`. Register the intrinsic signatures and
+complete `std::Slice<c8>`, `std::StringView` and `std::String` in
+dependency order. Prepare bodies on demand. Use the versioned
+[interface](../../lib/meta.huc1) and [library](../../lib/std.huc1)
+for source navigation. A project path cannot replace either module.
+
+Importing `std` binds its ordinary name or the written alias. It can
+be re-exported. `import1 std;` gives compiler-only access to the same
+public declarations. An inferred result of `meta::expr` needs no
+import. A user module such as `app.meta` or `app.std` needs another
+alias or `as _` to avoid a conflict with the
+[reserved names](huc1-specification.md#51-source-keywords-and-imports).
+Importing `std` creates no C edge. Its C declarations, macros and guards
+stay in its [own unit](c-integration-staging.md#1-inputs-and-staging).
 
 `as _` means "do not bind an alias" for any of the three import forms:
 
@@ -345,7 +357,7 @@ Search roots and their order are explicit build inputs. Any resolution
 priority policy must be consistent throughout the session; this model
 does not introduce a new fixed project/standard-library search order.
 
-### 5.5 An import cycle is not an ordinary repeated import
+### 5.5 Cycles and repeated imports
 
 ```text
 app.a -> app.b -> app.a
@@ -393,7 +405,7 @@ order cannot grant `parser` access to an unrelated module.
 If `parser` really uses `graphics`, it can import it, provided that this does
 not create an import cycle.
 
-### 6.2 Ordinary imports are not automatically re-exported
+### 6.2 Re-exporting imports
 
 ```huc
 module app.main;
@@ -455,7 +467,7 @@ a re-export can break clients because it changes the public source interface.
 Other effects of loading a module, such as running its compile-time code and
 registering its specializations, remain separate concerns.
 
-`pub import` exists only for ordinary imports. HUC has no `pub import1` and
+`pub import` exists only for `import`. HUC has no `pub import1` and
 does not re-export single declarations, and it does not make
 compiler-only values runtime-capable. `import1` retains its compiler-only use
 restrictions.
@@ -504,7 +516,7 @@ from conflicting with a namespace claimed by this file. The same restriction
 applies to generated module sections before flattening; section 11 explains
 why already-flattened HUC0 does not use source-file ownership rules.
 
-A specialize declaration cannot add new ordinary functions, variables, types,
+A specialize declaration cannot add new functions, variables, types,
 aliases, or primary families. It also does not expose the other module's
 private imports.
 
@@ -517,7 +529,7 @@ import app.common;
 
 module app.common;
 
-fn hook() -> i32 { // Error: plugin cannot add an ordinary function to common.
+fn hook() -> i32 { // Error: plugin cannot add a function to common.
     return 1;
 }
 ```
@@ -532,9 +544,8 @@ ordinary declarations to a foreign namespace by emitting a `module` line.
 A generation site inside a deferred body belongs to the file that wrote that
 body, even when it is printed at the end of another file. For a primary,
 that is the family's file; for a specialization, it is the owning file that
-wrote it. Text returned by a builder and published by a caller's module action
-belongs to that action's context instead. Text origins alone grant no
-declaration ownership.
+wrote it. When a builder returns a fragment, the caller's module action
+supplies the context. A token's origin grants no declaration ownership.
 
 An allowed specialization keeps its defining source context: the imports,
 aliases, and private declarations of the file that wrote it, not those of
@@ -658,14 +669,13 @@ structures, type aliases, `let`, and `let1`. It has these consequences:
 - **Private types can still be type arguments.** A file can pass its private
   type to a library generic, because the generic never names it
   (section 9.1).
-- **Generated code is checked where it is inserted.** Code that a builder
-  returns and a caller inserts with `#` can use only the builder module's
-  `pub` declarations. So any helper that generated code names must be `pub`,
-  even if users are not meant to call it directly. Rust has the same rule for
-  helpers used by macros. A generic body, and a `#` in the builder's own file,
-  are checked in that file and may use its private declarations.
+- **Lookup at insertion.** A helper named in a builder's output by
+  ordinary cross-file lookup must be `pub`. A substituted declaration
+  keeps its binding, including a private identity (section 10.5). A
+  generic body and a `#` in the builder's own file may use that file's
+  private declarations.
 - **Generated declarations are private by default.** A declaration inserted by
-  `#` belongs to the file of that `#`. It is private unless the generated text
+  `#` belongs to the file of that `#`. It is private unless the generated code
   includes `pub`.
 - **Flattened HUC0 keeps file privacy.** All its namespace sections share
   one file, so private declarations remain accessible there (section 11).
@@ -800,8 +810,8 @@ let mut count: i32 = 0; // Error: a second definition of the same variable.
 ```
 
 Do not create a separate namespace just to allow a `let1 limit` and a
-`let limit` in the same lexical scope. Phase changes where storage lives;
-it does not provide a second spelling of the same variable name.
+`let limit` in the same lexical scope. The two declarations provide storage at
+different times but would bind the same name.
 
 Repeated imports are different: they reference the original definition
 instead of introducing another definition.
@@ -1049,35 +1059,35 @@ correct. The rule is also the simplest to implement: merging replaces each
 object with the later import's version and needs no history or conflict
 tracking.
 
-#### Calls and runtime definitions
+#### Compiler calls and program definitions
 
-A compiler call such as `a::read_t()` in the app reads the active app state.
-Its name lookup remains lexical: `t` still means the declaration `a::t`.
-Similarly, an imported helper may modify app's version without changing a.
+A compiler call such as `a::read_t()` in the app reads the app's current
+compiler state. Its name lookup remains lexical: `t` still means the
+declaration `a::t`. Similarly, an imported helper may modify app's version
+without changing a.
 
-A retained runtime definition or canonical type is prepared using its defining
+A program definition or canonical type is prepared using its defining
 module's state, not its first requester's merged values. A runtime call to
 `a::read_t()` therefore returns 3. The function can observe 7 when executed
-as compiler code in app; those are different contexts. Ordinary `fn`
-restrictions on naming `let1 mut` remain unchanged, which is why this helper
-has `<>`.
+as compiler code in app; those are different contexts. A non-generic function
+cannot name `let1 mut` directly. This helper uses `<>`.
 
 Already prepared constants and type layouts do not change retroactively.
-Different runtime versions require explicit generic arguments, not implicit
+Different runtime versions require explicit angle arguments, not implicit
 compiler-state additions to mangled names.
 
 ### 8.8 Late preparations start fresh
 
 At the end of each file, process the generic function and method
-[queue](declarations-and-preparation.md#program-mode-preparation)
+[queue](declarations-and-preparation.md#preparing-the-program)
 before running final checks and saving the file's state. Bodies defined
-in this file share its active state in queue order. A compiler query may
-already have prepared a generic type. Reuse its layout and run its
-compile-time items only once. The first runtime need for its definition
+in this file share its current compiler state in queue order. A compiler query
+may already have prepared a generic type. Reuse its layout and run its
+compile-time items only once. The first need in the program for its definition
 requests its mandatory method bodies.
 
-After a module finishes, each new program-mode preparation starts from a fresh
-working view of its saved state. It does not inherit writes from another late
+After a module finishes, prepare each new program definition in a fresh
+view of its saved state. It does not inherit writes from another late
 preparation, even if both prepare specializations of the same family. Compiler
 calls inside one preparation do share its working view. A nested request for
 another retained definition gets a separate preparation and view.
@@ -1097,9 +1107,9 @@ be expensive when many modules import a library with large compiler objects.
 It is the cost of the current lifetime rule; physically sharing memory does
 not automatically make the destructor calls interchangeable.
 
-A destructor can read other values in its active state, so identical object
-bytes alone do not prove identical cleanup behavior. Keep the existing rule
-for now. Basic values without cleanup need no destructor work. If cleanup
+A destructor can read other values in its current compiler state, so identical
+object bytes alone do not prove identical cleanup behavior. Keep the existing
+rule for now. Basic values without cleanup need no destructor work. If cleanup
 fails, the error names the module state involved and ends the translation.
 Sharing one cleanup across states would need a separate design decision.
 
@@ -1202,19 +1212,31 @@ was written in the same file. Its read falls back to the completed state of
 the borrowed value as library state.
 
 The fallback is read-only, including access through pointers. It cannot supply
-a writable counter. An existing active entry always wins, even if inactive or
-deallocated; fallback never repairs an invalid lifetime. If app.point has not
-finished yet, the missing-object read diagnoses rather than guessing a value.
-Pass the needed data explicitly for requests that must run that early.
+a writable counter. An entry in the current compiler state always wins, even if
+inactive or deallocated; fallback never repairs an invalid lifetime. If
+app.point has not finished yet, the missing-object read diagnoses rather than
+guessing a value. Pass the needed data explicitly for requests that must run
+that early.
 
 ### 9.2 Multiple requesters share one concrete definition
 
 If both `app.parser` and `app.renderer` request a library's
-`identity<i32>`, they refer to one program-mode specialization record.
+`identity<i32>`, both use the same program definition.
 
-Its identity uses the existing family identity and canonical concrete
-arguments, not the importing file's name. Runtime references do not replay
-its program-mode preparation or module-level generation.
+Use the family identity and canonical concrete arguments. A
+[variadic request](huc1-specification.md#variadic-families) includes
+the list length and ordered entries. Record each `mut?` permission
+after [expansion](huc1-specification.md#pointers-to-list-entries).
+Written and forwarded arguments with the same bindings and permissions
+select the same version. Exclude `meta::Args`, `meta::Block`,
+`meta::Name` and `meta::Code` from all specialization arguments.
+Each value must be Basic with no data pointer. Check recursively,
+including table pointers. Compare the type and parts
+under [HUC1 specification section 1.11](huc1-specification.md#111-identity-recursion-and-determinism).
+Ignore padding. A pointer type can still be a type argument. The
+importer's name and the supplied C completeness view are outside the
+key. Check each request's required C facts, even on reuse.
+Runtime references do not replay preparation or module generation.
 
 Calling the same specialization twice through `@` still performs two fresh
 evaluations. Reusing a declaration identity is not reusing a call result.
@@ -1253,14 +1275,13 @@ surprises; the placement rules in section 9.5 remove the rest.
 
 ### 9.4 Mutable `let1` state is still a design responsibility
 
-Inside a module's compiler state, an already prepared runtime
-specialization keeps the compiler values it observed. Changing the value
-later in that module does not create a second runtime definition with the
+A prepared program body keeps the compiler values it observed. Changing the
+value later in that module does not create a second program definition with the
 same identity. A later compiler evaluation in that module may observe the
 changed value. Once the module finishes, save its state; later importer writes
 do not change that saved result (section 8.4).
 
-For distinct runtime implementations, prefer explicit phase arguments:
+For distinct runtime implementations, prefer explicit angle arguments:
 
 ```huc
 module app.configuration;
@@ -1301,8 +1322,11 @@ The left-to-right reading includes the arguments of nested types. So the
 file that declares `Point` may write `hash<Pair<Point, T>>`, but not
 `hash<Pair<T, Point>>`, because there `T` comes first. A binder is any
 placeholder in the pattern: a type binder such as `T`, a value binder such as
-`N`, or a family binder. The family's own file has no left-to-right
-condition.
+`N`, a family binder or a list binder. A list binder counts even
+when it matches no entries. For example, the file declaring `Point`
+may specialize `hash<Tuple<Point, Rest>>`. In
+`hash<Pair<Tuple<Rest>, Point>>` the binder comes first. The
+family's own file has no left-to-right condition.
 
 The check is local. At each specialization, the compiler confirms that the
 current file declares the family, or declares a type in the pattern that
@@ -1526,10 +1550,8 @@ module library.log;
 
 pub import library.output;
 
-pub fn record_expr<>(value: i32) -> meta::Code {
-    return meta::local(
-        "library::output::record(" + meta::expr(value) + ");",
-    );
+pub fn1 record_expr(value: i32) {
+    return meta::local { library::output::record($value); };
 }
 ```
 
@@ -1547,29 +1569,30 @@ fn main() -> i32 {
 }
 ```
 
-The inserted statement is equivalent to:
+The captured operand enters the fragment as `(amount)`. The argument
+list already groups it, so the [printed HUC0](huc1-specification.md#grouping-in-printed-huc0)
+needs only one pair of parentheses.
 
 ```huc
-library::output::record((amount));
+library::output::record(amount);
 ```
 
 The caller can name `library::output` because `library.log` re-exports it.
 The same permission applies to the inserted statement and the caller's
-handwritten `return`. Text carries no extra import rights. The inserted call
-is checked in `app.main`, so `record` must also be `pub` (section 6.6).
+handwritten `return`. The inserted call uses ordinary lookup in
+`app.main`, so `record` must also be `pub` (section 6.6).
 
 If `library.log` used only `import library.output;`, this client would need
 its own import of `library.output`. The builder's private dependency would
 not be enough.
 
-The example passes a runtime local, `amount`, so `meta::expr(value)` is
-valid. Passing the literal `7` instead would bind a compiler value, not an
-expression parameter. A builder that also accepts compiler values must
-handle that case separately under the existing parameter-binding rules.
+`#log::record_expr(7);` prints `library::output::record(7);`.
+The literal and the variable both supply whole captured operands.
+The builder can inspect either spelling with `meta::expr(value)`.
 
 ### 10.2 Generated module paths do not use import aliases
 
-If the builder instead returned this text:
+Consider a builder whose tokens would insert this call.
 
 ```text
 output::record((amount));
@@ -1585,14 +1608,13 @@ import app.output as output;
 ```
 
 In the caller's authored code, `output::record(amount)` names
-`app::output::record`. In inserted text, the alias-only spelling
+`app::output::record`. In a fragment, the alias-only spelling
 `output::record((amount))` fails; it cannot silently select that alias.
 The builder should emit `library::output::record((amount))` instead.
 
 There is one literal-spelling detail: a visible module actually named
-`output` has the canonical path `output`. Text using that path can name it.
-The rule disables alias lookup; it does not guess which module the author
-intended from a string's spelling.
+`output` has the canonical path `output`. A fragment containing that
+path can name it. Resolve the written path without alias lookup.
 
 For a concrete test, suppose both `library.output` and a distinct module
 named `output` provide a compatible `record` function. A caller imports them:
@@ -1602,25 +1624,19 @@ import library.output as output;
 import output as real_output;
 ```
 
-Authored `output::record(amount)` uses `library::output::record`. The same
-spelling in generated text uses the real module `output`, even though it was
-imported as `real_output`. That is accepted, not an error. Builders must still
-write the intended canonical path; plain text cannot preserve their intent.
+Authored `output::record(amount)` uses `library::output::record`.
+The same spelling written in a fragment uses the real module
+`output`, even though its import alias is `real_output`.
 
-This check happens when text is inserted and its names are resolved, not
-when the builder constructs a string. Unused text is not checked as HUC.
-An error can show both the insertion site and the text's origin, but origin
-information never grants a dependency or selects a different declaration.
+Resolve a plain generated path at insertion. Each token keeps its
+origin for diagnostics. Every `$body` keeps the caller's import aliases.
+A capture retains the resolved module of a qualified name and the
+original declaration of a local. Reject insertion if a new local
+would hide that declaration.
 
-Only module-path lookup changes. Locals, fields, methods, and unqualified
-names still follow the normal insertion-site rules. The original user block
-wrapped by `meta::around` remains authored code and keeps its aliases;
-the generated prefix and suffix follow the generated-text rule.
-
-`meta::expr` already prints resolved module references with concrete,
-canonical names. Its local names are still plain text: a generated local can
-capture them if the builder chooses a conflicting name. This model avoids
-module-alias capture, not every kind of name capture.
+A call written as `#s::check(test);` after `import std as s;` can
+therefore insert a call to the public `std::check_failed`. Compiler-only
+access cannot support a retained runtime call.
 
 ### 10.3 Re-exports compose through public wrapper modules
 
@@ -1631,76 +1647,68 @@ module library.facade;
 
 pub import library.log;
 
-pub fn record_expr<>(value: i32) -> meta::Code {
-    return log::record_expr(value);
+pub fn1 record_expr(value: i32) {
+    return #log::record_expr(value);
 }
 ```
 
-A client importing `library.facade` can insert the returned code. The
-facade exposes `library.log`, which exposes `library.output`. The expression
-parameter is forwarded under the existing rules.
+A client importing `library.facade` can insert the returned code.
+The facade exposes `library.log`, which exposes `library.output`.
+The inner call forwards the capture unchanged.
 
 If the facade only privately imports `library.log`, its clients do not gain
 access to `library.output`. It can re-export the log module as above, or
 directly re-export just `library.output` to expose a smaller public interface.
-The required property is a visible path to every module named by the
-generated text, not a special exemption for wrapper builders.
+Ordinary module paths in the generated tokens still need a visible
+module at insertion.
 
-### 10.4 Plain text does not carry extra access rights
+### 10.4 Scope and permissions at insertion
 
-Returning text from another module does not grant access to any arbitrary
-module named by that text. Insertion uses the relevant source environment
-and visible-module set, together with the ordinary local scopes. Equal text
-inserted into the same environment follows the same lookup rules regardless
-of which builder produced it.
+A fragment grants no new import rights. Check ordinary names at each
+insertion, even when two sites use a copy of the same code. A captured
+expression owns no runtime object. Its use follows the receiving
+scope's lifetimes and permissions.
 
-Code values stored and later inserted elsewhere must satisfy the later
-insertion site's rules. Creating a fragment does not validate its names,
-preserve local bindings, or extend the lifetime of a represented object.
-
-A specialize prefix in generated module text changes the specialization's
-namespace, not its source dependency permissions or ownership. Section 6.4
-also restricts foreign-namespace additions. The [anchor rules](declarations-and-preparation.md#44-preparation-order)
+A `specialize` prefix in a generated declaration selects a namespace.
+Source permissions and ownership still come from the generating file.
+Section 6.4 also restricts foreign-namespace additions. The
+[anchor rules](declarations-and-preparation.md#44-preparation-order)
 apply in the generating file.
 
-### 10.5 A passed type and text spelling its name are different
+### 10.5 A bound type and a written name
 
-Section 9.1 passes `Point` to a library as a type argument. The parameter `T`
-denotes that type without looking up `app::main::Point` in the library.
+Section 9.1 passes `Point` to a library as a type argument. Compare
+two fragments built by that library.
 
-Text containing `app::main::Point` is different. If inserted at a `#` in the
-library's source context, it requires that module to be visible there. If
-returned and inserted at a `#` in `app.main`, it may name the caller's own
-type. Printing a specialization in the caller's file leaves the library's
-`#` in its original lookup context.
+```huc
+meta::local { let p: $T* = null; }
+meta::local { let p: app::main::Point* = null; }
+```
 
-HUC has no type-to-text API yet. If one is added later and returns
-plain text, that text must follow these same lookup rules. Giving it a
-preserved type binding would require an explicit new facility, not a hidden
-property of equal strings.
+When `T` is `Point`, the first fragment carries the type identity.
+It can use the caller's private type. The second asks for ordinary
+lookup. A site in the library needs a visible module and a public
+declaration. A site in `app.main` can name its own private type.
+Printing a specialization in the caller's file leaves any insertion
+inside the library's definition in its original context.
+
+The distinction also applies to substituted families, enum values
+and functions. A name literal supplies only a spelling. Rendering a
+fragment produces a string and cannot recover the bound declaration.
 
 ### 10.6 Generated duplicates need the existing narrow sharing rule
 
-Generated HUC0 declarations use the same declaration registry. A generated
-function cannot silently replace a differently defined function or variable.
+Compare generated HUC1 module declarations in the same canonical
+namespace and lexical context. Require the same tokens and the same
+binding at each position. A token bound to a function differs from
+an identical spelling left for lookup. Preserve every origin, check
+its C requirements and enforce the
+[shared-position rule](huc1-specification.md#positions-in-shared-declarations).
 
-The specification has a narrow rule for sharing identical generated
-module declarations when their lexical naming contexts also match. This
-model does not remove it, broaden it to authored definitions, or apply it
-to `let1` initialization. Generated text is HUC1 source and may declare a
-`let1` (HUC1 specification section 3.4). Such a declaration is never
-shared: a second one with the same name is a duplicate-declaration error,
-also when its text is identical (HUC1 specification section 3.3).
-
-For example, two requests that generate the same helper may share it under
-that rule. Two helpers with the same name but different bodies must diagnose.
-Both builder calls still execute, even when their output is shared.
-
-The sharing check must also compare dependency permissions and resolved
-bindings. Matching characters alone are not enough. In particular,
-different prepared constants or different referenced declarations must not
-be hidden by merging text. When sharing cannot be established under the
-specified rule, diagnose the conflict rather than selecting the first body.
+Each builder call still executes. A conflicting definition gives an
+error at both origins. An authored declaration never enters this
+sharing rule. Neither does a generated `let1`, whose initializer can
+change compiler state.
 
 ### 10.7 Late names and late specializations
 
@@ -1713,12 +1721,12 @@ module's namespace:
 module library.gen;
 
 pub fn install<>() -> void {
-    @meta::module("pub fn generated() -> i32 { return 7; }");
+    #meta::module { pub fn generated() -> i32 { return 7; } }
 }
 ```
 
-Suppose an ordinary function in `app.a` calls `gen::install()`. That runtime
-request queues `install<>` for the end of `app.a`. Its module action
+Suppose a non-generic function in `app.a` calls `gen::install()`.
+Preparing the call queues `install<>` for the end of `app.a`. Its module action
 publishes `generated` after the queued function in `library.gen`'s
 namespace. Now another file uses it.
 
@@ -1742,13 +1750,13 @@ which ordinary names existed. Late ordinary names are therefore restricted:
   Section 10.6's sharing rule then keeps one copy. A `let1` is never
   shared, so a late-generated `let1` cannot be reached this way.
 
-An evaluation rejects module actions, so it cannot use a late-generated
-helper either. Otherwise `@read::read_value<T>(&item)` would work or fail
-depending on whether another module had requested `read_value<T>` at run
-time first. A body that needs such a helper at compile time takes its own
-path with `meta::emitting()`, as the `area` example in HUC1 specification section 3.1 does.
-Helpers generated while their module was being processed
-are part of its names, so later evaluations may use them.
+A compiler body cannot publish declarations or depend on a helper
+published late by another request. Otherwise the result of
+`@read::read_value<T>(&item)` could depend on whether the program
+had requested `read_value<T>` earlier. For separate paths use
+`meta::for_program()` as in HUC1 specification section 3.1. Helpers
+published while their module was being processed are part of its
+visible names. Later compiler calls can use those helpers.
 
 The [use cases](use-cases-and-examples.md), section 7.7, follow this rule:
 each request for `read_value<T>` generates the same `bonus` helper and calls
@@ -1805,11 +1813,11 @@ Standalone HUC0 imports `.huc0` files. The staged HUC0 contains no
 source imports.
 
 **Order in the flattened file.** Print structure fields and method
-declarations together. Every method body goes in an `impl`. Ordinary
-inline bodies follow the structure and declarations they need. The
-requesting file ends with queued definitions in first-request order,
-each in its own namespace. Keep a forward before the first use. Place
-module output around the function, structure or `impl` that generated it.
+declarations together. Every method body goes in an `impl`. Print non-generic
+method bodies after the structure and any declarations they need. The
+requesting file ends with queued definitions in first-request order, each in
+its own namespace. Keep a forward before the first use. Place module output
+around the function, structure or `impl` that generated it.
 
 Emit one object for each module-scope generic variable specialization.
 Start at its selected declaration, or after the first requesting file's
@@ -1837,7 +1845,7 @@ alone to skip a build is not supported.
 | Operation | Behavior |
 |---|---|
 | Import an already loaded source in one session | Reference the existing module |
-| Request an existing runtime specialization | Reference the existing definition |
+| The program needs a specialization already printed | Reference the existing definition |
 | Repeat a compiler call during compilation | Execute it again under the staging rules |
 | Rebuild in release 0.1, even with unchanged inputs | Start fresh and compile again |
 | After 0.1: rebuild with unchanged complete inputs | May reuse validated finished artifacts |
@@ -1879,7 +1887,8 @@ Reuse must account for at least:
 
 - Root identity and all loaded source contents.
 - Module mappings, search paths, and source-resolution decisions.
-- Compiler and compiler-API versions.
+- Compiler and compiler-API versions, including the supplied `std`
+  source and its private C inputs.
 - Target, language options, code-generation options, and relevant limits.
 - Toolchain inputs needed by the particular stage being reused.
 - Required generated inputs and any future tracked external-input API.
@@ -2019,11 +2028,13 @@ agree without replaying initializers or making compiler-call results persistent.
 When package `lib` is built, it cannot know every caller-defined type that
 will later be passed to a generic. A consumer therefore needs the generic
 bodies, their source lookup context, and the completed state of each defining
-module, as well as declarations and type identities.
+module, as well as declarations and type identities. A saved fragment
+needs its tokens, block requirement, bindings and origins. Saving
+only the string from `render()` loses that information.
 
-Program-mode preparation uses the defining module's state. Evaluation-mode
-calls use the active consumer state. These are the same rules as within one
-whole-program build; loading an artifact does not select a different behavior.
+Prepare program definitions in the defining module's state. Prepare
+and execute compiler calls in the consumer's current compiler state. Loading an
+artifact preserves both rules.
 
 Saving object graphs with pointers and allocations is part of artifact
 serialization, not permission to change a dependency's saved state. Section
@@ -2031,16 +2042,16 @@ serialization, not permission to change a dependency's saved state. Section
 
 ### 13.6 Rule 3: use an existing copy
 
-If a dependency already contains a prepared runtime definition, such as
+If a dependency already contains a prepared program definition, such as
 `largest<Circle>`, use that definition rather than preparing a new one.
 Its constants may have been computed earlier while its own module was still
 being processed. The completed module state can contain later values.
 
 This extends the once-only runtime-definition rule within one program.
-Fresh compiler calls still run and can read the active caller's values; they
-do not replace an existing runtime definition.
+Fresh compiler calls still run and can read the caller's current values; they
+do not replace an existing program definition.
 
-When independent packages each need a runtime definition that no dependency
+When independent packages each need a program definition that no dependency
 already provides, both prepare it from the same defining module's completed
 state, not their own merged states. The definition and dependency fingerprints
 in section 13.7 check that their results agree. The final build retains one
@@ -2060,7 +2071,7 @@ Each saved package stores:
 - For every copy it contains, its name and a hash of its checked HUC0 body.
   For a type, the hash covers its layout and members.
 - Its content hash: one hash of everything it saves. This covers signatures,
-  type layouts, generic and ordinary function bodies, completed module states
+  type layouts, generic and non-generic function bodies, completed module states
   with object identities and lifetime records, ordered imports, and
   specializations.
 - For every dependency, direct or indirect, the content hash of the version
@@ -2079,7 +2090,7 @@ dependency (error E0460).
 
 So any change to a library means rebuilding the packages that use it. A later
 version could record only what each package actually read. Then, for
-example, changing the body of an ordinary function that no dependent ran at
+example, changing the body of a non-generic function that no dependent ran at
 compile time would need only relinking.
 
 The copy hashes use the checked HUC0 form, not machine code, because
@@ -2132,6 +2143,8 @@ For HUC, a fully prepared module artifact would need rules for:
   dependency branches, with ordered whole-object merging.
 - Deferred generic bodies and ordinary bodies callable during evaluation.
 - Caller-triggered specialization and generated declarations.
+- Preserving private bindings, supplied C contexts and token origins
+  across copies of code values in compiler storage.
 - Source contexts, dependency identity, and artifact version compatibility.
 
 Those questions are larger than saving a parsed file. Merely assigning
@@ -2176,10 +2189,13 @@ one-process compilation. Required compiler-state ordering remains the
 compiler's responsibility. Detect dependency cycles rather than waiting
 forever on an input whose producer waits on the requesting compilation.
 
-## 15. Runtime emission and future libraries
+## 15. Definition ownership and future libraries
 
 One checked runtime entity must have one definition owner. Initially that
-owner is the program's one HUC output object.
+owner is the program's one HUC output object. Emit only the runtime
+dependencies of `std` that the program needs. This exception applies
+to ordinary library functions too. Keep the library's C declarations
+in their own unit and record the required independent lowering inputs.
 
 Only `main` and functions exported to C
 ([C integration](../huc0/c-integration.md), section 6.4) need link
@@ -2247,17 +2263,22 @@ The implementation must pass these tests. None has run yet.
 | Two HUC1 files and inserted code refer to `meta::Code` | One built-in declaration, no source lookup or import edge |
 | A HUC1 file imports `meta`, even as `_` | Error: `meta` is built in and needs no import |
 | A HUC1 file imports `app.meta` | The default alias conflicts with `meta`. A distinct alias or `as _` works |
+| A project supplies `std.huc1` on a search path | `import std;` still uses the bundled version |
+| A user file declares `module std;`, `module std.io;` or a top-level `std` | Reserved name |
+| `import1 std;` with a retained use of `std::print_line` | Staging error |
+| A builder alone uses a `std::String` | No runtime allocation or library C import edge |
+| An import aliases a user module as `std` | Import alias error |
 | A HUC1 file imports a module found only as `.huc0` | Reject with both paths |
 | Different roots provide `app/io.huc0` and `app/io.huc1` | Use the HUC1 module regardless of root order |
 | Two generic function bodies first requested by their own module increment a counter from zero | In queue order they get 1 and 2 |
-| Two independent imported globals share a position | Follow depth-first declaration order, then first runtime request |
+| Two independent imported globals share a position | Follow depth-first declaration order, then first request from the program |
 | A file starts with `module meta;` or `module meta.tools;` | Reserved name in every HUC1 file |
 | A HUC1 file declares a top-level `struct meta` | Reserved name. A local variable named `meta` is accepted |
 | An import follows a declaration or a later module line | Diagnostic; the file's import block has ended |
 | A specialization section uses the file's initial import aliases | Accepted in authored code; the import environment is unchanged |
 | Different files import a module under different aliases | All aliases refer to the same declarations |
 | A direct import follows an indirect load | Accepted; no repeated initialization |
-| Ordinary import is used to name a module's let1 and runtime declarations | Accepted under each declaration's phase rules |
+| `import` is used to name a module's let1 and program declarations | Accepted under each declaration's staging rules |
 | Distinct modules are imported with as _ | No alias conflict; each module loads normally |
 | The same module is imported twice with as _ | Duplicate-import diagnostic |
 | pub import uses as _ | Canonical module access is re-exported; no local alias is bound |
@@ -2291,15 +2312,15 @@ The implementation must pass these tests. None has run yet.
 | A later dependency leaves the original 3 unchanged | Its 3 replaces an earlier branch's 5 |
 | Two dependencies independently increment an inherited 3 | Both produce 4; their parent gets 4, not 5 |
 | Branches change different fields of one structure | Later whole structure wins; fields are not combined |
-| Direct and pointer references identify one imported object | They resolve to the same version in the active state |
+| Direct and pointer references identify one imported object | They resolve to the same version in the current compiler state |
 | Branches create separate allocations with equal contents | Distinct logical objects; no content-based merging |
-| The winning version has an inactive slot or deallocated block | That lifetime state wins; subsequent invalid access diagnoses |
+| The winning version has an empty slot or deallocated block | That lifetime state wins; subsequent invalid access diagnoses |
 | A noncopyable Advanced object is imported | State sharing needs no `copy` method and does not deactivate the dependency's value |
-| A compiler helper reads or writes an imported let1 mut | It uses the active caller state, with lexical name lookup |
+| A compiler helper reads or writes an imported let1 mut | It uses the caller's current compiler state, with lexical name lookup |
 | A retained generic definition or canonical type is first requested by an importer | Uses its defining module's state, not caller overrides |
-| A selected specialization reads its own module's object absent from the active state | Read-only fallback to that module's completed state |
+| A selected specialization reads its own module's object absent from the current compiler state | Read-only fallback to that module's completed state |
 | The missing object's module has not completed | Diagnostic; no implicit finishing or lookup in the requester's state |
-| An active entry exists but is inactive, uninitialized, or deallocated | Normal lifetime diagnostic; no fallback |
+| An entry in the current compiler state exists but is inactive, uninitialized, or deallocated | Normal lifetime diagnostic; no fallback |
 | A fallback object is modified, relocated, destroyed, or freed directly or through aliases | Diagnostic; borrowed entries are read-only and get no local teardown |
 | Two late preparations increment a saved counter starting at 0 | Each gets 1 in a fresh view; saved state remains 0 |
 | A new retained definition is requested inside a late preparation | It gets its own preparation view; compiler calls stay in the current view |
@@ -2309,7 +2330,7 @@ The implementation must pass these tests. None has run yet.
 | A drop changes an accessible mutable imported object during teardown | Changes only that cleanup view; other saved states remain intact |
 | A module changes a runtime let global of an imported module at run time | Accepted; runtime globals are shared, not isolated compiler state |
 | Two calls use a function-local let1 counter | Separate local lifetimes under the existing staging rules |
-| Two callers request one runtime specialization | One retained definition |
+| Two callers request the same program body | One retained definition |
 | A later specialization changes an earlier selection | Diagnostic |
 | A file that owns neither the family nor a type in the pattern writes a specialization | Diagnostic at that specialization |
 | A type's own file specializes a visible family for that type | Accepted; every request for it sees the specialization |
@@ -2322,16 +2343,17 @@ The implementation must pass these tests. None has run yet.
 | A deferred body adds a pub declaration to its finished module, and another file names it | Diagnostic, whatever the import order |
 | Two sites generate the identical module-level `let1 ticket: i32 = next_ticket();` | Duplicate-declaration diagnostic naming both origins; `next_ticket` ran once |
 | Two requests of one generic generate the same helper after its module finished | One shared declaration; each preparation may name it |
-| An evaluation calls a deferred body that uses a helper generated after its module finished | Diagnostic, whatever the import order |
-| That body takes another path in evaluation mode with meta::emitting() | Accepted |
+| A compiler body depends on a helper published late by another request | Diagnostic in either import order |
+| The body selects an independent path with `meta::for_program()` | Accepted |
 | A specialization pattern uses an alias of a built-in type | Diagnostic; an alias gives no ownership |
 | Generic receives a caller-defined type | Accepted through the type parameter |
 | Builder emits a canonical name of a re-exported module | Accepted at a compatible insertion site |
 | Builder emits an alias-only module path | Diagnostic at insertion; caller aliases cannot take it over |
-| Generated output:: names a real visible module output while source alias output names library.output | Accepted; generated text names output, authored alias use names library.output |
-| An original block wrapped by meta::around uses its source alias | Authored-code alias lookup is preserved |
-| Plain generated text names an unavailable caller module | Diagnostic, even if the builder received one of its types |
-| Generated declarations differ in meaning | No silent conflict suppression |
+| Generated `output::` names a visible module `output` while a source alias `output` names `library.output` | Accepted. Generated code names `output` and authored alias use names `library.output` |
+| The caller's block refers to an import alias | Each `$body` keeps that alias |
+| A fragment spells the path of an unavailable caller module | Diagnostic, even if the builder received one of its types |
+| `$T` substitutes a private type | The type keeps its identity |
+| Identical renderings carry different bindings | No sharing |
 | A release 0.1 build has unchanged relevant inputs | Fresh compilation |
 | A tool uses the 0.1 input record alone to skip compilation | Not supported; the record is not a freshness check |
 | After 0.1: completed build has validated unchanged inputs | Finished artifacts may be reused if that feature is adopted |
@@ -2357,10 +2379,10 @@ implementation or later design work:
    rules, including provider aliases, symbolic links, and case sensitivity.
 2. **Insertion contexts.** Check that each `#` uses the imports of the file
    containing it, including in a generic body whose output lands after a
-   caller elsewhere. Section 10.5 settles passed types versus plain text.
-3. **Generated sharing.** Audit the identical-declaration sharing rule
-   against resolved names, dependency permissions, and prepared constants.
-   Keep it separate from ordinary variable redefinition.
+   caller elsewhere. Section 10.5 covers bound types and written names.
+3. **Generated sharing.** Test equal renderings with different bindings
+   and C completeness contexts, including through a saved package.
+   Section 10.6 defines when declarations are shared.
 4. **Root-file specializations.** Decide later whether the program's root file
    may specialize any family for any type (section 9.5).
 5. **Package design.** Choose the manifest format, versioning, a

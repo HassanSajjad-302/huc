@@ -1,0 +1,33 @@
+module examples.receipt;
+
+extern "C" {
+    #include <stdio.h>
+}
+
+struct [nocopy] File {
+    let handle: mut c::FILE*;
+
+    fn [fieldwise] init(&mut self, handle: mut c::FILE*);
+
+    fn drop(&mut self) -> void {
+        c::fclose(self.handle);
+    }
+}
+
+fn write_receipt(file: File) -> i32 {
+    let bytes: i32 = c::fprintf(file.handle, "Total: %d\n", 42);
+    if (bytes < 0 || c::fflush(file.handle) != 0) {
+        return 1;
+    }
+    c::printf("Wrote %d bytes\n", bytes);
+    return 0;
+}
+
+fn main() -> i32 {
+    let handle: mut c::FILE* = c::tmpfile();
+    if (!handle) {
+        return 1;
+    }
+    let mut file: File = File(handle);
+    return write_receipt(file);
+}

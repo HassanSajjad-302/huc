@@ -66,8 +66,8 @@ struct Mapper {
 
 enum Color : u8 { red, blue }
 
-fn helper_text<>() -> meta::Text {
-    return "fn answer() -> i32 { return 42; }";
+fn1 helper_code() {
+    return meta::local { fn answer() -> i32 { return 42; } };
 }
 
 fn descend<>(remaining: usize) -> usize {
@@ -80,8 +80,9 @@ fn descend<>(remaining: usize) -> usize {
 let1 deepest: usize = @descend(511); // Exactly 512 active HUC calls.
 
 fn main() -> i32 {
-    @meta::module_before(helper_text());
-    #meta::local("if1 (true) { let expected: i32 = 42; }");
+    let1 helper: meta::Code = #helper_code();
+    #meta::module_before { $helper }
+    #meta::local { if1 (true) { let expected: i32 = 42; } }
 
     let mut first: Ticket = Ticket::make(1);
     if (first.read() != 1) { return 1; }

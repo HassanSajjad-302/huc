@@ -22,16 +22,10 @@ void Session::run(const AnalysisRequest &r) {
     try {
         poll(r.cancellation);
         front::check(p, state->sources, d, foreign, r);
-        state->index(r, foreign);
+        state->collect_dependencies(r, foreign);
         if (!d.stopped())
             foreign.validate();
         state->mir = mir::lower(p, state->sources, d, r.cancellation);
-        for (size_t i = 0; i < state->mir.bodies.size(); ++i) {
-            auto &body = state->mir.bodies[i];
-            if (body.symbol)
-                state->functions.add(body.span, i);
-        }
-        state->functions.finish(r.cancellation);
         front::warnings(p, state->mir, state->sources, d);
     } catch (CompilerError &error) {
         describe(error);

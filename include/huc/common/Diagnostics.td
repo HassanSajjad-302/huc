@@ -69,7 +69,7 @@ def note_c_macro : Note<
 def note_member_unavailable : Note<
     "'{type}' has no usable '{member}' because {reason}">;
 def note_active_flag : Note<
-    "this sets the cleanup flag for '{place}' without building a value">;
+    "this writes the active flag of '{place}' without changing its lifetime">;
 
 // Origins and evaluation notes
 let Phase = "Staging" in {
@@ -231,16 +231,16 @@ def err_old_void : Error<
     "'old' requires a value, but '{expression}' returns void">;
 def err_inactive_root : Error<
     "cannot {operation} '{place}' while it is {state}",
-    [note_moved, note_ended, note_branch, note_declaration]>;
+    [note_moved, note_ended, note_active_flag, note_branch, note_declaration]>;
 def err_partial_object : Error<
     "cannot {operation} '{place}' while '{part}' is {state}",
-    [note_moved, note_ended, note_branch, note_declaration]>;
+    [note_moved, note_ended, note_active_flag, note_branch, note_declaration]>;
 def err_empty_slot : Error<
     "cannot {operation} '{place}' because a required value is missing",
     [note_moved, note_ended]>;
 def err_destination_root : Error<
     "'{root}' must stay active until the store to '{destination}' completes",
-    [note_moved, note_ended, note_branch, note_declaration]>;
+    [note_moved, note_ended, note_active_flag, note_branch, note_declaration]>;
 def err_receiver_moved : Error<
     "the move of '{root}' overlaps the borrowed receiver",
     [note_moved, note_source]>;
@@ -474,7 +474,7 @@ def err_fieldwise_parameter : Error<
     "declaration order",
     [note_declaration]>;
 def err_fieldwise_mut : Error<
-    "fieldwise parameter '{parameter}' cannot have binding 'mut'">;
+    "fieldwise parameter '{parameter}' cannot have 'mut' on its name">;
 def err_fieldwise_type : Error<
     "parameter '{parameter}' of type '{source}' cannot initialize field " #
     "type '{target}'",
@@ -783,7 +783,7 @@ def err_eval_base_stride : Error<
 // Phase and module boundaries
 let Phase = "Staging" in {
 def err_phase_keyword : Error<
-    "unsupported phase spelling '{token}'">;
+    "unsupported staging keyword '{token}'">;
 def err_phase_import : Error<
     "'{module}' is unavailable for {use} through this import",
     [note_import]>;
@@ -808,7 +808,7 @@ def err_preparation_value : Error<
     "'{name}' has no value while this body is being prepared",
     [note_declaration, note_specialization]>;
 def err_phase_escape : Error<
-    "compiler-only '{item}' cannot survive in runtime code",
+    "compiler-only '{item}' cannot appear in printed HUC0",
     [note_declaration, note_specialization]>;
 def err_materialize : Error<
     "cannot write compiler value of type '{type}' as runtime source",
@@ -822,7 +822,7 @@ def err_compiler_capture : Error<
     "'{name}' does not survive into this deferred body",
     [note_declaration, note_specialization]>;
 def err_compiler_mutable : Error<
-    "ordinary function cannot name mutable compiler binding '{name}'",
+    "non-generic function cannot name mutable compiler binding '{name}'",
     [note_declaration]>;
 def err_state_unavailable : Error<
     "no completed compiler state can supply '{name}'",
@@ -845,8 +845,7 @@ def err_family_header : Error<
 def err_family_scope : Error<
     "a {kind} family cannot be declared in {scope}">;
 def err_family_name : Error<
-    "'{name}' cannot name both a generic family and an ordinary overload " #
-    "set",
+    "'{name}' cannot name both a generic family and a non-generic overload set",
     [note_declaration]>;
 def err_binder : Error<
     "invalid binder '{binder}' because {reason}">;
@@ -857,8 +856,14 @@ def err_binder_deduction : Error<
     "cannot deduce '{binder}' for '{family}'",
     [note_declaration, note_candidate]>;
 def err_phase_arguments : Error<
-    "invalid phase arguments for '{family}' because {reason}",
+    "invalid angle arguments for '{family}' because {reason}",
     [note_declaration]>;
+def err_list_use : Error<
+    "cannot use '{name}' as {role}",
+    [note_declaration, note_insertion]>;
+def err_list_index : Error<
+    "invalid index for '{name}' because {reason}",
+    [note_declaration, note_specialization]>;
 def err_specialization_header : Error<
     "invalid specialization of '{family}' because {reason}",
     [note_declaration]>;
@@ -907,34 +912,53 @@ def err_expr_type : Error<
 def err_expr_value : Error<
     "'{name}' describes an expression and cannot be used as a value",
     [note_declaration, note_evaluation]>;
-def err_expr_query : Error<
-    "'meta::is_expr_param' requires a parameter of the current function">;
+def err_capture_scope : Error<
+    "captured '{name}' no longer names the original declaration",
+    [note_declaration, note_source, note_insertion]>;
 def err_expr_text : Error<
-    "'meta::expr' requires an expression-bound parameter",
+    "'meta::expr' requires a captured parameter of this builder",
     [note_declaration]>;
 def err_text_argument : Error<
-    "'{operation}' expects {count} compile-time text arguments">;
+    "'meta::error' expects a compiler-known string literal or std::StringView">;
 def err_insertion_type : Error<
     "'#' expects meta::Code, found '{type}'",
     [note_insertion]>;
 def err_insertion_context : Error<
     "generated {item} cannot appear in {context}",
     [note_insertion]>;
-def err_code_hole : Error<
-    "invalid generated block hole because {reason}",
-    [note_insertion]>;
+def err_builder_header : Error<
+    "invalid builder '{name}' because {reason}",
+    [note_declaration]>;
+def err_builder_call : Error<
+    "cannot call builder '{name}' because {reason}",
+    [note_declaration, note_insertion]>;
+def err_builder_storage : Error<
+    "cannot use '{type}' in {context}",
+    [note_declaration, note_specialization]>;
+def err_builder_name : Error<
+    "invalid generated name because {reason}",
+    [note_source, note_insertion, note_evaluation]>;
+def err_block_parameter : Error<
+    "invalid meta::Block parameter because {reason}",
+    [note_declaration]>;
+def err_block_attachment : Error<
+    "invalid caller block because {reason}",
+    [note_declaration, note_insertion]>;
+def err_block_substitution : Error<
+    "cannot substitute the caller's block because {reason}",
+    [note_source, note_insertion, note_evaluation]>;
 def err_generated_module_name : Error<
     "generated module path '{path}' must be canonical and visible at the " #
     "insertion site",
     [note_insertion, note_import]>;
 def err_module_action : Error<
-    "'{action}' requires direct program-mode preparation",
+    "'{action}' can only publish declarations while preparing the program",
     [note_evaluation, note_insertion]>;
 def err_module_before_recursion : Error<
     "processing 'module_before' output cannot generate more module output",
     [note_insertion]>;
 def err_module_action_owner : Error<
-    "cannot emit ordinary declarations in another module's namespace",
+    "a module action cannot add declarations to another module's namespace",
     [note_insertion, note_declaration]>;
 def err_pending_output : Error<
     "'{name}' is not visible until the requesting declaration is complete",
@@ -947,7 +971,7 @@ def err_generated_position : Error<
     "its origins",
     [note_insertion, note_source]>;
 def err_generated_attributes : Error<
-    "expected a comma-separated attribute list without a block hole",
+    "expected a comma-separated attribute list without a caller block",
     [note_insertion]>;
 }
 
@@ -968,7 +992,7 @@ def err_phase_attribute : Error<
     "attribute '{attribute}' requires {expected} during preparation",
     [note_specialization]>;
 def err_type_query : Error<
-    "'{query}' requires a complete runtime type at this point",
+    "'{query}' cannot inspect '{type}' at this point",
     [note_declaration, note_specialization]>;
 def err_type_of_context : Error<
     "'type_of' is unavailable in {position}">;

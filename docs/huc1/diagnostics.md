@@ -16,7 +16,7 @@ Each heading is a stable code. The quote is the primary text, with
 named arguments in braces. A note belongs to the preceding warning or
 error. Examples are fragments with the necessary declarations in scope.
 The [compiler messages](../../include/huc/common/Diagnostics.td)
-supply the templates used in both references. The HUC1 translator
+supply the templates used in both references. The HUC1 compiler
 and evaluator are planned.
 
 ## Reading a staged report
@@ -57,7 +57,7 @@ For [labels, jumps and switches](../huc0/diagnostics.md#labels-jumps-and-switche
 check the prepared blocks after insertion. Point to both conflicting
 declarations or cases, or to the jump, target and any binding it skips.
 For each generated location include [note-insertion](#note-insertion)
-and identify the generating iteration. A discarded phase branch supplies
+and identify the generating iteration. A discarded `if1` arm supplies
 no target. See the [two-block example](huc1-specification.md#582-labels-after-preparation).
 
 Resolve named loop exits in the prepared function. For a generated
@@ -89,7 +89,7 @@ as in standalone HUC0. For ordinary code executed by the compiler
 use the [evaluator errors](#operations-in-the-evaluator) only on
 the path taken.
 
-The standalone translator and staging use the same runtime checker.
+The HUC0 compiler and staging use the same runtime checker.
 The links below open the entry with the message, example and remedy.
 In a combined build, present the same warning once at the original
 site. Keep separate specializations and insertion sites distinct.
@@ -107,7 +107,7 @@ site. Keep separate specializations and insertion sites distinct.
 The [other recommendations](../huc0/diagnostics.md#other-warnings)
 and [optional warnings](../huc0/diagnostics.md#optional-warnings)
 also apply to prepared operations. No warning arises inside a discarded
-`if1` body. An ordinary `if` still prepares both branches.
+`if1` body. An `if` still prepares both branches.
 There is no unused-import warning or warning for an ordinary
 merge where a later import supplies the winning value.
 
@@ -126,51 +126,58 @@ merge where a later import supplies the winning value.
 
 ## Staging errors
 
-- [Phase and module boundaries](#phase-and-module-boundaries)
+- [Staging and module boundaries](#staging-and-module-boundaries)
 - [Families and specialization](#families-and-specialization)
 - [Generated code and bindings](#generated-code-and-bindings)
 - [Inference and implicit declarations](#inference-and-implicit-declarations)
 - [Overloads and permissions](#overloads-and-permissions)
 - [C names and output](#c-names-and-output)
 
-## Phase and module boundaries
+## Staging and module boundaries
 
 Apply the
-[phase rules](huc1-specification.md#11-source-levels-and-phase-classes),
+[staging rules](huc1-specification.md#11-source-levels-and-preparation),
 [import rules](huc1-specification.md#51-source-keywords-and-imports) and
 module state rules in section
 [1.8.1](huc1-specification.md#181-isolated-compiler-state-and-ordered-imports)
 at the declaration or selected use.
 
-The built-in [`meta` namespace](huc1-specification.md#21-bootstrap-boundary)
-is in scope before any import of a HUC1 file. Report these conflicts:
+The [compiler supplies `meta` and `std`](huc1-specification.md#21-bootstrap-boundary).
+HUC1 binds `meta` before imports. Import `std` to write its names.
+Neither module uses a project search path.
 
-- `module meta;` and `module meta.tools;` give
+- A user module called `meta`, `meta.tools`, `std` or `std.io` gives
+  [err-reserved-name](../huc0/diagnostics.md#err-reserved-name). The same
+  applies to a top-level declaration such as `struct std`.
+- In a function declaring `args: Types`, a declaration such as
+  `let args_0: i32 = 1;` gives
   [err-reserved-name](../huc0/diagnostics.md#err-reserved-name).
-- A top-level `struct meta` in a HUC1 file gives the same error.
-- `import meta;` in a HUC1 file gives
-  [err-builtin-import](#err-builtin-import).
-- `import app.meta;` in a HUC1 file gives
-  [err-import-alias](../huc0/diagnostics.md#err-import-alias). Suggest a
-  different alias, such as `import app.meta as tools;`.
+  Rename the local or the list. The [entry names](huc1-specification.md#51-source-keywords-and-imports)
+  are reserved even for an empty list. Check inserted declarations too.
+- Importing `meta` gives [err-builtin-import](#err-builtin-import).
+- An import alias that takes either reserved name, even implicitly in
+  `import app.std;`, gives [err-import-alias](../huc0/diagnostics.md#err-import-alias).
+  Suggest `import app.std as tools;`.
 
-A local variable named `meta` is valid. HUC1 imports only HUC1 files.
+Local variables can use either name. A generated canonical path such as
+`std::check_failed` still needs the module to be visible at the site.
 
 ### err-phase-keyword
 
-> unsupported phase spelling '{token}'
+> unsupported staging keyword '{token}'
 
-Spell a deferred helper with `fn helper<>()`. There is no `fn1` or `struct1`.
+Use `fn1` for a module-level builder, `fn helper<>()` for a deferred
+function and `struct Helper<>` for a deferred structure. Reject `struct1`.
 A keyword after a member separator follows the member grammar.
 
 ### err-phase-import
 
 > '{module}' is unavailable for {use} through this import
 
-A retained runtime reference needs an ordinary import. `import1` grants
-compiler-only access to a user module and cannot be re-exported with
-`pub`. A compiler operation such as `meta::allocate` left in runtime
-code gives [err-phase-escape](#err-phase-escape).
+A retained runtime reference needs `import`. `import1` grants
+compiler-only access to a module, including `std`. An `import1` cannot be
+re-exported with `pub`. A compiler operation such as `meta::allocate` left
+in runtime code gives [err-phase-escape](#err-phase-escape).
 
 **Notes** [note-import](../huc0/diagnostics.md#note-import)
 
@@ -199,8 +206,8 @@ exists, use [err-module-not-found](../huc0/diagnostics.md#err-module-not-found).
 > '{module}' belongs to a different source file
 
 An authored file, even the root, tries to open someone else's namespace or add
-an ordinary declaration there. Use an eligible `specialize module.name`
-declaration for an external specialization.
+a declaration there without a specialization. Use an eligible
+`specialize module.name` declaration for an external specialization.
 
 **Notes** [note-import](../huc0/diagnostics.md#note-import)
 
@@ -209,7 +216,7 @@ declaration for an external specialization.
 > cannot find the closing delimiter of this deferred {construct}
 
 The scanner cannot locate the end of an opaque body or deferred attribute
-list. An otherwise malformed skipped body gets no token, type or phase error.
+list. An otherwise malformed skipped body gets no token, type or staging error.
 
 **Notes** [note-source](../huc0/diagnostics.md#note-source)
 
@@ -217,8 +224,9 @@ list. An otherwise malformed skipped body gets no token, type or phase error.
 
 > '{construct}' requires a compiler-known boolean
 
-A phase condition such as `if1 (runtime_flag)` depends on runtime data or has
-the wrong type. Select at runtime with `if` when the data arrives only then.
+A compile-time condition such as `if1 (runtime_flag)` depends on runtime data
+or has the wrong type. Select at runtime with `if` when the data arrives only
+then.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -226,8 +234,8 @@ the wrong type. Select at runtime with `if` when the data arrives only then.
 
 > '{item}' cannot appear in the selected {context}
 
-After phase selection an item must be valid in that precise scope. A function
-statement cannot be inserted at module scope. Phase selection introduces no
+After selection an item must be valid in that precise scope. A function
+statement cannot be inserted at module scope. Selection introduces no
 extra runtime block.
 
 **Notes** [note-insertion](#note-insertion)
@@ -236,20 +244,21 @@ extra runtime block.
 
 > '{name}' has no value while this body is being prepared
 
-An `if1`, `@` or insertion tries to inspect an ordinary parameter or working
-local before execution. Supply a binder, use a `let1` value, or perform the
-test inside the executing body.
+An `if1`, `@` or insertion tries to inspect a value parameter or local before
+execution. Supply a binder, use a `let1` value, or perform the test inside the
+executing body.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
 
 ### err-phase-escape
 
-> compiler-only '{item}' cannot survive in runtime code
+> compiler-only '{item}' cannot appear in printed HUC0
 
-A retained function signature, field, value or operation requires compiler
-facilities. This includes keeping `meta::allocate` in runtime code. Select
-a separate program-mode implementation.
+A program body, signature or field requires compiler-only storage or
+operations. This includes retaining `meta::allocate` or a compiler
+check. Use `@std::check(test);` to check a compiler value during
+preparation or `#std::check(test);` to test it when the body runs.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-specialization](#note-specialization)
@@ -258,9 +267,14 @@ a separate program-mode implementation.
 
 > cannot write compiler value of type '{type}' as runtime source
 
-An evaluated expression has no allowed representation in printable source. For
-example, a pointer to compiler storage cannot be embedded in runtime code. An
-explicit text builder may produce suitable source instead.
+An evaluated expression has no allowed runtime spelling. A substitution
+can quote a compiler string or view. A pointer into an allocation cannot
+stand for a literal, even if the bytes end in zero. Use the complete view
+to copy the bytes into the fragment.
+
+For a captured operand, point to the compiler value that has no
+HUC0 spelling of the same type. In `#save(.count, text.size());`
+a compiler view `text` is the problem. Compute `@text.size()` first.
 
 **Notes** [note-source](../huc0/diagnostics.md#note-source)
 
@@ -268,9 +282,9 @@ explicit text builder may produce suitable source instead.
 
 > standalone '@' item must produce void or never, found '{type}'
 
-An `@` statement must complete a check or another compiler action. For a
-builder returning `meta::Code`, use `#builder();` to insert its output.
-Use other values in initializers.
+An `@` statement must complete a check or another compiler action.
+Use `#builder();` to insert a fragment. Keep a result with
+`let1 part: auto = #builder();`.
 
 ### err-phase-assignment
 
@@ -287,7 +301,7 @@ state. The item cannot be public.
 > '{name}' does not survive into this deferred body
 
 A method or a field default captures an enclosing type or impl block's
-`let1`, or a module phase-loop counter. Pass it explicitly or make it a
+`let1`, or a module compile-time loop counter. Pass it explicitly or make it a
 supported module binding.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
@@ -295,9 +309,9 @@ supported module binding.
 
 ### err-compiler-mutable
 
-> ordinary function cannot name mutable compiler binding '{name}'
+> non-generic function cannot name mutable compiler binding '{name}'
 
-An ordinary function refers directly to `let1 mut` storage. Pass an eligible
+A non-generic function refers directly to `let1 mut` storage. Pass an eligible
 pointer when evaluating a function, or use a deferred helper where compiler
 storage is permitted.
 
@@ -318,9 +332,9 @@ entry must use ordinary lifetime diagnostics.
 
 > cannot {operation} '{name}' through a read-only module fallback
 
-The active state lacks the entry and reads the declaring module's saved value.
-Mutating through an alias, extracting, destroying, or releasing that storage
-is forbidden. An independent copy can be valid.
+The current compiler state lacks the entry and reads the declaring module's
+saved value. Mutating through an alias, extracting, destroying, or releasing
+that storage is forbidden. An independent copy can be valid.
 
 **Notes** [note-source](../huc0/diagnostics.md#note-source),
 [note-evaluation](#note-evaluation)
@@ -341,14 +355,14 @@ finished. Define a shared helper in the original module scope instead.
 
 Compiler lifetime operations need real storage and the appropriate binding.
 For example, `drop` and `.[active]` cannot target module-level `let1` or
-expression bindings. `let1` itself takes no attribute list.
+captured operands. `let1` itself takes no attribute list.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
 ## Families and specialization
 
 See [angle headers](huc1-specification.md#12-uniform-generic-families),
-[selection](huc1-specification.md#13-selection-and-residual-declarations) and
+[selection](huc1-specification.md#13-selection-and-printing) and
 [generic variables](huc1-specification.md#14-generic-variable-families).
 Selection uses the headers. An error in the chosen body is reported for that
 request.
@@ -364,16 +378,17 @@ to specialize on an existing type. A request has only one angle list.
 
 > a {kind} family cannot be declared in {scope}
 
-A structure family must be at module scope. A function family belongs at
-module scope or as a type member. Generic `let` is allowed at module or local
-scope but cannot be a field.
+A structure or builder family must be at module scope. A `fn` family can also
+be a member. Generic `let` is allowed at module or local scope and cannot be a
+field.
 
 ### err-family-name
 
-> '{name}' cannot name both a generic family and an ordinary overload set
+> '{name}' cannot name both a generic family and a non-generic overload set
 
-A name already belongs to a primary or overload set. Use a full specialization
-such as `fn convert<><i32>(...)` for a concrete family case.
+One `fn` name already denotes a primary or an overload set. Use a full
+specialization such as `fn convert<><i32>(...)` for a concrete family
+case. A separate `fn1` family can share the name.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -381,17 +396,29 @@ such as `fn convert<><i32>(...)` for a concrete family case.
 
 > invalid binder '{binder}' because {reason}
 
-Each binder needs a name and type. Reject binding `mut`, a non-trailing
-default, a new default on a specialization, or an unsupported phase pack. For
-a typed value binder use `Count: usize`.
+Each binder needs a name and type. Reject `mut` on the name and defaults
+on specializations. A primary can give defaults to the last binders before the
+list. A [list binder](huc1-specification.md#variadic-families) must come last and takes no default. For
+`<Types: meta::Args, T: auto>` put `T` first. Reject a second list binder.
+
+For a [value key](huc1-specification.md#values-in-angle-brackets),
+identify the first disqualifying part. An Advanced type or a data
+pointer prevents a key. Inspect bases, array elements, all
+union members and the table pointer of a virtual structure.
+For `std::StringView`, point to `Slice<c8>.first`. A C union has no
+tracked selection to compare. A required part must have a written
+value. A pointer in a callback's signature is fine.
+For a special builder form use [err-builder-storage](#err-builder-storage).
 
 ### err-binder-kind
 
 > '{binder}' requires {expected}, found {actual}
 
-A supplied value, type or family has the wrong kind. A binder in `C<T>` must
-supply a family of the appropriate arity. An `auto` binder used as a type must
-hold a type.
+A supplied value, type or family has the wrong kind. `C<T>` matches
+a request with one angle entry after expansion. An `auto` binder used
+as a type must hold a type. Apply this check to each list entry and
+give its index. A whole family cannot be an entry. If `Types` holds
+a value, `args: Types` cannot use it as a parameter type.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -399,22 +426,67 @@ hold a type.
 
 > cannot deduce '{binder}' for '{family}'
 
-The argument types do not determine a unique binding or a required phase
+The argument types do not determine a unique binding or a required angle
 argument is missing. Supply it explicitly. A structure or variable needs its
-angle list even with zero binders.
+angle list even with zero binders. A constructor call cannot infer
+a structure's arguments. For `Tuple(1, true)` write
+`Tuple<i32, bool>(1, true)` or call a
+[factory](use-cases-and-examples.md#451-factory-functions).
+
+In [`notify(s, n)`](huc1-specification.md#deducing-a-list), identify
+entry zero, the `i64` from `s` and the `i32` from `n`. For different
+lengths give both counts and their sources. For an untyped `null`
+or overloaded name without context, show where the caller can
+write the type. A specialization cannot supply it.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-candidate](../huc0/diagnostics.md#note-candidate)
 
 ### err-phase-arguments
 
-> invalid phase arguments for '{family}' because {reason}
+> invalid angle arguments for '{family}' because {reason}
 
 The request has the wrong count, supplies a value unavailable to the compiler,
 or does not satisfy the declared type. A typed count such as `N: usize`
 requires a matching compiler value.
 
+For `f<Types: meta::Args>(args: Types)` the [supplied list](huc1-specification.md#deducing-a-list)
+is complete. Report both counts. In `f<i32>()` one operand is missing.
+In `f<i32>(1, true)` point to the extra operand. Write `f(1, true)`
+or `f<i32, bool>(1, true)`.
+
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-list-use
+
+> cannot use '{name}' as {role}
+
+Use `meta::Args` only for the last binder. Write
+`<Types: meta::Args>(args: Types)` for values or captures, or
+`args: Types*` for one pointer per type. An expanding parameter
+must come last. A whole list cannot supply one value, as in
+`type_of(args)`, `&args`, `copy args` or `old args`. Select
+`args[i]` for a parameter and `Types[i]*` for one pointer type.
+Reject `Types*[i]` and `mut<args>`. Each `mut?` entry has its own
+permission. Use `mut<args[i]>` to follow one pointer. For `1 + $args`
+point to the substitution at insertion.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-insertion](#note-insertion)
+
+### err-list-index
+
+> invalid index for '{name}' because {reason}
+
+Use an integer known during preparation. Point to the index and
+give the count for a range error. With three entries, `args[3]` and
+`args_3` are both past the end. Check `mut<args[i]>` at the same
+index, including in a result type. Write `args_0` in place of `args_00`.
+Use `for1` to visit the entries. Reading a `let` binding too early
+to compute an index gives [err-preparation-value](#err-preparation-value).
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
 
 ### err-specialization-header
 
@@ -423,6 +495,12 @@ requires a matching compiler value.
 The primary must already exist, and the pattern and binders must be well
 formed. A specialization has no independent `pub`. Place `if1` inside the
 body, never on the selection header.
+
+Use `<><>` only for a primary whose sole binder is a list. Match one
+pattern per leading binder first. A list binder must stand last in
+its own brackets. Reject `<Rest, T>`, `<Rest[0], Rest>` and `<Rest*>`.
+A function specialization keeps the primary's expanded parameter types
+and forms. A parameter such as `rest: Rest*` can preserve those types.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -492,9 +570,9 @@ Point to that first use, including when it occurs in compiler code.
 
 > generic variable '{name}' needs a plain header and a selection block
 
-Reject outer attributes, binding `mut`, type or initializer on a generic `let`
-at header parsing, even before a request. Put them on the inner declaration. A
-selection block requires an angle header.
+Reject outer attributes, `mut` on the name, type or initializer on a generic
+`let` at header parsing, even before a request. Put them on the inner
+declaration. A selection block requires an angle header.
 
 ### err-generic-let-result
 
@@ -510,8 +588,8 @@ correctly named value.
 
 > cannot insert code in a generic variable selection body
 
-Reject `#` in the selected body, including an inner attribute list. Select an
-ordinary declaration with `if1` instead.
+Reject `#` in the selected body, including an inner attribute list. Select a
+declaration with `if1` instead.
 
 **Notes** [note-specialization](#note-specialization)
 
@@ -557,20 +635,24 @@ For early reads through calls see
 
 ## Generated code and bindings
 
-Check
-[bindings](huc1-specification.md#171-value-bindings-and-expression-bindings)
-before execution and
-[generated text](huc1-specification.md#32-code-values-and--insertion) at its
-insertion site. Attach the source of the fragment and the request that built
-it.
+At [preparation](huc1-specification.md#32-code-values-and--insertion),
+check the binding and kind of every substitution, including in branches skipped
+during execution. An unknown `$nmae` gives [err-unknown-name](../huc0/diagnostics.md#err-unknown-name). Reject a float,
+type, fragment or captured expression used to finish a name. At construction,
+reject a negative integer ending and show the call that supplied it. Check the
+resulting items and block substitutions at insertion. Show the builder and
+insertion chain for generated tokens. Point into the caller's block for errors
+in its statements.
 
 ### err-expr-type
 
 > expression of type '{actual}' cannot bind exactly to '{expected}'
 
-Captured runtime-dependent expressions need an exact representable type. A
-permission drop allowed for ordinary values cannot silently wrap captured
-text. Pass an expression whose type already matches.
+An operand must have the exact parameter type. A capture cannot drop
+pointer permissions. A program body needs a HUC0 expression. In a
+compiler body the expression may use a compiler local that will exist
+when that body runs. For a fixed compiler value without a spelling,
+see [err-materialize](#err-materialize).
 
 **Notes** [note-required-type](../huc0/diagnostics.md#note-required-type)
 
@@ -578,44 +660,55 @@ text. Pass an expression whose type already matches.
 
 > '{name}' describes an expression and cannot be used as a value
 
-Execution tries to read, mutate, address, return or store a captured
-parameter, or inspect it through a method. Pass it on unchanged or extract its
-text. `mut` on the parameter creates no value slot.
+The builder tries to read, mutate, address, return or store a capture.
+Forward the parameter unchanged, inspect its type with `type_of` or
+its spelling with `meta::expr`, or substitute it with `$`. For
+`if (enabled)`, show `if ($enabled)` in the fragment and the alternative
+of an eligible angle argument such as `<Enabled: bool>`.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-evaluation](#note-evaluation)
 
-### err-expr-query
+### err-capture-scope
 
-> 'meta::is_expr_param' requires a parameter of the current function
+> captured '{name}' no longer names the original declaration
 
-The argument is a local, literal, member access or another expression.
-Parentheses around the parameter are allowed. During preparation the query
-exposes only the binding kind.
+A declaration used by a captured expression is hidden or out of scope
+at insertion. Point to the original declaration, the hiding declaration
+if any, and the insertion. A generated local needs a different name
+when it would hide a captured local.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-source](../huc0/diagnostics.md#note-source),
+[note-insertion](#note-insertion)
 
 ### err-expr-text
 
-> 'meta::expr' requires an expression-bound parameter
+> 'meta::expr' requires a captured parameter of this builder
 
-A value parameter or arbitrary expression is passed to `meta::expr`. Use
-`if1 (meta::is_expr_param(x))` to select the appropriate branch. The text
-is available during execution.
+Pass an expression parameter of the executing `fn1`, optionally
+parenthesized. For a list, select one capture with `meta::expr(args[i])`.
+A value parameter, special form, local or arbitrary expression has
+no incoming capture. The returned `std::StringView`
+describes the parenthesized operand without evaluating it.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
 ### err-text-argument
 
-> '{operation}' expects {count} compile-time text arguments
+> 'meta::error' expects a compiler-known string literal or std::StringView
 
-A code constructor, module action or `meta::error` receives the wrong
-argument count or kind. Use a string literal or `meta::Text`.
+Pass one literal or a compiler-known view. For a computed message,
+build a `std::String` with `append` and `append_number`, then pass
+`message.view()`. A string argument to `#` is a different error.
 
 ### err-insertion-type
 
 > '#' expects meta::Code, found '{type}'
 
-A builder returns plain text or a runtime value. Use `meta::local(text)`
-to construct local code, then insert it in a statement.
+A string cannot supply executable code. Build a `meta::Code` with
+`meta::local { work(); }`. To emit text as data, substitute it inside
+the braces. A name literal such as `.item` supplies only a spelling.
 
 **Notes** [note-insertion](#note-insertion)
 
@@ -629,15 +722,93 @@ parse or type errors for errors inside otherwise eligible items.
 
 **Notes** [note-insertion](#note-insertion)
 
-### err-code-hole
+### err-builder-header
 
-> invalid generated block hole because {reason}
+> invalid builder '{name}' because {reason}
 
-A code value contains more than one hole, a required block is missing, or the
-hole occurs inside an expression. An `around` hole must accept a braced
-statement block.
+A builder takes no receiver, attributes, written result type or
+`let1` parameter. A capture cannot take `mut` on the name.
+For a misplaced declaration use [err-family-scope](#err-family-scope).
+Only a builder can specialize a builder. Match parameter forms and
+types after substitution.
 
-**Notes** [note-insertion](#note-insertion)
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-builder-call
+
+> cannot call builder '{name}' because {reason}
+
+Select a builder with `#`. A bare call or `@f()` selects `fn`. If only
+a builder exists, point to its declaration and show the required prefix.
+Reject calls through objects or types, discarded fragments, and a
+selected builder that fails to return a fragment on every path.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-insertion](#note-insertion)
+
+### err-builder-storage
+
+> cannot use '{type}' in {context}
+
+Reject special builder forms in a `fn` signature, function type,
+field, array, pointer, container or specialization argument. For
+`fn make<>() -> meta::Code`, write `fn1 make()` and omit the result
+type. Check aliases, deduction, defaults and patterns.
+A fragment can live in a compiler binding.
+A constructed name can only initialize a fixed `meta::Name` local
+in an executing builder. A block parameter has no stored value.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-specialization](#note-specialization)
+
+### err-builder-name
+
+> invalid generated name because {reason}
+
+A name argument needs a name literal or an unchanged name parameter.
+`meta::Name(view)` takes exactly `std::StringView` and validates every
+byte of one identifier immediately. Reject empty or invalid names, a
+leading dot, an embedded zero and `_`. Point to the construction even
+if the name is unused. A quoted string in an identifier position needs
+a name constructed before substitution.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-insertion](#note-insertion), [note-evaluation](#note-evaluation)
+
+### err-block-parameter
+
+> invalid meta::Block parameter because {reason}
+
+Only the first parameter of a builder may have type `meta::Block`.
+Reject a second one, `mut`, a default or a changed block requirement
+in a specialization. The block does not occupy an argument position.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
+
+### err-block-attachment
+
+> invalid caller block because {reason}
+
+A builder declaring `meta::Block` needs `: { … }` at insertion, even
+for empty code. A saved fragment carries this requirement. Point to
+its original call. Reject an unexpected block, a missing colon and a
+block supplied to a builder call in an expression.
+
+**Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
+[note-insertion](#note-insertion)
+
+### err-block-substitution
+
+> cannot substitute the caller's block because {reason}
+
+A reached `$body` must stand where a statement block can go. Reject
+passing a block to another function, including through a fragment
+that needs a block. Check copies and splices, nested code literals,
+module actions and other insertions. A builder cannot
+return a fragment needing a block without declaring `meta::Block`.
+
+**Notes** [note-source](../huc0/diagnostics.md#note-source),
+[note-insertion](#note-insertion), [note-evaluation](#note-evaluation)
 
 ### err-generated-module-name
 
@@ -646,18 +817,19 @@ statement block.
 
 The builder wrote an import alias instead of a canonical path. Use
 `library::output::record` if that module and declaration are visible. Authored
-code inside an inserted hole retains its aliases.
+code in the caller's block retains its aliases.
 
 **Notes** [note-insertion](#note-insertion),
 [note-import](../huc0/diagnostics.md#note-import)
 
 ### err-module-action
 
-> '{action}' requires direct program-mode preparation
+> '{action}' can only publish declarations while preparing the program
 
-Execution reached a module action in evaluation mode, including inside a
-builder. Return text to the preparation site and perform the action there
-under an appropriate mode guard.
+A module action was reached while preparing a compiler call, including
+a builder. A builder can return a fragment containing the action.
+Publish it by inserting the fragment while preparing the program.
+For program-only work use `if1 (meta::for_program())`.
 
 **Notes** [note-evaluation](#note-evaluation),
 [note-insertion](#note-insertion)
@@ -675,10 +847,10 @@ when it runs at file end.
 
 ### err-module-action-owner
 
-> cannot emit ordinary declarations in another module's namespace
+> a module action cannot add declarations to another module's namespace
 
 A specialization in someone else's namespace tries a module action, or
-inserted text tries to introduce an import or foreign module section. Declare
+inserted code tries to introduce an import or foreign module section. Declare
 helpers in the owning file's namespace.
 
 **Notes** [note-insertion](#note-insertion),
@@ -697,8 +869,10 @@ declaration first or publish an eligible declaration with `module_before`.
 
 > generated declaration '{name}' conflicts with an earlier declaration
 
-The declarations fail the sharing test or are never shareable. Two identical
-generated module `let1` declarations still conflict. Report both origins.
+The declarations fail the sharing test or are never shareable. Identical
+renderings can carry different bindings. Compare each token, including
+whether it is bound or left for lookup. Two identical generated module
+`let1` declarations still conflict. Report both origins.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-insertion](#note-insertion)
@@ -718,11 +892,11 @@ position explicitly.
 
 ### err-generated-attributes
 
-> expected a comma-separated attribute list without a block hole
+> expected a comma-separated attribute list without a caller block
 
-An inserted attribute fragment contains a hole or non-attribute text. Empty
-output contributes no entry. Check the combined list for conflicting or
-repeated attributes after insertion.
+Reject a fragment that needs a caller block, an attached block or a
+non-attribute item. Empty output contributes no entry. Check the
+combined list for conflicting or repeated attributes after insertion.
 
 **Notes** [note-insertion](#note-insertion)
 
@@ -800,10 +974,11 @@ the resulting range in the selected specialization.
 
 ### err-type-query
 
-> '{query}' requires a complete runtime type at this point
+> '{query}' cannot inspect '{type}' at this point
 
-A query has an ineligible operand or needs a complete type here.
-The size of a pointer is available even if the pointee is incomplete.
+A layout query needs a complete program type. A pointer to an incomplete
+program type has a known size. A name or caller block has no object
+properties to inspect. A code fragment has no runtime layout.
 Only `is_copyable` and `is_relocatable` can use an unfinished native
 record. A [field offset](huc1-specification.md#field-offsets) needs
 the whole layout. For an incomplete C view supplied to a generic, see
@@ -830,7 +1005,7 @@ typed expression first. A valid operand is inspected without moving its value.
 
 > invalid forward declaration for '{family}' because {reason}
 
-Only function and structure primaries may be forwarded. Keep defaults on
+Only `fn`, `fn1` and `struct` primaries may be forwarded. Keep defaults on
 the first declaration. A structure family forward has no attributes,
 including generated ones. Repeat
 `callconv` on a generic function forward if present.
@@ -853,7 +1028,7 @@ container and the query that needs the element's definition. See
 
 ## Overloads and permissions
 
-See [overload selection](huc1-specification.md#57-ordinary-overloads),
+See [overload selection](huc1-specification.md#57-non-generic-overloads),
 [function values](huc1-specification.md#512-function-types-and-function-values)
 and permission inference in section
 [5.13](huc1-specification.md#513-a-permission-that-follows-the-argument).
@@ -864,7 +1039,10 @@ and permission inference in section
 
 Receiver form or return type alone cannot distinguish overloads. Do not
 combine method and static functions under one name or add an overload for a
-permission already covered by `mut?`.
+permission already covered by `mut?`. Identical signatures after
+expansion give [err-duplicate-name](../huc0/diagnostics.md#err-duplicate-name).
+This includes `init(&mut self)` beside `init(&mut self, args: Types)`
+when the structure's list is empty.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -881,9 +1059,12 @@ virtual slot and call a helper family from its body.
 
 > '{name}' needs a complete expected function type to select a value
 
-As a value, an overload set or permission-dependent family needs an exact
-expected type. For example, `let f: auto = Buffer<i32>::data<>;` cannot choose
-a permission. Supply the function type or `as<F>`.
+As a value, an overload set needs an exact expected function type.
+A family request needs one for permission selection only if a `mut?`
+parameter or receiver [remains after expansion](huc1-specification.md#5136-the-name-as-a-function-value).
+Identify the first unresolved position. For `let f: auto = scan<i32>;`
+it is `args_0`. Supply the function type or `as<F>`. Accept
+`let f: auto = scan<>;` because it has no such position.
 
 **Notes** [note-candidate](../huc0/diagnostics.md#note-candidate)
 
@@ -933,9 +1114,11 @@ field may use a boolean binder.
 
 > '{name}' cannot supply a permission here
 
-`mut<name>` and `meta::is_writable(name)` require a suitable pointer
-parameter of the same function or a borrowed receiver. A binding's `mut` alone
-and a chain of dependent permissions are ineligible.
+`mut<name>` and `meta::is_writable(name)` require a pointer parameter
+of the same function or a borrowed receiver. Apply the same check to
+`args[i]` and its expanded name, such as `args_0`. A binding's `mut`
+alone and a chain of dependent permissions are ineligible. Report an
+invalid index with [err-list-index](#err-list-index).
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration)
 
@@ -968,7 +1151,7 @@ same entity.
 
 > C blocks must be written directly at module scope
 
-A generated fragment or selected phase branch contributes an `extern "C"`
+A generated fragment or selected `if1` arm contributes an `extern "C"`
 block. Put it in the original module and use C preprocessing inside the block.
 
 **Notes** [note-insertion](#note-insertion)
@@ -1018,7 +1201,7 @@ different dependency fingerprint. Name the packages to rebuild. See
 These checks run on the executed path with the target layout. A failure
 stops the evaluation and carries its call stack, regardless of runtime
 warning settings. See HUC1 specification section
-[4.1](huc1-specification.md#41-ordinary-functions-in-compiler-execution).
+[4.1](huc1-specification.md#41-running-functions-in-the-compiler).
 
 - [Operations in the evaluator](#operations-in-the-evaluator)
 - [Storage in the evaluator](#storage-in-the-evaluator)
@@ -1116,7 +1299,7 @@ available.
 > cannot perform a volatile access during compiler execution
 
 An executed volatile intrinsic or foreign place requires an observable runtime
-access. Select the target runtime operation only in program mode.
+access. Select the target operation only while preparing the program.
 
 **Notes** [note-evaluation](#note-evaluation)
 
@@ -1296,7 +1479,9 @@ eight-byte-aligned storage fails for a type requiring eight, even if it fits.
 
 An executed access writes actually fixed storage, violates a pointer's access
 type, or uses the wrong object type after a cast. A cast cannot make the
-storage writable.
+storage writable. The spelling owned by a name and the bytes returned
+by `meta::expr` are immutable. Edit the independent string returned by
+`name.str()` on an incoming name.
 
 **Notes** [note-source](../huc0/diagnostics.md#note-source),
 [note-evaluation](#note-evaluation)
@@ -1318,13 +1503,12 @@ to the operand and identify the first unwritten element.
 
 > cannot {operation} '{place}' because it has no live value
 
-An operation needs a value in an inactive slot, including a field moved out
+An operation needs a value in an empty slot, including a field moved out
 through a pointer. A valid scalar store may start a lifetime. Raising an
-active flag creates no value. This also covers an inactive union
-member and an attempted store through an unbuilt HUC structure
-or array of HUC structures inside a union. Report an unreadable
-element of a live member as [err-eval-unwritten](#err-eval-unwritten)
-when it has no written value in the current lifetime.
+active flag creates no value. This also covers a union member outside its
+lifetime and an attempted store through an unbuilt HUC structure or array of
+HUC structures inside a union. Report an unreadable element of a live member as
+[err-eval-unwritten](#err-eval-unwritten) when it has no written value in the current lifetime.
 
 **Notes** [note-moved](../huc0/diagnostics.md#note-moved),
 [note-ended](../huc0/diagnostics.md#note-ended),
@@ -1364,9 +1548,9 @@ note [note-evaluation] while evaluating 'renew()'
 
 > cannot {operation} '{object}' while '{part}' is unbuilt
 
-A whole-object read, transfer, copy, handover or cleanup requires an inline
-object that was never built or has been extracted. Unwritten scalar bytes
-alone do not make a whole transfer invalid.
+A whole-object read, transfer, copy, handover or cleanup requires an object
+that was never built or has been extracted. Unwritten scalar bytes alone do not
+make a whole transfer invalid.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-moved](../huc0/diagnostics.md#note-moved),
@@ -1388,8 +1572,8 @@ extracted field does restore that field. See
 
 > cannot relocate '{owner}' with a live non-relocatable '{type}' payload
 
-An executed transfer would move a live address-dependent payload hidden in an
-inline byte array or union. Keep the owner stable or remove the payload first.
+An executed transfer would move a live address-dependent payload hidden in a
+byte array or union. Keep the owner stable or remove the payload first.
 
 **Notes** [note-declaration](../huc0/diagnostics.md#note-declaration),
 [note-evaluation](#note-evaluation)
@@ -1471,7 +1655,8 @@ the block is released.
 
 At a top-level evaluation boundary a live block is unreachable from `let1`
 storage, or a block survives final module cleanup. A reachable allocation may
-outlive an individual compiler call.
+outlive an individual compiler call. A view from `meta::expr` needs
+no release. The `std::String` from `code.render()` owns its bytes.
 
 **Notes** [note-allocation](#note-allocation),
 [note-evaluation](#note-evaluation)
@@ -1498,7 +1683,7 @@ same declaration can contribute different origins.
 Identify the family and actual bindings at the request that selected this
 body. For a queued body, show the request that first queued it and follow
 its callers back to the original use. For `copy`, `drop` and virtual methods
-start with the first runtime use that needed the structure's definition.
+start with the first use in the program that needed the structure's definition.
 
 ### note-insertion
 
@@ -1511,7 +1696,7 @@ Preserve the generated buffer for the failing range.
 
 > corresponding output is at {location}
 
-Add the printed location when output exists. Private evaluation bodies have no
+Add the printed location when output exists. A compiler body has no
 printed range.
 
 ### note-evaluation

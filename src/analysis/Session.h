@@ -2,6 +2,7 @@
 #include "common/SpanIndex.h"
 #include "huc/analysis/Analysis.h"
 #include "huc/front/Mir.h"
+#include <mutex>
 
 namespace huc {
 struct Analysis::State {
@@ -18,16 +19,25 @@ struct Analysis::State {
         Span span;
         bool declaration;
     };
-    std::map<Span, Occurrence> names;
-    std::vector<std::vector<Span>> uses;
-    SpanIndex<front::TypeId> types;
-    SpanIndex<size_t> functions;
+    struct QueryIndex {
+        QueryIndex(const front::Program &, const mir::Unit &);
+        std::map<Span, Occurrence> names;
+        std::vector<std::vector<Span>> uses;
+        SpanIndex<front::TypeId> types;
+        SpanIndex<size_t> functions;
+    };
+    const QueryIndex &queries() const;
+
     front::TypeId type_at(FileId, uint32_t) const;
     SymbolInfo describe(const Occurrence &) const;
-    void index(const AnalysisRequest &, const foreign::Session &);
+    void collect_dependencies(const AnalysisRequest &, const foreign::Session &);
     explicit State(const AnalysisRequest &r)
         : sources(r.overlays), diagnostics(r.warnings), revision(r.revision) {}
     const Occurrence *resolve(FileId, uint32_t offset) const;
+
+  private:
+    mutable std::once_flag indexed;
+    mutable std::optional<QueryIndex> index;
 };
 namespace analysis {
 // A session owns all target-specific resources until emission finishes.

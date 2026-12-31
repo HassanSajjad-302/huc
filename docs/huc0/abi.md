@@ -2,20 +2,20 @@
 
 *An application binary interface (ABI) describes how compiled code lays
 out values, passes arguments and returns results. Calls between HUC
-functions use HUC0's native calling convention by default. Calls to C
+functions use the HUC0 calling convention by default. Calls to C
 and to `callconv(c)` functions use the target's C convention.*
 
 ## 1. Scope and stability
 
-This reference describes HUC0's native ABI on **x86-64 Linux** and the
+This reference describes the HUC0 ABI on **x86-64 Linux** and the
 lifetime rules that apply across calls. The [language specification](huc0-specification.md)
-defines what a program may observe. The native calling convention and
+defines what a program may observe. The HUC0 calling convention and
 internal symbol names can change between HUC releases.
 
 | Question | Where to look |
 |---|---|
 | How is a value represented in memory? | [Data layout](#2-data-layout) |
-| Does a call use registers or an address? | [Native calling convention](#3-native-calling-convention) |
+| Does a call use registers or an address? | [HUC0 calling convention](#3-huc0-calling-convention) |
 | Who owns the argument, and when may a pointer access it? | [Ownership and lifetime](#4-ownership-and-lifetime-across-calls) |
 | Where is a returned local constructed? | [Result storage](#5-result-storage-and-result-locals) |
 | How does a call select an implementation? | [Function values and dispatch](#6-function-values-and-virtual-dispatch) |
@@ -26,7 +26,7 @@ The [companion study](abi-comparison.md) compares generated code with
 C, C++ and Rust and explains how to reproduce the measurements.
 
 HUC0 compiles a program as [one translation unit](huc0-specification.md#2-program-structure).
-Rebuild native callers and callees together. Use the target C convention
+Rebuild HUC0 callers and callees together. Use the target C convention
 for an external interface. The [compiler architecture](../compiler-architecture.md#135-names-translation-units-and-artifacts)
 describes linkage and the hosted `main` entry point. The language also
 defines [GPU kernel entry points](huc0-specification.md#497-function-and-parameter-attributes)
@@ -35,17 +35,17 @@ directly. The x86-64 backend does not implement GPU kernels.
 
 ## 2. Data layout
 
-HUC0 stores a value of type `T` inline in its containing object. Use
+HUC0 stores a value of type `T` directly in its containing object. Use
 `size_of<T>()` and `align_of<T>()` for the size and required alignment on
 the selected target. Use
 [`offset_of<T>(.field)`](huc0-specification.md#674-target-layout-queries)
-for an inline field's byte offset. HUC0 and the embedded C compiler use the same
+for a field's byte offset. HUC0 and the embedded C compiler use the same
 [target description](../compiler-architecture.md#131-runtime-representation).
 
 ### 2.1 Sizes and alignments on x86-64 Linux
 
 Both columns give bytes. These are the sizes and alignments of values
-in memory. The [calling convention](#3-native-calling-convention)
+in memory. The [calling convention](#3-huc0-calling-convention)
 determines how they travel across a call.
 
 | Type | Size | Alignment |
@@ -59,7 +59,7 @@ determines how they travel across a call.
 
 A [closed enum](huc0-specification.md#411-closed-enums) has the size,
 alignment and signedness of its declared representation. Pass and return
-it as that scalar in native calls. For example, `enum Kind : u8` takes
+it as that scalar in HUC0 calls. For example, `enum Kind : u8` takes
 one byte in memory. An alias adds a name without changing the bits or
 adding a tag. Only named values are valid.
 
@@ -70,8 +70,8 @@ adding a tag. Only named values are valid.
 | [Structure](huc0-specification.md#46-structures) | Fields follow declaration order, with target alignment and padding. |
 | Empty native structure | One byte by default. Explicit alignment still determines size and array stride. |
 | [Array](huc0-specification.md#472-layout) `T[N]` | Size is `N * size_of<T>()`. Alignment is `align_of<T>()`. The element stride includes the element's own padding. |
-| [Base part](huc0-specification.md#4103-layout) | The base occupies offset zero. The derived fields follow it. A plain hierarchy adds no hidden pointer. |
-| Virtual structure | One hidden pointer at offset zero selects the type's read-only method table. Derived structures share the pointer. Size and alignment include it. |
+| [Base part](huc0-specification.md#4103-layout) | The base occupies offset zero. The derived fields follow it. A plain hierarchy adds no table pointer. |
+| Virtual structure | One table pointer at offset zero selects the type's read-only method table. Derived structures share the pointer. Size and alignment include it. |
 | [Native union](huc0-specification.md#412-native-unions) | All members start at offset zero. Round the largest size up to the union alignment. There is no implicit tag. |
 | [C record or union](c-integration.md#41-type-mapping-rules) | Clang supplies the target layout, including the layout of C bit-fields. |
 | [Active state](../compiler-architecture.md#134-explicit-lifetimes-and-cleanup) | Any flag needed for conditional cleanup lives outside the value. It contributes no field or padding to `T`. |
@@ -83,7 +83,7 @@ of its type. An under-aligned field may require an aligned temporary
 when a call produces its value. A [bit-field](huc0-specification.md#496-bit-fields)
 has no independently addressable slot.
 
-## 3. Native calling convention
+## 3. HUC0 calling convention
 
 HUC0 classifies each parameter and the result by type.
 A destructor alone does not change the classification. A
@@ -105,7 +105,7 @@ preserves argument evaluation, construction, handover and cleanup.
 The value has an address when needed. This rule applies to a whole
 parameter or result and removes no fields from enclosing objects.
 
-For other relocatable aggregates the [native classifier](../../src/huc0/Abi.cpp)
+For other relocatable aggregates the [HUC0 classifier](../../src/huc0/Abi.cpp)
 asks how the target would **return** a C record with the same fields and
 layout. It makes this decision for each type independently. For an
 array use a record containing one array field. Use the corresponding
@@ -154,7 +154,7 @@ ordinary machine argument, before any receiver and other arguments.
 The callee writes the result there and returns no value in registers.
 In particular, it need not return the destination address in `rax`.
 
-Direct calls, calls through native function values and virtual dispatch
+Direct calls, calls through HUC0 function values and virtual dispatch
 all start from this signature-based convention. A caller need not see
 the body or know whether it uses `[result]`. When the compiler can
 rewrite every call to a private function, it may change the machine
@@ -180,7 +180,7 @@ regardless of how the compiler transports those parameters.
 |---|---|
 | Existing Basic value | Copy the value. The source stays live. |
 | Eligible existing Advanced value | Relocate it. The source becomes Inactive without cleanup. The parameter takes over cleanup. |
-| Existing non-relocatable value | Ordinary transfer is a compile-time error. A fresh construction or an explicit `copy`, when available, can initialize a parameter. |
+| Existing non-relocatable value | Relocation is an error. A fresh construction or an explicit `copy`, when available, can initialize a parameter. |
 | Fresh value | Construct in the immediate destination. A non-relocatable value retains that address across the call. |
 
 1. Bind each argument before starting the next, from left to right.
@@ -333,7 +333,7 @@ encodes a virtual slot as the byte offset of the entry plus one. Zero
 means null. The encoded value must be below 2³¹. The slot contains
 neither a receiver nor a code address.
 
-A call through a slot uses the receiver's hidden pointer to find the
+A call through a slot uses the receiver's table pointer to find the
 table, then selects the entry. The caller supplies an indirect result
 address before the receiver, as for a direct call. An exact method
 call can select the implementation directly. See the
@@ -349,7 +349,7 @@ and a C function in different ways.
 
 | Interface | Convention |
 |---|---|
-| A native HUC function using a C record | Classify the record under [section 3](#3-native-calling-convention). |
+| A native HUC function using a C record | Classify the record under [section 3](#3-huc0-calling-convention). |
 | A function declared in an `extern "C"` block | Use [Clang's classification](c-integration.md#51-direct-calls) of the C signature, including parameter extensions and aggregate transport. |
 | A HUC-defined `callconv(c)` function | Use the [target C ABI](c-integration.md#62-c-abi-functions) from the start. Its supported signatures exclude records, unions and arrays by value. |
 | A callback or exported function | A [callback](c-integration.md#63-callbacks-and-function-pointers) can be passed by address. [`export`](c-integration.md#64-exports) also makes the C name available for linking. |
@@ -370,7 +370,7 @@ permits a pointer to it. A use requiring its object layout gets
 no visible definition still gets [err-c-incomplete](diagnostics.md#err-c-incomplete).
 
 In the [boundary test](../../tests/abi/boundary.huc0), `Big` holds
-three C `long` fields. A native call on x86-64 Linux passes pointers
+three C `long` fields. A HUC0 call on x86-64 Linux passes pointers
 to the result and the bound parameter. The separately compiled
 [C function](../../tests/abi/boundary.c) `exchange` receives a stack
 copy of the same record. It writes the result into caller-supplied
@@ -400,7 +400,7 @@ fn peek(path: c8*) -> i32 {
 }
 ```
 
-In the native convention `open` can return the field in a register.
+In the HUC0 calling convention `open` can return the field in a register.
 Handover leaves `peek` responsible for the file. It binds the value
 from `sys_read` before closing the descriptor. With `[norelocate]` on
 `File`, `peek` instead passes the address of `f` to `open`. The

@@ -1,0 +1,64 @@
+module examples.code_builders;
+
+import std;
+
+// The loop is inserted while the compiler prepares counters. It reads
+// names when the builder runs, with one owned string per entry.
+fn1 counters() {
+    let mut names: std::Vector<std::String>;
+    names.push(std::String("hits"));
+    names.push(std::String("misses"));
+    let mut code: meta::Code = meta::local {};
+    #std::each(names.view(), .entry): {
+        let name: meta::Name = meta::Name(entry->view());
+        code = meta::local { $code let mut $name: i32 = 0; };
+    }
+    return code;
+}
+
+fn1 when(body: meta::Block, enabled: bool) {
+    return meta::local { if ($enabled) $body };
+}
+
+fn1 once(body: meta::Block) {
+    return meta::local { $body };
+}
+
+fn1 numbered<Number: u32>(base: meta::Name) {
+    let mut word: std::String = base.str();
+    word.append_number(Number);
+    let name: meta::Name = meta::Name(word.view());
+    let code: meta::Code = meta::local { let $name: c8* = $word; };
+    word.clear();
+    return code;
+}
+
+fn count(value: i32) -> i32 {
+    #counters();
+    #when(value > 0): { hits += 1; }
+    #when(value <= 0): { misses += 1; }
+    return hits - misses;
+}
+
+fn middle<Tag: c8[3]>() -> c8 {
+    return @Tag[1];
+}
+
+fn main() -> i32 {
+    let1 part: meta::Code = #once();
+    let1 text: std::String = part.render();
+    @std::check(text.view().equals(std::StringView("$body")));
+    let mut n: i32 = 0;
+    #part: { n += 1; }
+    #part: { n *= 2; }
+    #std::check(n == 2);
+
+    let1 tag: c8[3] = ['a', '\x00', 'b'];
+    if (middle<tag>() != middle<['a', '\x00', 'b']>()) { return 1; }
+    if (count(1) != 1 || count(0) != -1) { return 2; }
+    #numbered<42>(.item);
+    if (!std::StringView(item42).equals(std::StringView("item42"))) {
+        return 3;
+    }
+    return 0;
+}

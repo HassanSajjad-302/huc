@@ -7,9 +7,11 @@ illustrative library designs, not additional language features. `Point`,
 
 ## 1. Containers and element value semantics
 
-The following APIs illustrate a possible standard library; the container
-design is not yet approved. They show how a container can use the
-same Basic/Advanced rules without adding another ownership model.
+The [bundled library draft](../../lib/std.huc1) supplies `Vector`.
+Its element operations follow the same Basic and Advanced rules as
+other code. A vector can hold `std::String` values in either kind
+of body. Keep generated fragments in compiler bindings. A block,
+a name or a fragment cannot be a container element.
 
 The code in this section is HUC1-facing library source: `Vector<T>` is a
 generic family request. Before HUC0 checking, staging replaces every request
@@ -18,7 +20,7 @@ with the name of a concrete type. HUC0 itself never parses `Vector<T>`.
 ```huc
 module examples.vector_values;
 
-import std.collections as collections;
+import std as collections;
 
 // Point and HeapText refer to the types in the runtime value-semantics guide.
 
@@ -50,8 +52,8 @@ A reallocation of `Vector<T>`:
 - cannot hold `[norelocate]` elements, because growth relocates them; a
   library can reject them early with `is_relocatable<T>()`;
 - never calls a `copy` method merely to relocate elements;
-- does not drop old element places that relocation made inactive;
-- drops every element that remains active exactly once;
+- excludes the empty source slots from cleanup;
+- drops each remaining live Advanced element once;
 - may invalidate raw pointers into its storage without a diagnostic.
 
 The container is responsible for its backing storage and initialized element
@@ -66,7 +68,7 @@ transfer itself. For example, with the runtime guide's `File` type:
 fn pop_file(storage: mut File*, length: mut usize*) -> File {
     let last: usize = *length - 1;
     let [result] mut file: File = *(storage + last);
-    *length = last; // exclude the inactive slot from later element cleanup
+    *length = last; // exclude the empty slot from later element cleanup
     return file; // hand over ownership; the old element is not cleaned up
 }
 ```
@@ -101,7 +103,7 @@ fn clear_files(storage: mut File*, length: mut usize*) -> void {
 }
 ```
 
-Relocation into a different inactive slot can be written
+Relocation into a different empty slot can be written
 `init_at(destination, *source)` through writable pointers. For an
 Advanced element the old slot then needs no destruction; container bookkeeping
 must exclude it from later cleanup. Deallocating backing storage is a separate
@@ -252,5 +254,5 @@ fn dispose<T: auto>(mut value: T) -> void {
 
 During compiler execution the `drop` statement and an assignment to
 `.[active]` also apply to function-local `let1 mut` with scoped cleanup, not
-module-level `let1` or expression bindings. Setting the flag to false does
+module-level `let1` or captures. Setting the flag to false does
 not relax allocation leak checks.

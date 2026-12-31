@@ -59,6 +59,27 @@ TEST(mir_reject_bad_call) {
         }
     throw std::runtime_error("missing call");
 }
+TEST(mir_reject_incomplete_flow) {
+    test::Fixture f("fn f(x: i32) -> i32 { return x; }");
+    f.valid();
+    Body body;
+    body.places.add({front::i32_type, Storage::Local});
+    auto entry = body.blocks.add();
+    auto exit = body.blocks.add();
+    body.blocks[entry].end = {End::Jump, {}, {}, exit};
+    body.blocks[exit].end = {End::Return};
+    verify(body, f.program);
+
+    body.stage = Stage::Checked;
+    rejects(body, f.program, "unreachable entry block");
+    body.blocks[entry].reachable = true;
+    rejects(body, f.program, "incomplete cleanup state");
+    body.blocks[entry].incoming = {State::Absent};
+    rejects(body, f.program, "unreachable successor of a reachable block");
+    body.blocks[exit].reachable = true;
+    body.blocks[exit].incoming = {State::Absent};
+    verify(body, f.program);
+}
 TEST(mir_reject_missing_cleanup) {
     test::Fixture f("struct A{fn drop(&mut self)->void{}} fn f(a:A)->void{}");
     f.valid();

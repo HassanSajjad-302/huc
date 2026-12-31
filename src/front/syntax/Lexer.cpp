@@ -16,8 +16,8 @@ constexpr auto builtins =
     std::to_array<std::string_view>({"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64",
                                      "usize", "c8", "bool", "f32", "f64", "void", "never"});
 constexpr auto phase = std::to_array<std::string_view>(
-    {"let1", "if1", "for1", "while1", "import1", "specialize", "auto", "type_of", "is_basic",
-     "is_relocatable", "is_copyable", "is_default_initializable", "is_expr_param"});
+    {"fn1", "let1", "if1", "for1", "while1", "import1", "specialize", "auto", "type_of", "is_basic",
+     "is_relocatable", "is_copyable", "is_default_initializable"});
 constexpr auto suffixes = std::to_array<std::string_view>(
     {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"});
 constexpr bool alpha(char c) {
