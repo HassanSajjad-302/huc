@@ -91,8 +91,11 @@ the path taken.
 
 The HUC0 compiler and staging use the same runtime checker.
 The links below open the entry with the message, example and remedy.
-In a combined build, present the same warning once at the original
-site. Keep separate specializations and insertion sites distinct.
+Report each warning where the checker finds it, with its original
+source location and the available origin notes. One written line can
+warn in several specializations, insertions or `for1` iterations.
+A function checked for `@helper()` and for the program can warn in
+both copies. Each report shows which use triggered it.
 
 ### Default warnings
 
@@ -103,6 +106,7 @@ site. Keep separate specializations and insertion sites distinct.
 | [warn-global-order](../huc0/diagnostics.md#warn-global-order) | Can a direct call use a later global too early? |
 | [warn-byte-slot](../huc0/diagnostics.md#warn-byte-slot) | Does this specialization's size and alignment fit? |
 | [warn-return-local-address](../huc0/diagnostics.md#warn-return-local-address) | Does the returned pointer point into this call's storage? |
+| [warn-discarded-value](../huc0/diagnostics.md#warn-discarded-value) | Does this builder or the code it inserts discard an operator result, such as `n == read();`? |
 
 The [other recommendations](../huc0/diagnostics.md#other-warnings)
 and [optional warnings](../huc0/diagnostics.md#optional-warnings)

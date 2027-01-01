@@ -1784,16 +1784,11 @@ toolchain diagnostics, including their C-block locations.
 `huc lower` run by hand on the same file reports a source error,
 because the file may have been edited.
 
-**Warnings across both checks.** Run the shared checks on each prepared
-body, including inserted code, and independently on the printed text.
-Use the same target and warning settings. In a combined build, present
-a repeated warning once. Match its code, mapped source span, resolved
-arguments and specialization or insertion origin. Compare declarations
-by identity across canonical naming. Keep two distinct sites or
-specializations separate. The driver does this when presenting the
-reports. No private analysis state crosses the textual boundary.
-A standalone invocation reports its own warnings. Suppression never
-applies to an error encountered during compiler execution.
+**Warnings across both checks.** Report warnings from compiler bodies
+and from the checked HUC0 text with the same settings. Map each report
+to the source and keep its origin notes. Do not compare or merge
+reports across evaluations, specializations, insertions or loop
+iterations. A standalone invocation reports its own warnings.
 
 For example, Clang accepts this C body during syntax checking but rejects its
 nonconstant immediate operand during machine-code generation:
@@ -3407,6 +3402,12 @@ when cleanup analysis has covered all relevant uses. Include in-place
 construction and changes of union member in this decision. A method call
 can use its receiver without a separate dereference.
 
+For local storage, compare the earliest possible destination with the
+latest addressed local in declaration order. A newer local cannot
+outlive an older one. Follow direct fields and array elements to their
+root. A temporary can end even before a fresh fixed pointer. When the
+order is inconclusive, run the full check.
+
 Follow the selected edge of a constant condition or switch using the
 target's constant evaluator. Otherwise follow all outcomes. Stop at
 `never`. Number the reachable blocks in reverse postorder.
@@ -3443,6 +3444,13 @@ numbering with the load information.
   An initializer, field default or user destructor can save `&self`.
   A user destructor runs before the lifetime ends. A later call may
   restore the value. Never inspect another function body.
+
+A `Dead` ends storage. If the depth-first tree gives any path to the
+access without such an exit for that root, skip the storage check.
+Otherwise walk back from the read or write to the first `Live` or
+`Dead` on each path. Reject only if all paths reach `Dead`. Include
+method receivers and `init_at` destinations. Point [note-ended](huc0/diagnostics.md#note-ended)
+at the exit or full expression.
 
 At a use, walk back on every incoming path until a matching lifetime
 end, a possible repair or the start of the value's scope. Count only
@@ -3483,6 +3491,10 @@ sequenced operations for each body, and finish the global check on the
 whole translation unit. Use the selected target. These facts never
 alter the required state check, inserted cleanup, flags or generated
 code. Prefer a required error to a warning for the same cause.
+
+For [warn-discarded-value](huc0/diagnostics.md#warn-discarded-value),
+inspect the typed outer operation of each reachable expression
+statement and `for` update. Include compiler-only bodies.
 
 **Constant conditions.** Apply the constant test for globals (section 6)
 to conditions, `switch` selectors, indices and byte offsets. Evaluate

@@ -112,7 +112,7 @@ fn named(p: mut Token*, n: i32) -> i32 {
 
 fn nulls() -> void {
     let ptr: Token* = null;
-    if (ptr) { ptr->key; }
+    if (ptr) { let guarded: i32 = ptr->key; }
     if (ptr != null && ptr->key > 0) {}
-    ptr->key;                            //~ warn-null-dereference
+    let key: i32 = ptr->key;             //~ warn-null-dereference
 }

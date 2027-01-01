@@ -1,0 +1,89 @@
+A pointer can survive the end of storage. Only an access needs that storage.
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn get(&self) -> i32 { return self.n; }
+    fn drop(&mut self) -> void {}
+}
+fn make() -> Item { return Item(3); }
+fn f(c: bool, i: usize) -> i32 {
+    let mut p: mut i32* = null;
+    BODY
+}
+
+--- reject earlier-drop
+let mut q: Item* = null;
+{
+    let mut item: Item = Item(3);
+    q = &item;
+    drop item;
+} // cause
+return q->n; // error
+--- reject after-jump
+{
+    let mut x: i32 = 3;
+    p = &x;
+    goto out; // cause
+}
+label out: return *p; // error
+--- reject after-break
+while (true) {
+    let mut x: i32 = 3;
+    p = &x;
+    break; // cause
+}
+return *p; // error
+--- reject loop-update
+for (let mut j: i32 = 0; j < 3; j += 1, *p += 1) { // error
+    let mut x: i32 = 3;
+    p = &x;
+} // cause
+return 0;
+--- accept one-path
+let mut y: i32 = 4;
+p = &y;
+if (c) { let mut x: i32 = 3; p = &x; }
+return *p;
+--- accept rebuild-live-storage
+let mut item: Item = Item(3);
+let q: mut Item* = &item;
+drop_at(q);
+init_at(q, Item(4));
+return q->get();
+--- accept same-expression
+return *(&make().n);
+--- accept pointee-remains
+let mut x: i32 = 3;
+{ let q: mut i32* = &x; p = q; }
+return *p;
+--- accept index-ends
+let mut a: i32[3] = [1,2,3];
+{ let k: usize = i; p = &a[k]; }
+return *p;
+--- accept another-round
+for (let mut j: i32 = 0; j < 3; j += 1) {
+    if (p != null) { return *p; }
+    let mut x: i32 = j;
+    p = &x;
+}
+return 0;
+--- reject temporary-in-header
+for (let q: i32* = &make().n; *q > 0;) { // error cause
+    return 1;
+}
+return 0;
+--- reject loop-header-local
+for (let mut j: i32 = 0;; j += 1) {
+    p = &j;
+    if (c) { break; }
+} // cause
+return *p; // error
+--- accept walk-live-array
+let a: i32[2] = [2,3];
+let mut sum: i32 = 0;
+for (let mut q: i32* = &a[0]; q != &a[2]; q += 1) {
+    let value: i32 = *q;
+    sum += value;
+}
+return sum;

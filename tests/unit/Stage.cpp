@@ -129,6 +129,78 @@ TEST(stage_imports) {
     }
 }
 
+TEST(stage_discarded_results) {
+    auto r = source(R"(module demo;
+fn1 compare(x:i32) {
+    let mut k:i32=0;
+    k==2;
+    if(false){k+3;}
+    return meta::local{ $x == 3; t+=1; };
+}
+fn main()->i32{
+    let mut t:i32=0;
+    if1(false){t+2;}
+    for1(let1 mut i:i32=0;i<3;i+=1){#compare(t);}
+    return t-3;
+}
+)");
+    auto result = huc1_expand(r);
+    valid(result);
+    CHECK(result.diagnostics().size() == 6);
+    auto &text = r.overlays.at(r.root);
+    std::multiset<unsigned> positions;
+    for (auto &d : result.diagnostics()) {
+        CHECK(d.id == D::warn_discarded_value && !d.notes.empty());
+        CHECK(result.sources().text(d.span) == "==");
+        positions.insert(d.span.begin);
+    }
+    CHECK(positions.count(text.find("==")) == 3 && positions.count(text.rfind("==")) == 3);
+    CHECK(result.generated()->diagnostics().size() == 3);
+    test::Program app(OptimizationLevel::O0);
+    app.source(std::string(result.output()));
+    app.compile();
+    CHECK(app.run().empty());
+    test::Directory dir;
+    r.output_directory = dir.path;
+    r.warnings.as_errors = true;
+    auto strict = huc1_expand(r);
+    CHECK(!strict.succeeded() && strict.artifacts().empty() && strict.diagnostics().size() == 6);
+    for (auto &d : strict.diagnostics())
+        CHECK(d.promoted);
+    r.warnings.overrides["warn-discarded-value"] = false;
+    auto quiet = huc1_expand(r);
+    valid(quiet);
+    CHECK(quiet.diagnostics().empty() && result.output() == quiet.output());
+}
+
+TEST(stage_warning_per_body) {
+    auto s = huc1_expand(source(R"(module demo;
+fn helper<T:auto>(n:T)->i32 { n+1; return 0; }
+fn main()->i32 { return @helper(1i32)+helper(1i32)+helper(1u8); }
+)"));
+    valid(s);
+    // One compiler body, then the two printed specializations.
+    CHECK(s.diagnostics().size() == 3 && s.generated()->diagnostics().size() == 2);
+    for (auto &d : s.diagnostics())
+        CHECK(d.id == D::warn_discarded_value && s.sources().text(d.span) == "+");
+}
+
+TEST(stage_ended_storage) {
+    auto r = source(R"(module demo;
+fn read<T:auto>(n:T)->T{
+    let mut p:T* = null;
+    { let x:T=n; p=&x; }
+    return *p;
+}
+fn main()->i32{return @read(1);}
+)");
+    auto result = huc1_expand(r);
+    CHECK(!result.succeeded() && result.diagnostics().size() == 1);
+    auto &d = result.diagnostics().front();
+    CHECK(d.id == D::err_empty_slot && result.sources().text(d.span) == "*p");
+    CHECK(!d.notes.empty() && d.notes.front().id == D::note_ended);
+    CHECK(result.sources().text(d.notes.front().span) == "}");
+}
 TEST(stage_control) {
     auto r = source(R"(module demo;
 let1 mut sum:i32=0;

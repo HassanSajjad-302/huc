@@ -7,7 +7,7 @@ are separate alternatives unless shown as a single program.
 
 | If you see | Start here |
 |---|---|
-| An address, storage or initialization warning | [Default warnings](#default-warnings) |
+| An address, storage, initialization or discarded value warning | [Default warnings](#default-warnings) |
 | An undefined operation, constant index, virtual base or conditional move | [Other warnings](#other-warnings) |
 | A null pointer, a shallow copy or a comparison that never changes | [Optional warnings](#optional-warnings) |
 | A required error | [Errors by subject](#errors-by-subject) |
@@ -61,7 +61,7 @@ and assume surrounding declarations.
 
 ## Default warnings
 
-A compiler should enable these five warnings by default
+A compiler should enable these warnings by default
 ([section 8.4](huc0-specification.md#84-warnings-and-checking-builds)). The
 examples assume live, writable inputs and relocatable Advanced owners unless
 stated otherwise.
@@ -192,10 +192,22 @@ an owned parameter. A method returning a view may hide the dependency.
 
 **Notes** [note-return](#note-return), [note-source](#note-source)
 
+### warn-discarded-value
+
+> the result of {expression} is discarded
+
+An [expression statement](huc0-specification.md#expression-statements)
+or a `for` initializer or update discards a computed value. In
+`n == read();`, the call runs and the comparison is lost. Use
+`n = read();` to assign or `read();` for the call alone. Write `stop();`
+to call a function and `i += 1` to increment a counter. In
+`ready && run();`, the operator controls a call, so no warning applies.
+
 ## Other warnings
 
-These recommendations have no specified default setting. See
-[array bounds](huc0-specification.md#474-indexing-and-addresses) and
+The language leaves these warnings to the implementation. The HUC
+driver enables them along with the default warnings. `-Wall` adds the
+[optional warnings](#optional-warnings). See [array bounds](huc0-specification.md#474-indexing-and-addresses) and
 [checking builds](huc0-specification.md#84-warnings-and-checking-builds).
 
 ### warn-undefined-operation
@@ -750,11 +762,15 @@ requires it. If a default replacement is suitable, use `take`.
 
 ### err-empty-slot
 
-> cannot {operation} '{place}' because a required value is missing
+> cannot {operation} '{place}' because {reason}
 
-Every path reaching this operation requires a value that was moved
-or destroyed. The [lifetime check](huc0-specification.md#lifetime-evidence)
-includes implicit cleanup. A flag write alone never restores a value.
+[Lifetime evidence](huc0-specification.md#lifetime-evidence) proves
+that storage has ended or a required value is missing on every path.
+A flag write cannot restore either. If the storage has ended, even a
+write or `init_at` is invalid. Follow [note-ended](#note-ended) to the
+scope exit or full expression. Keep the object alive until the access.
+
+If only the value is missing, the storage can be reused.
 
 ```huc
 drop_at(&x);

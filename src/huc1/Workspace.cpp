@@ -1,4 +1,5 @@
 #include "huc1/Workspace.h"
+#include "front/diagnostics/Warnings.h"
 #include "llvm/ADT/ScopeExit.h"
 #include <algorithm>
 
@@ -715,6 +716,11 @@ void Workspace::print_program() {
         check_compiler_imports();
     if (session.diag.stopped())
         return;
+    // Prepared pieces form one synthetic module, in preparation order.
+    program.graph.modules[program.graph.root].syntax.expr_end = program.exprs.size();
+    Diagnostics warnings(session.request.warnings);
+    front::warning::discarded_values(program, mir, arena, warnings);
+    report(warnings);
     for (auto &[sym, index] : session.method_of)
         if (!session.methods.at(index - 1).requested)
             omitted.insert(program.symbols[sym].declaration);

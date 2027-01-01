@@ -457,7 +457,8 @@ fn main() -> i32 { return 0; }
              Case{"warn-return-local-address", "fn f(n: i32) -> i32* { return $ ? &n : null; }"},
              Case{"warn-array-bounds", "fn f() -> void { for (; $; table[4] = 1) {} }"},
              Case{"warn-conditional-move", "fn f(mut a: T) -> i32 { return ($ ? a : T(1)).n; }"},
-             Case{"warn-null-dereference", "fn f() -> void { let p: T* = null; if ($) { p->n; } }"},
+             Case{"warn-null-dereference",
+                  "fn f() -> void { let p: T* = null; if ($) { let n: i32 = p->n; } }"},
              Case{"warn-constant-comparison", "fn f(b: u8) -> bool { return $ && b < 300; }"},
          }) {
         check(code, "table[0] == 1", warning, 1);
@@ -602,13 +603,15 @@ fn main() -> i32 { return 0; }
                   "fn g() -> i32; let a: i32 = g(); let b: i32 = one();"
                   "fn g() -> i32 { if ($) { return 1; } return b; }",
                   1, 0, 1},
-             Flow{"warn-array-bounds", "fn f(n: i32) -> void { if (n == 1 && $) { table[4]; } }", 1,
-                  1, 0},
+             Flow{"warn-array-bounds",
+                  "fn f(n: i32) -> void { if (n == 1 && $) { let n0: i32 = table[4]; } }", 1, 1, 0},
              Flow{"warn-array-bounds",
                   "fn f(n: i32) -> i32 { if (n == 1 || $) { return 0; } return table[4]; }", 1, 0,
                   1},
-             Flow{"warn-array-bounds",
-                  "fn f(n: i32) -> void { if (!(n == 1 && $)) { return; } table[4]; }", 1, 1, 0},
+             Flow{
+                 "warn-array-bounds",
+                 "fn f(n: i32) -> void { if (!(n == 1 && $)) { return; } let n0: i32 = table[4]; }",
+                 1, 1, 0},
              Flow{"warn-array-bounds", "fn f() -> void { table[4] = $ ? stop() : 1; }", 1, 0, 1},
              Flow{"warn-array-bounds", "fn f() -> void { table[4] += $ ? stop() : 1; }", 1, 1, 1},
              Flow{"warn-byte-slot",
@@ -626,12 +629,64 @@ fn main() -> i32 { return 0; }
     }
     // Only the linker knows whether a weak C symbol exists.
     check("extern \"C\" { __attribute__((weak)) int hook(void); }"
-          "fn f() -> void { if (c::hook) { table[4]; } else { table[5]; } }",
+          "fn f() -> void { if (c::hook) { let n0: i32 = table[4]; } else { let n1: i32 = "
+          "table[5]; } }",
           "", "warn-array-bounds", 2);
     // The address is non-null, but its numeric switch value needs the linker.
     check("fn f() -> void { switch (ptr_as<usize>(&table[0])) {"
-          "case 1 { table[4]; } else { table[5]; } } }",
+          "case 1 { let n0: i32 = table[4]; } else { let n1: i32 = table[5]; } } }",
           "", "warn-array-bounds", 2);
+}
+
+TEST(analysis_discarded_result_hints) {
+    AnalysisRequest r{.root = "discard.huc0"};
+    r.overlays[r.root] = R"(module discard;
+fn stop()->void{}
+fn process(n:i32)->void{}
+fn value()->i32{return 1;}
+fn probe(mut a:i32, fixed:i32)->void {
+    a == value();
+    fixed == 5;
+    stop;
+    process;
+    if(false){a + 2;}
+}
+)";
+    auto result = huc0_analyze(r);
+    test::valid(result);
+    auto &messages = result.diagnostics();
+    CHECK(messages.size() == 4);
+    for (auto &m : messages)
+        CHECK(m.id == D::warn_discarded_value);
+    CHECK(result.sources().text(messages[0].span) == "==");
+    CHECK(messages[0].detail == "did you mean '='?");
+    CHECK(messages[1].detail.empty());
+    CHECK(result.sources().text(messages[2].span) == "stop");
+    CHECK(messages[2].detail == "call it with '()'");
+    CHECK(messages[3].detail.empty());
+}
+
+TEST(analysis_ended_storage_has_priority) {
+    AnalysisRequest r{.root = "test.huc0"};
+    r.overlays[r.root] = R"(module test;
+fn probe()->void{
+    let mut p:i32* = null;
+    { let x:i32=5; p=&x; }
+    *p;
+}
+)";
+    for (auto enabled : {true, false}) {
+        r.warnings.overrides["warn-discarded-value"] = enabled;
+        r.warnings.as_errors = true;
+        auto s = huc0_analyze(r);
+        CHECK(!s.succeeded() && s.diagnostics().size() == 1);
+        auto &d = s.diagnostics().front();
+        CHECK(d.id == D::err_empty_slot && !d.promoted);
+        CHECK(s.sources().text(d.span) == "*p");
+        CHECK(d.message().find("storage for 'x' has ended") != std::string::npos);
+        CHECK(d.notes.size() == 1 && d.notes[0].id == D::note_ended);
+        CHECK(s.sources().text(d.notes[0].span) == "}");
+    }
 }
 
 TEST(analysis_null_operation_warnings) {
@@ -639,8 +694,8 @@ TEST(analysis_null_operation_warnings) {
     r.overlays[r.root] = R"(module app;
 struct Item { fn read(&self) -> i32 { return 1; } }
 fn f(n:i32) -> void {
-    *as<i32*>(null);
-    as<i32*>(null)[n];
+    let first: i32 = *as<i32*>(null);
+    let indexed: i32 = as<i32*>(null)[n];
     volatile_load(ptr_as<i32*>(0usize));
     ptr_as<Item*>(0usize)->read();
 }

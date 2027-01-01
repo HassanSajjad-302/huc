@@ -90,51 +90,51 @@ fn main() -> i32 { return 0; }
 fn open(m: c::struct_Message*) -> i32 {
     let byte: c8 = m->data[9] + c::area[9];
     let before: c8 = c::area[-1]; //~ warn-array-bounds
-    (&c::area[2])[-3];            //~ warn-array-bounds
-    (&c::note.data[2])[-3];       //~ warn-array-bounds
-    &c::note.data[2] - 3;         //~ warn-undefined-operation
-    (&c::note.data[2])[-2];
-    ptr_as<c8*>(&c::note.data)[10];
-    ptr_as<c8*>(&c::note)[10];
-    own.data[0];                  //~ warn-array-bounds
-    ptr_as<c::struct_Message*>(&raw[0])->data[3];
-    ptr_as<c::struct_Message*>(&raw[0])->data[4]; //~ warn-array-bounds
-    *ptr_as<i16*>(ptr_as<c8*>(&c::words) + 3); //~ warn-undefined-operation
+    let area_before: c8 = (&c::area[2])[-3]; //~ warn-array-bounds
+    let data_before: c8 = (&c::note.data[2])[-3]; //~ warn-array-bounds
+    let bad_offset: mut c8* = &c::note.data[2] - 3; //~ warn-undefined-operation
+    let data_start: c8 = (&c::note.data[2])[-2];
+    let data_view: c8 = ptr_as<c8*>(&c::note.data)[10];
+    let note_view: c8 = ptr_as<c8*>(&c::note)[10];
+    let own_byte: c8 = own.data[0]; //~ warn-array-bounds
+    let last_byte: c8 = ptr_as<c::struct_Message*>(&raw[0])->data[3];
+    let past_data: c8 = ptr_as<c::struct_Message*>(&raw[0])->data[4]; //~ warn-array-bounds
+    let misaligned: i16 = *ptr_as<i16*>(ptr_as<c8*>(&c::words) + 3); //~ warn-undefined-operation
     return *ptr_as<i32*>(&m->data[0]) + *ptr_as<i32*>(&c::area[8]);
 }
 fn local(m: c::struct_Message, i: i32) -> void {
     let mut item: c::struct_Message;
     let mut rows: c::struct_Message[2];
     let [align(4)] mut buf: u8[8];
-    m.data[0];                        //~ warn-array-bounds
-    item.data[0];                     //~ warn-array-bounds
-    (&item)->data[1];                 //~ warn-array-bounds
-    &item.data[0];
-    &item.data[1];                    //~ warn-array-bounds
-    rows[0].data[0];                  //~ warn-array-bounds
-    rows[i].data[0];                  //~ warn-array-bounds
-    &rows[0] + 2;
-    ptr_as<c::struct_Message*>(&buf[0])->data[3];
-    ptr_as<c::struct_Message*>(&buf[0])->data[4]; //~ warn-array-bounds
-    ptr_as<c::struct_Message*>(ptr_as<usize>(&buf[0]))->data[4]; //~ warn-array-bounds
-    ptr_as<c::struct_Message*>(&buf[1])->size; //~ warn-undefined-operation
+    let parameter_byte: c8 = m.data[0]; //~ warn-array-bounds
+    let local_byte: c8 = item.data[0]; //~ warn-array-bounds
+    let local_next: c8 = (&item)->data[1]; //~ warn-array-bounds
+    let data_start: mut c8* = &item.data[0];
+    let past_end: mut c8* = &item.data[1]; //~ warn-array-bounds
+    let fixed_row: c8 = rows[0].data[0]; //~ warn-array-bounds
+    let chosen_row: c8 = rows[i].data[0]; //~ warn-array-bounds
+    let rows_end: mut c::struct_Message* = &rows[0] + 2;
+    let last_byte: c8 = ptr_as<c::struct_Message*>(&buf[0])->data[3];
+    let beyond: c8 = ptr_as<c::struct_Message*>(&buf[0])->data[4]; //~ warn-array-bounds
+    let indirect: c8 = ptr_as<c::struct_Message*>(ptr_as<usize>(&buf[0]))->data[4]; //~ warn-array-bounds
+    let unaligned: i32 = ptr_as<c::struct_Message*>(&buf[1])->size; //~ warn-undefined-operation
     let mut n: i32 = 0;
-    &n + 1;
-    (&n)[1];                                 //~ warn-array-bounds
-    *ptr_as<i64*>(&n);                       //~ warn-undefined-operation
+    let one_past: mut i32* = &n + 1;
+    let outside: i32 = (&n)[1]; //~ warn-array-bounds
+    let too_wide: i64 = *ptr_as<i64*>(&n); //~ warn-undefined-operation
     // The offset alone cannot prove misalignment for an ordinary byte array.
     let mut weak: u8[8];
-    ptr_as<c::struct_Message*>(&weak[1])->size;
+    let weak_size: i32 = ptr_as<c::struct_Message*>(&weak[1])->size;
 }
 // Extra storage can follow the last field of a structure, or fill a union.
 struct Tail { let mut code: i32; let mut m: c::struct_Message; }
 union Buffer { let mut m: c::struct_Message; let mut raw: u8[16]; }
 struct Items { let mut code: i32; let mut list: i32[4]; }
 fn behind(t: Tail*, b: Buffer*, p: Items*) -> void {
-    t->m.data[9];
-    b->m.data[9];
-    &p->list[0] + 4;
-    &p->list[0] + 5; //~ warn-undefined-operation
+    let tail_byte: c8 = t->m.data[9];
+    let buffer_byte: c8 = b->m.data[9];
+    let list_end: i32* = &p->list[0] + 4;
+    let out_of_range: i32* = &p->list[0] + 5; //~ warn-undefined-operation
 }
 // As in C, a pointer to a first field can go back to its structure.
 struct Header { let mut kind: i32; fn [fieldwise] init(&mut self); }
@@ -147,13 +147,13 @@ struct Packet {
 struct Slot { let mut raw: u8[8]; let mut used: i32; }
 fn back(p: Packet*, s: Slot*) -> void {
     let mut own: Packet;
-    ptr_as<Packet*>(&p->header)->size;
-    ptr_as<Packet*>(&p->header.kind)->size;
-    ptr_as<Slot*>(&s->raw[0])->used;
-    ptr_as<Packet*>(&own.header)->size;
-    ptr_as<Packet*>(&own.header)[1].size; //~ warn-array-bounds
-    ptr_as<Packet*>(&s->raw[0])->size;    //~ warn-undefined-operation
-    ptr_as<Slot*>(&p->raw[0])->used;      //~ warn-undefined-operation
+    let from_header: i32 = ptr_as<Packet*>(&p->header)->size;
+    let from_kind: i32 = ptr_as<Packet*>(&p->header.kind)->size;
+    let from_raw: i32 = ptr_as<Slot*>(&s->raw[0])->used;
+    let local_size: i32 = ptr_as<Packet*>(&own.header)->size;
+    let past_local: i32 = ptr_as<Packet*>(&own.header)[1].size; //~ warn-array-bounds
+    let wrong_header: i32 = ptr_as<Packet*>(&s->raw[0])->size; //~ warn-undefined-operation
+    let wrong_slot: i32 = ptr_as<Slot*>(&p->raw[0])->used; //~ warn-undefined-operation
 }
 
 struct Envelope { let mut prefix: i64; let mut body: Packet; let mut suffix: i64; }
@@ -161,77 +161,77 @@ struct Holder { let mut slot: Slot; let mut stamp: i32; }
 struct [base] Base { let mut m: c::struct_Message; }
 struct Derived : Base { let mut last: c::struct_Message; }
 fn nested(e: Envelope*, d: Derived*, list: c::struct_Message[2], i: i32) -> void {
-    ptr_as<Packet*>(&e->body.header.kind)->size;
-    ptr_as<Packet*>(&e->body.header)[1].size; //~ warn-array-bounds
-    ptr_as<Packet*>(&e->body.header) - 1;     //~ warn-undefined-operation
-    ptr_as<c::struct_Message*>(&list[i].size)->data[0]; //~ warn-array-bounds
-    d->m.data[0];                             //~ warn-array-bounds
-    as<Base*>(d)->m.data[0];                  //~ warn-array-bounds
-    ptr_as<Base*>(ptr_as<u8*>(d))->m.data[0]; //~ warn-array-bounds
-    ptr_as<Base*>(ptr_as<usize>(d))->m.data[0]; //~ warn-array-bounds
-    d->last.data[3];
+    let from_kind: i32 = ptr_as<Packet*>(&e->body.header.kind)->size;
+    let past_body: i32 = ptr_as<Packet*>(&e->body.header)[1].size; //~ warn-array-bounds
+    let before_body: Packet* = ptr_as<Packet*>(&e->body.header) - 1; //~ warn-undefined-operation
+    let message: c8 = ptr_as<c::struct_Message*>(&list[i].size)->data[0]; //~ warn-array-bounds
+    let inherited: c8 = d->m.data[0]; //~ warn-array-bounds
+    let as_base: c8 = as<Base*>(d)->m.data[0]; //~ warn-array-bounds
+    let via_bytes: c8 = ptr_as<Base*>(ptr_as<u8*>(d))->m.data[0]; //~ warn-array-bounds
+    let via_integer: c8 = ptr_as<Base*>(ptr_as<usize>(d))->m.data[0]; //~ warn-array-bounds
+    let last_byte: c8 = d->last.data[3];
 }
 fn byte_view(s: Slot*, slot: Slot, h: Holder*, holder: Holder) -> void {
     let bytes: u8* = &s->raw[0];
-    ptr_as<u8*>(ptr_as<Slot*>(bytes))[8];
-    *ptr_as<i32*>(ptr_as<Header*>(bytes + 12)); //~ warn-byte-slot
-    *ptr_as<u8*>(ptr_as<Header*>(bytes - 4));   //~ warn-byte-slot
-    ptr_as<u8*>(ptr_as<Slot*>(&s->raw[0]))[8];
-    ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[0]))[11];
-    ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[0]))[12]; //~ warn-array-bounds
-    ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[1]))[8];  //~ warn-byte-slot
-    ptr_as<u8*>(ptr_as<Holder*>(&holder.slot.raw[0]))[13];
-    ptr_as<u8*>(ptr_as<Holder*>(&h->slot.raw[0]))[13];
-    ptr_as<u8*>(ptr_as<Holder*>(&holder.slot.raw[0]))[16]; //~ warn-array-bounds
+    let via_slot: u8 = ptr_as<u8*>(ptr_as<Slot*>(bytes))[8];
+    let after: i32 = *ptr_as<i32*>(ptr_as<Header*>(bytes + 12)); //~ warn-byte-slot
+    let before: u8 = *ptr_as<u8*>(ptr_as<Header*>(bytes - 4)); //~ warn-byte-slot
+    let used: u8 = ptr_as<u8*>(ptr_as<Slot*>(&s->raw[0]))[8];
+    let last: u8 = ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[0]))[11];
+    let past_end: u8 = ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[0]))[12]; //~ warn-array-bounds
+    let shifted: u8 = ptr_as<u8*>(ptr_as<Slot*>(&slot.raw[1]))[8]; //~ warn-byte-slot
+    let local_slot: u8 = ptr_as<u8*>(ptr_as<Holder*>(&holder.slot.raw[0]))[13];
+    let nested_slot: u8 = ptr_as<u8*>(ptr_as<Holder*>(&h->slot.raw[0]))[13];
+    let past_holder: u8 = ptr_as<u8*>(ptr_as<Holder*>(&holder.slot.raw[0]))[16]; //~ warn-array-bounds
 }
 struct Padded { let mut prefix: i64; let mut raw: u8[32]; let mut suffix: i64; }
 fn views(p: Packet, b: Padded, slot: Slot*, d: Derived*) -> void {
-    ptr_as<Packet*>(&(old p).header)->size;
-    ptr_as<Packet*>(&(old p).header)[1].size; //~ warn-array-bounds
-    ptr_as<Packet*>(&ptr_as<Packet*>(&b.raw[0])[1].header)->size;
-    ptr_as<Packet*>(&ptr_as<Packet*>(&b.raw[0])->header)[2].size; //~ warn-array-bounds
-    ptr_as<Slot*>(ptr_as<Packet*>(&slot->raw[0]))->used;
-    ptr_as<Slot*>(&ptr_as<Header*>(&slot->raw[0])->kind)->used;
-    ptr_as<Base*>(ptr_as<u8*>(d) + 4)[1].m.size;
-    ptr_as<Base*>(ptr_as<u8*>(d) + 0)[1].m.size; //~ warn-array-bounds
-    ptr_as<Base*>(ptr_as<usize>(d) + 4usize)[1].m.size;
-    ptr_as<Base*>(0usize + ptr_as<usize>(d))[1].m.size; //~ warn-array-bounds
-    ptr_as<Base*>(ptr_as<usize>(d) - 0usize)[1].m.size; //~ warn-array-bounds
-    as<Base*>(ptr_as<Derived*>(&b.raw[31]))->m.size; //~ warn-undefined-operation
-    ptr_as<Base*>(ptr_as<u8*>(ptr_as<Derived*>(&b.raw[0])))->m.data[0]; //~ warn-array-bounds
+    let saved: i32 = ptr_as<Packet*>(&(old p).header)->size;
+    let past_saved: i32 = ptr_as<Packet*>(&(old p).header)[1].size; //~ warn-array-bounds
+    let first: i32 = ptr_as<Packet*>(&ptr_as<Packet*>(&b.raw[0])[1].header)->size;
+    let past_second: i32 = ptr_as<Packet*>(&ptr_as<Packet*>(&b.raw[0])->header)[2].size; //~ warn-array-bounds
+    let from_packet: i32 = ptr_as<Slot*>(ptr_as<Packet*>(&slot->raw[0]))->used;
+    let from_header: i32 = ptr_as<Slot*>(&ptr_as<Header*>(&slot->raw[0])->kind)->used;
+    let shifted: i32 = ptr_as<Base*>(ptr_as<u8*>(d) + 4)[1].m.size;
+    let unshifted: i32 = ptr_as<Base*>(ptr_as<u8*>(d) + 0)[1].m.size; //~ warn-array-bounds
+    let add_offset: i32 = ptr_as<Base*>(ptr_as<usize>(d) + 4usize)[1].m.size;
+    let add_zero: i32 = ptr_as<Base*>(0usize + ptr_as<usize>(d))[1].m.size; //~ warn-array-bounds
+    let sub_zero: i32 = ptr_as<Base*>(ptr_as<usize>(d) - 0usize)[1].m.size; //~ warn-array-bounds
+    let outside_base: i32 = as<Base*>(ptr_as<Derived*>(&b.raw[31]))->m.size; //~ warn-undefined-operation
+    let outside_data: c8 = ptr_as<Base*>(ptr_as<u8*>(ptr_as<Derived*>(&b.raw[0])))->m.data[0]; //~ warn-array-bounds
 }
 fn recover(list: Packet[3], p: Envelope*, b: Padded) -> void {
-    ptr_as<Packet*>(ptr_as<usize>(&p->body.size) - offset_of<Packet>(.size))->header.kind;
-    ptr_as<Packet*>(ptr_as<usize>(&p->body.size) - 8usize)->size; //~ warn-undefined-operation
-    ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 12usize)[-1].size;
-    ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 12usize)[2].size; //~ warn-array-bounds
-    ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 28usize)->size; //~ warn-undefined-operation
-    ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(&b.raw[0]) - 8usize))[0];
-    ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(&b.raw[0]) - 8usize))[48]; //~ warn-array-bounds
+    let from_size: i32 = ptr_as<Packet*>(ptr_as<usize>(&p->body.size) - offset_of<Packet>(.size))->header.kind;
+    let too_far: i32 = ptr_as<Packet*>(ptr_as<usize>(&p->body.size) - 8usize)->size; //~ warn-undefined-operation
+    let previous: i32 = ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 12usize)[-1].size;
+    let past_list: i32 = ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 12usize)[2].size; //~ warn-array-bounds
+    let before_list: i32 = ptr_as<Packet*>(ptr_as<usize>(&list[1].size) - 28usize)->size; //~ warn-undefined-operation
+    let prefix: u8 = ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(&b.raw[0]) - 8usize))[0];
+    let past_padded: u8 = ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(&b.raw[0]) - 8usize))[48]; //~ warn-array-bounds
     let bytes: u8* = &b.raw[0];
-    *ptr_as<u8*>(ptr_as<Padded*>(bytes - 8)); //~ warn-byte-slot
-    *ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(bytes) - 8usize));
+    let before_raw: u8 = *ptr_as<u8*>(ptr_as<Padded*>(bytes - 8)); //~ warn-byte-slot
+    let at_prefix: u8 = *ptr_as<u8*>(ptr_as<Padded*>(ptr_as<usize>(bytes) - 8usize));
 }
 fn ranges(list: Derived[3], grid: i32[3][2]) -> void {
     // Only the original index is wrong. A cast cannot give it a new range.
-    as<Base*>(&list[99])[1].m.size; //~ warn-array-bounds
-    ptr_as<Base*>(&list[99]) + 2;   //~ warn-array-bounds
-    as<Base*>(ptr_as<Derived*>(ptr_as<usize>(&list[1].last) - 12usize))->m.size; //~ warn-undefined-operation
-    ptr_as<i32*>(&grid)[5];
-    ptr_as<i32*>(&grid[0]) - &grid[1][0]; //~ warn-undefined-operation
-    ptr_as<i32*>(&grid[1]) - &grid[1][0];
-    ptr_as<u8*>(&grid[1]) - ptr_as<u8*>(&grid);
+    let bad_index: i32 = as<Base*>(&list[99])[1].m.size; //~ warn-array-bounds
+    let bad_address: Base* = ptr_as<Base*>(&list[99]) + 2; //~ warn-array-bounds
+    let bad_conversion: i32 = as<Base*>(ptr_as<Derived*>(ptr_as<usize>(&list[1].last) - 12usize))->m.size; //~ warn-undefined-operation
+    let flat: i32 = ptr_as<i32*>(&grid)[5];
+    let different_rows: i64 = ptr_as<i32*>(&grid[0]) - &grid[1][0]; //~ warn-undefined-operation
+    let same_row: i64 = ptr_as<i32*>(&grid[1]) - &grid[1][0];
+    let same_start: i64 = ptr_as<u8*>(&grid[1]) - ptr_as<u8*>(&grid);
 }
 struct Bank { let mut channels: Packet[4]; }
 fn blocks(p: mut Packet*, bank: mut Bank*, local: Bank, i: usize) -> void {
     // An integer offset can designate a different block. An unchanged
     // round trip keeps the original one-past pointer.
     volatile_store(ptr_as<mut i32*>(ptr_as<usize>(&p->header.kind) + 8192usize), 1);
-    ptr_as<Packet*>(ptr_as<usize>(&p->size) + 4usize)->size;
-    ptr_as<Packet*>(ptr_as<usize>(&p->size + 1))->size; //~ warn-undefined-operation
+    let unknown_block: i32 = ptr_as<Packet*>(ptr_as<usize>(&p->size) + 4usize)->size;
+    let same_block: i32 = ptr_as<Packet*>(ptr_as<usize>(&p->size + 1))->size; //~ warn-undefined-operation
     volatile_store(ptr_as<mut i32*>(ptr_as<usize>(&bank->channels[i].size) + 8192usize), 1);
     volatile_store(ptr_as<mut i32*>(ptr_as<usize>(&bank->channels[2].size) + 8192usize), 1);
-    *ptr_as<i32*>(ptr_as<usize>(&local.channels[i].size) + 8192usize); //~ warn-undefined-operation
+    let outside: i32 = *ptr_as<i32*>(ptr_as<usize>(&local.channels[i].size) + 8192usize); //~ warn-undefined-operation
 }
 struct Link { let mut next: Link*; let mut prev: Link*; }
 struct Task { let mut link: Link; let mut id: i64; }
@@ -240,6 +240,6 @@ fn task_id(link: Link*) -> i64 {
 }
 struct Sizes { let mut sizes: i32[4]; }
 fn preceding(p: Packet*) -> void {
-    ptr_as<Sizes*>(ptr_as<usize>(p) - size_of<Sizes>())->sizes[3];
-    ptr_as<Sizes*>(ptr_as<usize>(p) - size_of<Sizes>())->sizes[4]; //~ warn-array-bounds
+    let last: i32 = ptr_as<Sizes*>(ptr_as<usize>(p) - size_of<Sizes>())->sizes[3];
+    let past_end: i32 = ptr_as<Sizes*>(ptr_as<usize>(p) - size_of<Sizes>())->sizes[4]; //~ warn-array-bounds
 }

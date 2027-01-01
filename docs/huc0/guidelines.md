@@ -1017,15 +1017,16 @@ the largest `unsigned`. These runs used x86-64 at `-O0` and `-O2`.
   or MaybeActive place and a whole-object use with a missing field.
   A separate check rejects operations on a provably empty slot
   (HUC0 specification section 6.12). Uncertainty in that check is silent.
-- **Warnings by default.** The [five checks](diagnostics.md#default-warnings)
-  cover addresses, global order and byte storage. Each entry gives the
-  message, a triggering example and a repair. A warning can point to
-  valid code. For example, passing the address of a result slot is legal
-  if the callee never accesses the result through it.
+- **Warnings by default.** The [checks](diagnostics.md#default-warnings)
+  cover addresses, global order, byte storage and discarded values.
+  Each entry gives a triggering example and a repair. A warning can
+  point to valid code. For example, passing the address of a result
+  slot is legal if the callee never accesses the result through it.
 - **Read the notes.** For
   [err-empty-slot](diagnostics.md#err-empty-slot), look for
-  the earlier move or destruction and the path to cleanup.
-  A single change at the point of extraction may fix several exits.
+  the earlier move, destruction or scope exit. A single change at the
+  point of extraction may fix several exits. Once the storage ends,
+  point to a live object before the next access.
 - **Aliases can hide a dependency.** A compiler that flags
   `self.name = Text(self.name.size());` can still miss the same read
   through a pointer saved earlier. Check what the pointer reaches at

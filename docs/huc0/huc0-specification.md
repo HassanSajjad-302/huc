@@ -7165,12 +7165,11 @@ and `x = x.rebuilt()` are ill-formed as uses of an Inactive root
 
 #### Lifetime evidence
 
-Check each function independently, before optimization. Reject a read,
-copy, move, `take`, method call or destruction that requires a value
-proven absent on **every path reaching the operation**
-([err-empty-slot](diagnostics.md#err-empty-slot)). This includes
-automatic cleanup and the old-value drop in an assignment. The first
-error points to the invalid operation and names its cause.
+Before optimization, check each function independently. Reject an
+access when its storage or a required value is absent on **every
+path reaching the operation** ([err-empty-slot](diagnostics.md#err-empty-slot)).
+Include automatic cleanup and the old-value drop in an assignment.
+Point to the invalid operation and its cause.
 
 Use only the following facts.
 
@@ -7190,6 +7189,13 @@ Use only the following facts.
   (section 5.2.1). Otherwise consider all outcomes. Stop at `never`.
   Ignore unreachable operations. At joins keep common facts. For a
   guarded drop, count only paths where every enclosing guard permits it.
+- Storage ends at scope exit for a local and at the end of the
+  [full expression](#651-temporary-values) for a temporary. Check
+  locals of every type, their parts and temporaries with cleanup.
+  A pointer may be copied, compared or replaced after storage ends.
+  Reject a proven read, write, method call, construction or destruction
+  through it. Even `init_at` needs storage. [Basic `drop_at`](#672-destruction-without-deallocation)
+  makes no access. A call may change a pointer but cannot revive storage.
 - A move or destruction of an Advanced value empties its slot.
   Construction restores it. A finished part of a new value is usable.
   A store can start an array of scalars or a C structure through one
@@ -7233,6 +7239,10 @@ Each line starts with a live Advanced value. Moving `xs[0]` into a
 parameter leaves the element's cleanup due. Without a possible repair,
 the error is at array cleanup. Likewise, `drop_at(&self.left);` inside
 a `drop` body can leave an empty field for the cleanup that follows.
+
+For example, after `{ let x: i32 = 3; p = &x; }`, comparing `p` with
+`null` is valid and reading `*p` is an error. Leave the use unchecked if
+the address is uncertain or the same declaration may be live again.
 
 Uncertain evidence produces no lifetime warning, even under `-Wall`.
 Undetected violations remain undefined behavior. The checks neither
@@ -7548,6 +7558,16 @@ A single unbraced statement or a lone semicolon is not a loop body. Returning a
 value requires an explicit `return expression;`; a final expression in a block
 is not an implicit return.
 
+#### Expression statements
+
+An expression statement discards its result. Report
+[warn-discarded-value](diagnostics.md#warn-discarded-value) unless
+the outer operation is an assignment, call, construction, explicit
+`copy` or `take`, lifetime operation, volatile access or ownership
+transfer. Look through parentheses and `old`. Test only the right
+operand of `&&` or `||`. For `?:`, warn only if both value arms would
+warn. Preserve [warn-conditional-move](diagnostics.md#warn-conditional-move).
+
 #### Three-part `for` loops
 
 The header is `for (initialization; condition; updates)`. The two semicolons
@@ -7563,6 +7583,9 @@ are required, but all three clauses may be omitted:
   left to right after each completed iteration, before checking the condition
   again. Each result is discarded. A nonempty list permits one optional
   trailing comma.
+
+Apply the [expression statement](#expression-statements) warning
+to an initialization expression and each update separately.
 
 ```huc
 for (let mut index: usize = 0; index < count; index += 1) {
@@ -8303,7 +8326,7 @@ platform's atomic memory model.
 
 ### 8.4 Warnings and checking builds
 
-A compiler should enable the following five warnings by default. A
+A compiler should enable the following warnings by default. A
 warning can be disabled. It changes neither the validity of a program
 nor the order of evaluation, transfer, or cleanup. Required errors take
 precedence, including the checks in sections 5.1 and 6.12.
@@ -8315,6 +8338,7 @@ precedence, including the checks in sections 5.1 and 6.12.
 | [warn-global-order](diagnostics.md#warn-global-order) | A global initializer reaches a later global through statically resolved calls |
 | [warn-byte-slot](diagnostics.md#warn-byte-slot) | An `init_at`, `drop_at`, scalar load or scalar store in byte storage provably lacks space or violates target alignment |
 | [warn-return-local-address](diagnostics.md#warn-return-local-address) | A return exposes an address into storage that expires with the call |
+| [warn-discarded-value](diagnostics.md#warn-discarded-value) | An expression statement or a `for` initializer or update discards the result of the outer operation |
 
 Use resolved operations and declarations. Ignore code after a jump such as
 `return` and after a call that never returns, up to the target of a `goto` that

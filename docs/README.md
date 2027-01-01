@@ -168,7 +168,7 @@ Start with the [HUC0 README](huc0/README.md).
 
 The [runtime diagnostic reference](huc0/diagnostics.md) gives the
 messages and examples for the shared checks, including the
-[five default warnings](huc0/diagnostics.md#default-warnings).
+[default warnings](huc0/diagnostics.md#default-warnings).
 
 ## HUC1
 

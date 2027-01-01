@@ -11,7 +11,7 @@ ctest --test-dir build/release -C Weekly -L lifetimes --output-on-failure
 
 | Selection | What it adds |
 |---|---|
-| Default CTest | 504 fixed inputs, including nine programs built and run at both `-O0` and `-O2` |
+| Default CTest | 553 fixed inputs, including nine programs built and run at both `-O0` and `-O2` |
 | `Nightly` | 28 native container programs, 576 exhaustive array combinations, 1,000 dynamic-index cases, 76 branch cases and 400 functions from each of two generators |
 | `Weekly` | 3,000 additional functions from each generator, 240 cases with nested arrays, 14 native programs at two optimization levels and 13 large or sparse functions |
 
@@ -42,7 +42,8 @@ Keep a minimized example in the fixed set when correcting a confirmed bug.
 
 ## Adding a fixed case
 
-Each file in [cases](cases/) starts with a one-line description and a
+[cases.py](cases.py) generates the repeated storage and arithmetic
+cases. Each file in [cases](cases/) starts with a one-line description and a
 shared HUC template containing one `BODY`. Each entry supplies that body
 for one independent analysis. Use a unique name within the file.
 

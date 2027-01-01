@@ -57,14 +57,14 @@ fn right(n: i32, k: u64, mut byte: u8, z: f64) -> f64 {
     let read: i32 = n / local;
     let address: usize = as<usize>(n) / ptr_as<usize>(&x);
     // A relocation on the left cannot change the divisor or shift count.
-    ptr_as<usize>(&x) / 0usize; //~ warn-undefined-operation
-    ptr_as<usize>(&x) % as<usize>(0); //~ warn-undefined-operation
-    ptr_as<usize>(&x) << 64u8; //~ warn-undefined-operation
-    ptr_as<usize>(&x) >> -1i32; //~ warn-undefined-operation
-    ptr_as<usize>(&x) >> 63u8;
-    as<i32*>(null) + n; //~ warn-undefined-operation
-    n + as<i32*>(null); //~ warn-undefined-operation
-    as<i32*>(null)[n]; //~ warn-undefined-operation
+    let quotient: usize = ptr_as<usize>(&x) / 0usize; //~ warn-undefined-operation
+    let remainder: usize = ptr_as<usize>(&x) % as<usize>(0); //~ warn-undefined-operation
+    let left_shift: usize = ptr_as<usize>(&x) << 64u8; //~ warn-undefined-operation
+    let right_shift: usize = ptr_as<usize>(&x) >> -1i32; //~ warn-undefined-operation
+    let valid_shift: usize = ptr_as<usize>(&x) >> 63u8;
+    let null_left: i32* = as<i32*>(null) + n; //~ warn-undefined-operation
+    let null_right: i32* = n + as<i32*>(null); //~ warn-undefined-operation
+    let element: i32 = as<i32*>(null)[n]; //~ warn-undefined-operation
     return z / 0.0 + 1.0 / 0.0;
 }
 struct Resource { fn drop(&mut self) -> void {} }

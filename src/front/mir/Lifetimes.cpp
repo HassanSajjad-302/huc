@@ -70,6 +70,7 @@ class Lifetimes {
         PlaceId from; // The base of a dereference or union member.
         bool once, written = false, watched;
         ValueKind kind = Other;
+        uint32_t dead_until = 0; // End of a DFS subtree reached through Dead.
     };
     std::vector<PlaceInfo> info;
     std::vector<Number> made; // What an operation stored elsewhere.
@@ -1015,6 +1016,11 @@ class Lifetimes {
         return now.block < start || now.block >= subtree_end[order[start].index];
     }
     void remember(const Instruction &op, Position now) {
+        if (op.code == Code::Dead) {
+            auto &end = info[op.dest.index].dead_until;
+            end = std::max(end, subtree_end[order[now.block].index]);
+            return;
+        }
         if (auto from = ends(op))
             around(*from, [&](const Slot &s) {
                 if (auto i = interval(range(s)); i != ended.size())
@@ -1030,7 +1036,36 @@ class Lifetimes {
             }
     }
 
+    // A write may restore a value but cannot restore its storage. The DFS
+    // path is a witness against an error unless it crosses Dead for this
+    // root. Only then check the nearest boundary on every incoming path.
+    bool expired(PlaceId id, const Slot &q, Span site, Position now, std::string_view action) {
+        auto root = q.at.root;
+        if (!root || now.block >= info[root.index].dead_until)
+            return false;
+        const Instruction *cause = nullptr;
+        auto visit = [&](const Instruction *past, Position at, Seen &, bool) {
+            if (!past)
+                return at.block ? Further : Stop;
+            if (!scope(*past, q))
+                return Further;
+            if (past->code == Code::Live)
+                return Stop;
+            cause = past;
+            return Path;
+        };
+        if (!back(now, steps, visit) || !cause)
+            return false;
+        auto source = name(root);
+        d.report(D::err_empty_slot, site,
+                 {std::string(action), name(id), "the storage for '" + source + "' has ended"})
+            .note(D::note_ended, cause->span, {source});
+        return true;
+    }
+
     void use(PlaceId id, Slot q, const Instruction &user, Position now, std::string_view action) {
+        if (expired(id, q, user.span, now, action))
+            return;
         if (q.at.root && !info[q.at.root.index].watched)
             return;
         if (!p.types[q.type].size ||
@@ -1131,10 +1166,20 @@ class Lifetimes {
             return;
         bool moved = cause->code == Code::Relocate;
         auto from = moved ? cause->left : cause->dest;
-        d.report(D::err_empty_slot, user.span, {std::string(action), name(id)})
+        d.report(D::err_empty_slot, user.span,
+                 {std::string(action), name(id), "a required value is missing"})
             .note(moved ? D::note_moved : D::note_ended, cause->span, {name(from)});
     }
     void check(const Instruction &op, Position now) {
+        if (op.code == Code::BeginInit) {
+            expired(op.dest, slot(op.dest), op.span, now, "initialize");
+            return;
+        }
+        if (auto to = fact(now).to; to && op.code != Code::Activate) {
+            auto target = constructor(p, op) ? op.args.front() : op.dest;
+            if (expired(target, *to, body.places[target].origin, now, "write to"))
+                return;
+        }
         auto uses = [&](PlaceId id, std::string_view action) {
             use(id, slot(id), op, now, action);
         };
@@ -1352,7 +1397,8 @@ class Lifetimes {
                 const auto &f = fact(now);
                 if (phase == Resolve)
                     define(op, now);
-                if (!fixed(op.dest) || f.runs || ends(op) ||
+                if (op.code == Code::Live || op.code == Code::Dead || !fixed(op.dest) || f.runs ||
+                    ends(op) ||
                     (info[op.dest.index].kind == Numbered &&
                      since(info[op.dest.index].value.at) == now) ||
                     (op.code == Code::Copy && !info[op.left.index].once))
@@ -1412,10 +1458,55 @@ class Lifetimes {
     }
 };
 
-// Whether a walk could find anything. Without an operation that ends a value
-// there is nothing to report. A drop or a move of a tracked value is only left
-// where the cleanup solver has seen the value. So its end matters only if the
-// function also uses values in a way that the solver does not follow.
+// Place IDs follow declaration order. An address can survive the end
+// of a named local only through older storage. A temporary can end
+// before even a fresh fixed pointer. Follow direct projections only.
+bool can_outlive(const Body &body, const Program &p, std::stop_token cancel) {
+    uint32_t first_store = PlaceId::invalid, last_local = 0;
+    std::vector<PlaceId> bases(body.places.size());
+    auto root = [&](PlaceId id) {
+        while (body.places[id].parent)
+            id = body.places[id].parent;
+        return bases[id.index] ? bases[id.index] : id;
+    };
+    for (auto &block : body.blocks) {
+        poll(cancel);
+        for (auto &op : block.instructions) {
+            if (op.code == Code::Field || (op.code == Code::Index && !op.bits)) {
+                bases[op.dest.index] = root(op.left);
+                continue;
+            }
+            if (op.code != Code::Address && op.code != Code::Copy && op.code != Code::Convert &&
+                op.code != Code::Binary && op.code != Code::BitCast)
+                continue;
+            auto &type = p.types[body.places[op.dest].type];
+            if (!type.pointer() && !type.aggregate())
+                continue;
+            auto id = root(op.dest);
+            auto &target = body.places[id];
+            if (target.storage == Storage::Argument)
+                continue;
+            if (op.code == Code::Address) {
+                auto source = root(op.left);
+                auto storage = body.places[source].storage;
+                if (storage == Storage::Temporary)
+                    return true;
+                if (storage == Storage::Local || storage == Storage::Result)
+                    last_local = std::max(last_local, source.index);
+            }
+            if (target.storage == Storage::Global || target.storage == Storage::Receiver ||
+                target.storage == Storage::Projection)
+                return true;
+            if (target.symbol &&
+                (p.symbols[target.symbol].mut || p.symbols[target.symbol].attrs.noinit))
+                first_store = std::min(first_store, id.index);
+        }
+    }
+    return first_store < last_local;
+}
+
+// Cleanup state already covers direct uses of tracked values. To see
+// an ended local indirectly there must also be a surviving address.
 bool needed(const Body &body, const Program &p, std::stop_token cancel) {
     auto type = [&](PlaceId id) -> auto & { return p.types[body.places[id].type]; };
     // A part that is never moved alone has no state. It follows its owner.
@@ -1426,10 +1517,14 @@ bool needed(const Body &body, const Program &p, std::stop_token cancel) {
         return body.places[id].tracked;
     };
     bool ended = false, used = false;
+    bool addressed = false;
     for (auto &block : body.blocks) {
         poll(cancel);
         for (auto &op : block.instructions) {
             switch (op.code) {
+            case Code::Address:
+                addressed = true;
+                break;
             case Code::BeginInit:
                 return true;
             case Code::Drop:
@@ -1466,7 +1561,7 @@ bool needed(const Body &body, const Program &p, std::stop_token cancel) {
                 return true;
         }
     }
-    return false;
+    return addressed && can_outlive(body, p, cancel);
 }
 } // namespace
 

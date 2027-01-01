@@ -23,12 +23,14 @@ constexpr bool consistent_table() {
 
 static_assert(consistent_table());
 static_assert(std::count_if(std::begin(messages), std::end(messages),
-                            [](const Message &m) { return m.kind == Kind::DefaultWarning; }) == 5);
+                            [](const Message &m) { return m.kind == Kind::DefaultWarning; }) == 6);
+static_assert(lookup(Id::warn_discarded_value).kind == Kind::DefaultWarning);
 
 constexpr auto &empty = lookup(Id::err_empty_slot);
 static_assert(empty.code == "err-empty-slot");
 static_assert(empty.phase == Phase::Shared && empty.kind == Kind::Error);
-static_assert(empty.arguments.size() == 2 && empty.arguments[1] == "place");
+static_assert(empty.arguments.size() == 3 && empty.arguments[1] == "place" &&
+              empty.arguments[2] == "reason");
 static_assert(std::find(empty.notes.begin(), empty.notes.end(), Id::note_ended) !=
               empty.notes.end());
 

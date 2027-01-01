@@ -1,0 +1,61 @@
+module warnings.discarded;
+
+extern "C" {
+    volatile int port;
+    struct Device { volatile int data; int flag; };
+}
+
+struct Item {
+    let mut n: i32;
+    fn [fieldwise] init(&mut self, n: i32);
+    fn copy(&self) -> Item { return Item(self.n); }
+    fn drop(&mut self) -> void {}
+}
+
+fn stop() -> void {}
+fn next() -> i32 { return 3; }
+fn poll() -> bool { return true; }
+fn process(n: i32) -> void {}
+fn fail() -> never { for (;;) {} }
+
+fn test(mut n: i32, ready: bool, done: bool, dev: c::struct_Device*) -> void {
+    n == 5;                     //~ warn-discarded-value
+    ((n == next()));            //~ warn-discarded-value
+    stop;                       //~ warn-discarded-value
+    process;                    //~ warn-discarded-value
+    n;                          //~ warn-discarded-value
+    n + 5;                      //~ warn-discarded-value
+    dev->flag;                  //~ warn-discarded-value
+    &c::port;                   //~ warn-discarded-value
+    as<i64>(next());            //~ warn-discarded-value
+    next() + 1;                 //~ warn-discarded-value
+    ready && done;              //~ warn-discarded-value
+    poll() || !ready;           //~ warn-discarded-value
+    poll() ? 1 : 2;             //~ warn-discarded-value
+    size_of<i32>();             //~ warn-discarded-value
+    for (n == 0; n < 3; n += 1, n + next()) {} //~ warn-discarded-value warn-discarded-value
+
+    (stop());
+    next();
+    n += 1;
+    ready && poll();
+    done || (ready && poll());
+    ready ? next() : n;
+    c::port;
+    dev->data;
+    volatile_load(&c::port);
+    volatile_store(&c::port, 3);
+    take n;
+    copy n;
+    Item(3);
+    if (false) { n == 5; }
+    for (; false; n + 1) {}
+    for (;;) { break; }
+    fail();
+    n + 1;
+}
+
+fn transfers(c: bool, mut left: Item, mut right: Item) -> void {
+    copy left;
+    c ? left : right;            //~ warn-conditional-move
+}

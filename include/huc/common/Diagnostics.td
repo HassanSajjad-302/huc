@@ -107,6 +107,8 @@ def warn_byte_slot : DefaultWarning<
 def warn_return_local_address : DefaultWarning<
     "address of '{place}' will outlive its storage if returned",
     [note_return, note_source]>;
+def warn_discarded_value : DefaultWarning<
+    "the result of {expression} is discarded">;
 
 // Other warnings
 def warn_undefined_operation : RecommendedWarning<
@@ -236,7 +238,7 @@ def err_partial_object : Error<
     "cannot {operation} '{place}' while '{part}' is {state}",
     [note_moved, note_ended, note_active_flag, note_branch, note_declaration]>;
 def err_empty_slot : Error<
-    "cannot {operation} '{place}' because a required value is missing",
+    "cannot {operation} '{place}' because {reason}",
     [note_moved, note_ended]>;
 def err_destination_root : Error<
     "'{root}' must stay active until the store to '{destination}' completes",

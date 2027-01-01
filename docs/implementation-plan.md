@@ -2698,11 +2698,10 @@ toolchain failures retain their ordinary diagnostics; do not classify them
 only by whether they occurred after staging.
 
 Use the [runtime messages](huc0/diagnostics.md) and
-[staging messages](huc1/diagnostics.md) for user reports. The combined
-driver presents the same shared warning once at its mapped source
-location. It retains distinct insertion or specialization origins and
-every executed evaluator failure. Standalone lowering checks the text
-with its own settings.
+[staging messages](huc1/diagnostics.md) for user reports. Expect a
+warning at each checked occurrence, even when several map to the same
+source line. Keep the origin notes and every executed evaluator failure.
+Standalone lowering checks the text with its own settings.
 
 Keep original buffers immutable. Fragments retain per-token spans
 through composition. Insertion changes only logical order. A node can
@@ -3126,6 +3125,7 @@ errors and the meaning of each valid program must stay the same.
 | [warn-global-order](huc0/diagnostics.md#warn-global-order) | Two direct calls reach a later global, including a recursive call graph | An earlier global or only an unresolved indirect call |
 | [warn-byte-slot](huc0/diagnostics.md#warn-byte-slot) | On an aligned `u8[16]`, an eight-byte word requiring alignment eight at offsets 4, 12 and 16 | Offset 8 fits. Casting or forming the end alone uses no bytes |
 | [warn-return-local-address](huc0/diagnostics.md#warn-return-local-address) | Return `&n` for a by-value parameter, a pointer to an owned receiver's field, or a local array address on one arm | Return a pointer parameter or the address of a borrowed receiver's field |
+| [warn-discarded-value](huc0/diagnostics.md#warn-discarded-value) | `n == read();`, a bare function name or `i + 1` in a loop update | `n = read();`, `read();`, `ready && run();` or `i += 1` |
 
 - [Direct field checks](../tests/negative/partial-moves.huc0) cover
   borrowed returns, overlapping arguments, explicit drops and custom

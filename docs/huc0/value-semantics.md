@@ -2882,10 +2882,11 @@ The compiler must reject:
 - `[abstract]` or `[override]` on `drop`, or `[virtual]` on a `drop` in a
   plain structure, in a leaf, or below a `drop` that is already virtual.
 
-The [five default warnings](diagnostics.md#default-warnings) cover
-addresses, global initialization order and byte storage. Optional
-warnings include [warn-shallow-copy](diagnostics.md#warn-shallow-copy)
-for duplicated resource ownership and
+The [default warnings](diagnostics.md#default-warnings) cover
+addresses, global initialization order, byte storage and discarded
+values. Optional warnings include
+[warn-shallow-copy](diagnostics.md#warn-shallow-copy) for duplicated
+resource ownership and
 [warn-null-dereference](diagnostics.md#warn-null-dereference).
 
 ## 16. Backend requirements

@@ -57,6 +57,9 @@ class Reachability {
     }
 };
 
+void discarded_values(const Program &, const mir::Unit &, const Sources &, Diagnostics &,
+                      const Reachability * = nullptr);
+
 class Analyzer {
     const Program &p;
     const syntax::Tree &tree;

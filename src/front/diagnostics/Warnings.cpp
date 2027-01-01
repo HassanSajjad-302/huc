@@ -89,6 +89,68 @@ void Analyzer::globals() {
     }
 }
 
+namespace {
+// Inspect only the outer operation. A short-circuit operator can
+// conditionally run its right operand. A comparison can't do that.
+bool can_discard(const Program &p, ExprId id) {
+    auto &h = p.expr(id);
+    auto &e = p.tree.exprs[id];
+    if (h.type == void_type || h.type == never_type || h.volatile_ ||
+        h.transfer == Transfer::Relocate || (!h.place && p.types[h.type].advanced))
+        return true;
+    if (h.op == Op::Old)
+        return can_discard(p, e.args[0]);
+    if (e.short_circuit_binary())
+        return can_discard(p, e.args[1]);
+    if (h.op == Op::Conditional)
+        return can_discard(p, e.args[1]) || can_discard(p, e.args[2]);
+    return h.op == Op::Assign || h.op == Op::Call || h.op == Op::Construct ||
+           h.op == Op::LogicalCopy || h.op == Op::Take || h.op == Op::VolatileLoad;
+}
+
+void report_discard(const Program &p, ExprId id, Diagnostics &d) {
+    auto &e = p.tree.exprs[id];
+    bool op = e.kind == syntax::Expr::Binary || e.kind == syntax::Expr::Unary;
+    auto &message = d.report(D::warn_discarded_value, op ? e.op.span : e.span,
+                             {op ? "'" + e.op.text + "'" : "this expression"});
+    if (e.kind == syntax::Expr::Binary && e.op.text == "==") {
+        auto &left = p.expr(e.args[0]);
+        if (left.place && left.writable && left.type == p.expr(e.args[1]).type)
+            message.explain("did you mean '='?");
+    } else if (p.expr(id).op == Op::Function &&
+               p.types[p.expr(id).type].signature.parameters.empty())
+        message.explain("call it with '()'");
+}
+
+} // namespace
+
+// Compiler-only bodies have no printed counterpart. Check those bodies
+// through the same statement extents, without repeating the whole-program
+// warning analysis for a private workspace.
+void discarded_values(const Program &p, const mir::Unit &unit, const Sources &sources,
+                      Diagnostics &d, const Reachability *flow) {
+    if (!d.enabled(D::warn_discarded_value))
+        return;
+    std::optional<Reachability> private_flow;
+    for (auto &body : unit.bodies) {
+        for (auto &extent : body.statements) {
+            auto &s = p.tree.statements[extent.statement];
+            auto check = [&](ExprId id) {
+                if (can_discard(p, id))
+                    return;
+                if (!flow)
+                    flow = &private_flow.emplace(p, unit, sources, d);
+                if (flow->runs(extent.statement) && flow->finishes(id))
+                    report_discard(p, id, d);
+            };
+            if (s.kind == syntax::Stmt::Expression)
+                check(s.expr);
+            for (auto update : s.updates)
+                check(update);
+        }
+    }
+}
+
 bool Analyzer::only_selects(ExprId id) const {
     auto &e = tree.exprs[id];
     return p.expr(id).op == Op::Assign && e.op.text == "=" && !type(e.args[0]).advanced;
@@ -232,6 +294,7 @@ void Analyzer::run(const mir::Unit &unit) {
             full(value);
         });
     }
+    discarded_values(p, unit, sources, d, &flow);
     optional(unit);
 }
 } // namespace huc::front::warning
