@@ -69,7 +69,7 @@ Tokens Session::nested_call(View v, Context &ctx) {
                                 }
                                 auto &word = arg.words[in.word];
                                 Binding input;
-                                input.value = values[i];
+                                input.data = values[i];
                                 input.identity = in.type;
                                 input.type = workspace->spelling(in.type);
                                 input.site = word.site;

@@ -26,9 +26,9 @@ Binding Session::select(const Binding &list, View index, Context &ctx) {
             return {};
         if (!(n.type.starts_with('i') || n.type.starts_with('u')))
             return reject("expected an integer");
-        if (n.type.starts_with('i') && !n.value.bytes.empty() && (n.value.bytes.back() & 128))
+        if (n.type.starts_with('i') && !n.read().bytes.empty() && (n.read().bytes.back() & 128))
             return reject("the index is negative");
-        i = n.value.bits();
+        i = n.read().bits();
     }
     if (i >= list.entries.size())
         return reject("index " + std::to_string(i) + " for " + std::to_string(list.entries.size()) +
@@ -40,11 +40,11 @@ Binding Session::select(const Binding &list, View index, Context &ctx) {
 // and an evaluation need different bodies. Naming a specialization in
 // the compiler alone must not enqueue its program body.
 std::string Session::materialize(const Binding &b, Context &ctx, const Token &site) {
-    auto pointer = b.value.address();
+    auto pointer = b.read().address();
     auto &p = workspace->program;
     if (b.identity && p.types[b.identity].slot()) {
         auto &fn = p.types[b.identity].signature;
-        auto encoded = b.value.bits();
+        auto encoded = b.read().bits();
         if (!encoded)
             return "as<" + b.type + ">(null)";
         auto owner = p.types[fn.parameters.front()].element;
@@ -189,7 +189,7 @@ size_t Session::expand_binding(View v, Context &ctx, Tokens &out, Bound value, s
         return count;
     }
     if (!ctx.compiler_body && !ctx.evaluating && value->identity &&
-        workspace->program.types[value->identity].callable() && !value->value.truth() &&
+        workspace->program.types[value->identity].callable() && !value->read().truth() &&
         at(v, count, "(")) {
         diag.report(D::err_retained_null_call, site);
         return count;
@@ -197,7 +197,7 @@ size_t Session::expand_binding(View v, Context &ctx, Tokens &out, Bound value, s
     auto token = t;
     token.site = t.site.through(v[count - 1].site);
     if (ctx.compiler_body && value->writable && ctx.plain_function && !value->binder &&
-        !ctx.locals.contains(value->name)) {
+        !ctx.names.binding(value->name)) {
         diag.report(D::err_compiler_mutable, site, {value->name})
             .note(D::note_declaration, value->site, {value->name});
         return count;
@@ -211,9 +211,7 @@ size_t Session::expand_binding(View v, Context &ctx, Tokens &out, Bound value, s
             return count;
         }
         value = std::make_shared<Binding>(*value);
-        if (value->storage)
-            value->value = value->storage->value;
-        value->storage.reset();
+        value->freeze();
         value->object = ++next_object;
         value->temporary = false;
         value->writable = false;
@@ -286,25 +284,34 @@ size_t Session::permission(View v, Context &ctx, Tokens &out) {
     }
     auto operand = v.subspan(open + 1, end - open - 1);
     std::string source = compact(operand);
-    bool reference = operand.size() == 1 && ctx.permissions.contains(source);
+    auto permission = ctx.names.permission(source);
+    bool reference = operand.size() == 1 && permission.has_value();
     if (operand.size() >= 3 && at(operand, 1, "[")) {
-        auto binding = ctx.locals.find(operand[0].text);
-        if (binding != ctx.locals.end() && binding->second->form == Binding::Form::List &&
-            !binding->second->binder && matching(operand, 1) + 1 == operand.size()) {
-            auto entry = select(*binding->second, operand.subspan(2, operand.size() - 3), ctx);
+        auto binding = ctx.names.binding(operand[0].text);
+        if (binding && binding->form == Binding::Form::List && !binding->binder &&
+            matching(operand, 1) + 1 == operand.size()) {
+            auto entry = select(*binding, operand.subspan(2, operand.size() - 3), ctx);
             if (diag.stopped())
                 return end + 1;
             source = entry.name;
+            permission = ctx.names.permission(source);
             reference = true;
         }
     }
     bool writable = false;
-    if (reference || query || ctx.runtime.contains(source)) {
-        if (!ctx.permissions.contains(source)) {
+    auto local = ctx.names.runtime(source);
+    if (reference || query || local) {
+        // A parameter spelled with a type alias need not end in '*'.
+        if (!permission && local && local->parameter) {
+            auto id = local_type(ctx, source, span(operand));
+            if (id && workspace->program.types[id].pointer())
+                permission = workspace->program.types[id].writable;
+        }
+        if (!permission) {
             diag.report(D::err_permission_source, span(operand), {source});
             return end + 1;
         }
-        writable = ctx.permissions.at(source);
+        writable = *permission;
     } else if (source == "true" || source == "false")
         writable = source == "true";
     else {
@@ -315,7 +322,7 @@ size_t Session::permission(View v, Context &ctx, Tokens &out) {
             diag.report(D::err_permission_bool, span(operand), {flag.type});
             return end + 1;
         }
-        writable = flag.value.truth();
+        writable = flag.read().truth();
     }
     if (query)
         out.push_back(generated(v.front(), writable ? "true" : "false", Kind::Keyword));

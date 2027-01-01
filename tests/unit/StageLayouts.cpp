@@ -5,14 +5,6 @@ namespace {
 using namespace huc;
 using namespace test::staging;
 
-void run(std::string_view input) {
-    auto output = success(expand(input));
-    test::Program program(OptimizationLevel::O0);
-    program.source(output);
-    program.compile();
-    CHECK(program.run().empty());
-}
-
 TEST(stage_selected_types) {
     auto output = success(expand(R"(
 struct Ptr<T:auto>{let p:T*;fn init(&mut self):p=null{}}
@@ -46,6 +38,28 @@ let stride:usize=size_of<Arena<i32>>();
 impl Arena<V:auto>{fn count(&self)->i32{return self.n;}}
 )",
           D::err_late_impl);
+}
+
+TEST(stage_alias_type_arguments) {
+    run(R"(
+struct Box<T:auto>{let v:T;}
+type Small=Box<u8>;
+type Ref=Small*;
+type Again=Small;
+fn value(p:Box<Box<u8>>*)->i32{return as<i32>(p->v.v);}
+fn bytes<T:auto>()->usize{return size_of<T>();}
+fn main()->i32{
+    let outer:Box<Small> = Box<Again>(Small(42));
+    return bytes<Ref>()==bytes<Box<u8>*>() ? value(&outer)-42 : 1;
+}
+)");
+    run(R"(
+type Byte=u8;
+type Ref=mut Byte*;
+fn1 number(x:Byte){return meta::local{let mut n:Byte=$x;};}
+fn bump(p:Ref)->void{if1(meta::is_writable(p)){*p+=1;}}
+fn main()->i32{#number(41);bump(&n);return as<i32>(n)-42;}
+)");
 }
 
 TEST(stage_waiting_for_layout) {

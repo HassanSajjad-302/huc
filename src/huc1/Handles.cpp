@@ -165,8 +165,7 @@ void Session::name_local(View v, Context &ctx, Tokens &out, size_t head) {
     append(out, v.first(head + 6));
     out.push_back(generated(site, name, Kind::Name));
     rewrite(v.subspan(open), ctx, out);
-    ctx.local_sites[n.text] = n.site;
-    ctx.runtime[n.text] = {"meta::Name"};
+    ctx.names.declare(n.text, {"meta::Name", {}, n.site});
 }
 
 size_t Session::builder_expression(View v, Context &ctx, Tokens &out) {
@@ -241,8 +240,8 @@ size_t Session::builder_expression(View v, Context &ctx, Tokens &out) {
         return 0;
     size_t n;
     auto b = find(ctx, v, n);
-    auto local = ctx.runtime.find(t.text);
-    if (local != ctx.runtime.end() && local->second.written == "meta::Name") {
+    auto local = ctx.names.runtime(t.text);
+    if (local && local->written == "meta::Name") {
         diag.report(D::err_builder_storage, t.site, {"meta::Name", "an ordinary expression"});
         return 1;
     }
@@ -255,8 +254,7 @@ size_t Session::builder_expression(View v, Context &ctx, Tokens &out) {
             string_expression(t, render_tokens(flatten(*b)), true, ctx, out);
             return n + 4;
         }
-        if (local != ctx.runtime.end() && local->second.written == "meta::Code" &&
-            v[n + 1] == "render") {
+        if (local && local->written == "meta::Code" && v[n + 1] == "render") {
             render(t.text, v[n + 1]);
             return n + 4;
         }

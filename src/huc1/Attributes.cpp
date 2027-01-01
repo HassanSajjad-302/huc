@@ -10,7 +10,7 @@ Token Session::integer_argument(View words, Context &ctx, std::string attribute)
     auto value = evaluate(words, input, attribute.empty() ? "usize" : "");
     if (diag.stopped())
         return {};
-    auto n = value.value.bits();
+    auto n = value.read().bits();
     auto &type = workspace->program.types[value.identity];
     if (attribute.empty()) {
         if (!n || value.identity != front::usize_type) {
@@ -18,7 +18,8 @@ Token Session::integer_argument(View words, Context &ctx, std::string attribute)
             return {};
         }
     } else if (type.kind != front::Kind::Integer || n > UINT32_MAX ||
-               (type.is_signed && !value.value.bytes.empty() && (value.value.bytes.back() & 128))) {
+               (type.is_signed && !value.read().bytes.empty() &&
+                (value.read().bytes.back() & 128))) {
         diag.report(D::err_phase_attribute, span(words),
                     {attribute, "a nonnegative integer that fits in u32"});
         return {};

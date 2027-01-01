@@ -25,4 +25,12 @@ struct Huc1ExpandResult::State {
     explicit State(const Huc1ExpandRequest &r)
         : sources(r.overlays), diagnostics(r.warnings), revision(r.revision) {}
 };
+namespace stage {
+struct PrintedProgram {
+    std::string module;
+    foreign::Record units;
+    uint64_t sequence, instructions, allocated;
+};
+std::optional<PrintedProgram> prepare(const Huc1ExpandRequest &, Huc1ExpandResult::State &);
+} // namespace stage
 } // namespace huc

@@ -85,7 +85,7 @@ Binding Session::substitute(View v, Context &ctx) {
         size_t used;
         auto b = find(ctx, v.subspan(i, 1), used);
         if (!b) {
-            auto id = ctx.runtime.contains(n.text) ? D::err_preparation_value : D::err_unknown_name;
+            auto id = ctx.names.runtime(n.text) ? D::err_preparation_value : D::err_unknown_name;
             diag.report(id, n.site, {n.text});
             return {};
         }
@@ -105,13 +105,13 @@ Binding Session::substitute(View v, Context &ctx) {
         }
         if (b->form == Form::Value && !b->bytes &&
             (b->type == "std::String" || b->type == "std::StringView")) {
-            auto view = b->storage ? b->storage->value : b->value;
+            auto view = b->read();
             if (b->type == "std::String") {
                 Context local{ctx.module};
-                local.locals["__huc_text"] = b;
+                local.names.bind("__huc_text", b);
                 Tokens expr{generated(n, "__huc_text", Kind::Name), generated(n, "."),
                             generated(n, "view", Kind::Name), generated(n, "("), generated(n, ")")};
-                view = evaluate(expr, local).value;
+                view = evaluate(expr, local).read();
             }
             if (diag.stopped())
                 return {};
@@ -201,7 +201,7 @@ Binding Session::fragment(View v, Context &ctx) {
         auto result = evaluate(v.subspan(1), ctx, "meta::Code");
         if (diag.stopped())
             return {};
-        auto code = read_handle(result.value, Form::Code, v[0].site);
+        auto code = read_handle(result.read(), Form::Code, v[0].site);
         code.tokens = flatten(code);
         while (handles.size() > start)
             handles.pop_back();
@@ -297,7 +297,7 @@ void Session::publish_after() {
         ctx.origin = action.origin;
         ctx.allow_modules = false;
         publishing = true;
-        prepare(action.items, ctx, program);
+        prepare(action.items, ctx, program_tokens);
         publishing = false;
     }
 }
@@ -372,7 +372,7 @@ void Session::insertion(View v, Context &ctx, Tokens &out) {
             inner.additions = ctx.additions;
             publishing = true;
             const auto start = order;
-            prepare(expanded, inner, program);
+            prepare(expanded, inner, program_tokens);
             if (ctx.additions)
                 for (auto i = start + 1; i <= order; ++i)
                     ctx.additions->insert(i);

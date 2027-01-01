@@ -20,6 +20,14 @@ inline std::string success(const Huc1ExpandResult &s) {
     }
     return std::string(s.output());
 }
+inline void run(std::string_view input) {
+    auto output = success(expand(input));
+    test::Program program(OptimizationLevel::O0);
+    program.source(output);
+    program.compile();
+    CHECK(program.run().empty());
+}
+
 inline void error(std::string_view code, D expected) {
     auto s = expand(code);
     if (s.succeeded() || s.diagnostics().empty() || s.diagnostics().back().id != expected) {

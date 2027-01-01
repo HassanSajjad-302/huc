@@ -1,5 +1,5 @@
 #pragma once
-#include "huc/interp/Interpreter.h"
+#include "huc1/Environment.h"
 #include "huc1/Snapshot.h"
 #include <set>
 #include <variant>
@@ -15,30 +15,6 @@ struct Import {
     bool exported = false;
     bool compiler_only = false;
 };
-
-struct Binding {
-    enum class Form { Value, Type, Family, Parameter, Capture, Name, Code, Block, List };
-    Form form = Form::Value;
-    StageSymbolId id;
-    std::string name, type;
-    bool binder = false;
-    Span site;
-    bool writable = false;
-    interp::Value value;
-    std::shared_ptr<interp::Object> storage;
-    Tokens tokens;
-    std::vector<Binding> entries;
-    bool needs_block = false;
-    bool parameter = false;
-    bool temporary = false;
-    uint64_t object = 0;
-    std::optional<std::string> bytes;
-    front::TypeId identity;
-    std::shared_ptr<const std::map<uint64_t, std::string>> enumerators;
-    std::string value_key;
-};
-using Bound = std::shared_ptr<Binding>;
-using Bindings = std::map<std::string, Bound, std::less<>>;
 
 using Heap = std::map<uint64_t, std::shared_ptr<interp::Object>>;
 struct Module {
@@ -83,56 +59,6 @@ void complete_structure(front::Program &, syntax::DeclId, front::TypeId);
 
 std::string literal(const Binding &);
 std::string value_text(const Binding &);
-
-// A parameter may precede the record layout, so resolving its authored
-// type can be deferred. Once resolved, every consumer uses the same ID.
-struct LocalType {
-    std::string written;
-    front::TypeId identity;
-};
-struct Context {
-    ModuleId module;
-    ModuleId author;
-    ModuleId source() const { return author ? author : module; }
-    enum class Scope { Module, Structure, Impl, Block };
-    Scope scope = Scope::Module;
-    bool evaluating = false;
-    bool compiler_body = false;
-    bool builder = false;
-    std::string builder_name;
-    bool plain_function = false;
-    size_t visibility = SIZE_MAX;
-    foreign::Position definition, request;
-    OriginId enclosing_request;
-    std::shared_ptr<std::set<size_t>> additions;
-    unsigned request_depth = 0;
-    bool temporary = false;
-    std::map<std::string, Bound> *ports = nullptr;
-    std::string owner;
-    std::map<std::string, Span, std::less<>> mutable_names;
-    std::map<std::string, Span, std::less<>> local_sites;
-    std::set<std::string> current_scope;
-    std::string destination;
-    std::map<std::string, bool, std::less<>> permissions;
-    bool concrete = false;
-    bool defer_methods = false;
-    bool after_layout = false;
-    bool saved_body = false;
-    bool selecting_variable = false;
-    bool type_query = false;
-    std::string integer_context;
-    std::set<StageSymbolId> forbidden_captures;
-    bool capturing = false;
-    bool capture_values = false;
-    bool allow_modules = true;
-    std::map<std::string, std::string> variable_families;
-    Bindings locals;
-    std::vector<Bound> owned;
-    std::shared_ptr<std::vector<Bound>> on_return;
-    std::map<std::string, LocalType, std::less<>> runtime;
-    OriginId origin;
-    unsigned depth = 0;
-};
 
 struct Parameter {
     Token name;
@@ -231,8 +157,7 @@ class Session {
     std::map<front::SymbolId, StageSymbolId> execution_symbols;
     std::map<Span, Span> capture_spelling;
     std::map<front::SymbolId, std::vector<Bound>> arguments_of;
-    Tokens program;
-    Tokens compiler_functions;
+    Tokens program_tokens, compiler_tokens;
     ModuleId current;
     std::map<std::string, Group> groups;
     std::map<const Definition *, Span> layouts_started;
@@ -245,7 +170,6 @@ class Session {
     std::map<std::string, uint32_t> member_forwards;
     std::map<std::string, Instance> instances;
     std::map<std::string, std::string> instance_keys;
-    std::map<std::string, std::string> aliases;
     std::map<front::TypeId, std::shared_ptr<std::map<uint64_t, std::string>>> enum_names;
     std::map<std::string, std::vector<View>> library;
     std::set<std::string> supplied;
@@ -327,7 +251,7 @@ class Session {
     std::map<std::string, std::string> &display_names = state.display_names;
     std::map<front::SymbolId, Bound> compiler_storage;
     std::map<front::SymbolId, std::pair<ModuleId, std::vector<Bound>>> cleanups;
-    void cleanup(ModuleId, std::vector<Bound> &, size_t from = 0);
+    void cleanup(ModuleId, std::span<const Bound>);
     void cleanup_modules();
     void in_definition(ModuleId, const std::function<void()> &);
     void cleanup_state(Module &);
@@ -345,7 +269,6 @@ class Session {
     std::optional<std::string> view_bytes(const interp::Value &, Span, Diagnostics &) const;
     foreign::Record units;
     interp::Execution execution;
-    Path output_path;
     Session(const Huc1ExpandRequest &, State &);
     ~Session();
     void run();
@@ -360,12 +283,11 @@ class Session {
     Diagnostic &unsupported(const Token &, std::string feature = {});
     Diagnostic &expected(Span, std::string what, std::string token = "end of input");
     Diagnostic &expected(View, size_t, std::string);
-    void absorb(const Text &, const Diagnostics &);
-    AnalysisRequest analysis_request(const Text &, bool complete) const;
 
     Tokens attributes(View, size_t open, Context &);
     void prepare(View, Context &, Tokens &);
     void item(View, Context &, Tokens &);
+    void initializer(View, size_t head, Context, Tokens &);
     void procedure(View, Context &, Tokens &, size_t);
     void for_loop(View, Context &, Tokens &);
     bool bind_name(Context &, const Token &, bool compiler);
@@ -377,7 +299,6 @@ class Session {
     Tokens infer_pattern(View pattern, View words, Context &);
     void binding(View, Context &);
     void control(View, Context &, Tokens &);
-    void finish();
     void index(Module &);
     bool define(View, Context &, size_t head, Tokens &);
     void specialize_item(View, Context &, Tokens &);
@@ -422,7 +343,7 @@ class Session {
     Binding substitute(View, Context &);
     Binding fragment(View, Context &);
     Binding compiler_value(View, Context &, std::string);
-    interp::Result execute(front::SymbolId, Context &, const std::map<front::SymbolId, Bound> &,
+    interp::Result execute(front::SymbolId, const std::map<front::SymbolId, Bound> &,
                            front::SymbolId capture = {}, bool retain = false, bool builder = false);
     std::vector<std::shared_ptr<const Binding>> handles;
     Table<SubstitutionId, Binding> substitutions;

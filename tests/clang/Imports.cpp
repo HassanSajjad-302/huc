@@ -36,6 +36,33 @@ fn main()->i32{return c::answer()-42;}
     Fixture(r).expect(D::err_c_name);
 }
 
+TEST(c_shared_interface) {
+    test::Program app(OptimizationLevel::O0);
+    auto &r = app.request;
+    r.overlays[app.tmp.path / "base.huc0"] = R"(module base;
+extern "C" {
+    struct pair {int x, y;};
+    static inline int sum(struct pair p){return p.x+p.y;}
+    int twice(int n){return sum((struct pair){n,n});}
+})";
+    r.overlays[app.tmp.path / "left.huc0"] = R"(module left; pub import base;
+extern "C" {int first(void){return twice(7);}})";
+    r.overlays[app.tmp.path / "middle.huc0"] = R"(module middle; import base;
+pub fn one()->i32{return c::twice(1);})";
+    r.overlays[app.tmp.path / "right.huc0"] = R"(module right; pub import base;
+extern "C" {int second(void){return twice(13);}})";
+    app.source(R"(module app; import left; import middle; import right;
+extern "C" {int both(void){return sum((struct pair){first(),second()});}}
+fn main()->i32{return c::both()+middle::one()-42;})");
+    r.write_dependency_record = app.tmp.path / "graph.json";
+    app.compile();
+    CHECK(app.run().empty());
+    r.dependency_record = r.write_dependency_record;
+    r.write_dependency_record.reset();
+    app.compile();
+    CHECK(app.run().empty());
+}
+
 TEST(c_conflicting_link_names) {
     for (auto declaration : {"int hook(void);", "extern _Thread_local int hook;"}) {
         auto source = std::string("extern \"C\" { ") + declaration +

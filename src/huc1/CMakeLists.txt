@@ -3,10 +3,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${standard}")
 file(READ "${standard}" STANDARD_LIBRARY)
 configure_file(Standard.hpp.in Standard.hpp @ONLY)
 huc_library(huc1
+    Environment.cpp
     Workspace.cpp
     Retention.cpp
     Foreign.cpp
     Compiler.cpp
+    Session.cpp
     Declarations.cpp
     Headers.cpp
     Operands.cpp

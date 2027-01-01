@@ -32,6 +32,14 @@ class Machine {
     Diagnostics &d;
     Result result;
     std::deque<Frame> stack;
+    // Only calls returning relocatable aggregates reserve a caller slot.
+    // Frame slots have stable addresses until that call returns.
+    struct Reservation {
+        const Slot *destination;
+        uint64_t size;
+        SymbolId callee;
+    };
+    std::vector<Reservation> reservations;
     const Unit &unit;
     std::map<SymbolId, ObjectPtr> globals;
     std::map<std::string, ObjectPtr> literals;
@@ -239,14 +247,10 @@ class Machine {
             fail(D::err_eval_handover, site, {*owner->handover});
             return false;
         }
-        for (size_t i = 1; i < stack.size(); ++i) {
-            auto &callee = stack[i];
-            if (!callee.caller_result)
-                continue;
-            auto &reserved = stack[i - 1].slot(callee.caller_result);
-            if (s.overlaps(reserved, width, types[callee.type(callee.body.result)].size)) {
+        for (auto &r : reservations) {
+            if (s.overlaps(*r.destination, width, r.size)) {
                 fail(D::err_eval_result_access, site,
-                     {write ? "write" : "read", p.symbols[callee.body.symbol].qualified});
+                     {write ? "write" : "read", p.symbols[r.callee].qualified});
                 return false;
             }
         }
@@ -592,8 +596,10 @@ class Machine {
         if (d.stopped())
             return;
         auto &callee = stack.back();
-        if (separate)
+        if (separate) {
             callee.caller_result = op.dest;
+            reservations.push_back({&f.slot(op.dest), types[f.type(op.dest)].size, body.symbol});
+        }
         if (!body.params.empty() && body.places[body.params.front()].storage == Storage::Receiver) {
             auto self = body.params.front();
             bool init = p.definition(id).kind == syntax::Decl::Constructor;
@@ -945,7 +951,7 @@ class Machine {
                 }
                 type = table->second;
             }
-            auto body = unit.destructor(type);
+            auto body = req.destructor ? req.destructor(type) : unit.destructor(type);
             if (!body) {
                 unsupported(site, "destructor");
                 return;
@@ -1066,8 +1072,10 @@ class Machine {
                 --execution.depth;
             auto handed = std::move(f.handed);
             auto call = f.call;
-            if (caller)
+            if (caller) {
+                reservations.pop_back();
                 allocated -= f.slot(f.body.result).owner->value.bytes.size();
+            }
             stack.pop_back();
             if (caller)
                 write(stack.back(), caller, std::move(handed.value()), call);

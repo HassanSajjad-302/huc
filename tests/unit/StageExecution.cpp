@@ -118,6 +118,66 @@ fn test()->i32{let mut p:i32* = null;let r:Resource=make(&p);return *p+r.n;}
     evaluates(fixed + saved, 42);
 }
 
+TEST(stage_nested_result_reservations) {
+    // An outstanding outer destination remains reserved while an
+    // inner callee is returning another aggregate.
+    error(resource + R"(
+fn inner(p:Resource*)->Resource{return Resource(read(&p->n));}
+fn outer(p:Resource*)->Resource{
+    let x:Resource=inner(p);
+    return Resource(x.n);
+}
+fn replace(p:mut Resource*)->void{init_at(p,outer(p));}
+fn test()->i32{let mut x:Resource;replace(&x);return x.n;}
+let1 n:i32=test();
+)",
+          D::err_eval_result_access);
+    // A sibling subobject is accessible. The reserved slot becomes
+    // accessible again immediately after the write-back.
+    evaluates(resource + R"(
+struct Two {let mut a:Resource; let mut b:Resource;}
+fn inner(p:Resource*)->Resource{return Resource(p->n+1);}
+fn outer(p:Resource*)->Resource{let r:Resource=inner(p);return Resource(r.n+1);}
+fn test()->i32{
+    let mut x:Two;
+    x.b.n=40;
+    x.a=outer(&x.b);
+    return x.a.n;
+}
+)",
+              42);
+}
+TEST(stage_mir_demand) {
+    const auto program = resource + R"(
+fn consume(v:Resource)->i32{return v.n;}
+fn moved()->i32{
+    let mut x:Resource;
+    let n:i32=consume(old x);
+    return n+x.n;
+}
+)";
+    auto wrong = std::string("fn unrelated()->void{let ptr:i32* = 5;}");
+    // Evaluating an unrelated expression must not flush a queue of
+    // program bodies and change which source error is diagnosed first.
+    error(program + wrong, D::err_type_mismatch);
+    error(program + "let1 value:i32=1+1;" + wrong, D::err_type_mismatch);
+    error(program, D::err_inactive_root);
+    error(program + "let1 value:i32=moved();" + wrong, D::err_inactive_root);
+    error(resource + R"(
+fn twice(p:mut Resource*)->void{drop_at(p);drop_at(p);}
+fn test()->i32{let mut r:Resource;twice(&r);return 0;}
+let1 n:i32=test();
+)",
+          D::err_empty_slot);
+    Huc1ExpandRequest req;
+    req.root = "demo.huc1";
+    req.overlays["side.huc1"] = "module side;" + program + "pub fn value()->i32{return 1;}";
+    for (auto caller : {"", "let1 n:i32=side::value();"}) {
+        req.overlays[req.root] = std::string("module demo;import1 side;") + caller;
+        auto result = huc1_expand(req);
+        CHECK(!result.succeeded() && result.diagnostics().back().id == D::err_inactive_root);
+    }
+}
 TEST(stage_member_lifetimes) {
     const auto types = resource + R"(
 struct Item {let mut a:i32;}

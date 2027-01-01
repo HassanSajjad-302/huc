@@ -1,4 +1,4 @@
-#include "huc/front/Mir.h"
+#include "front/mir/StateIndex.h"
 #include <algorithm>
 #include <bit>
 #include <deque>
@@ -17,14 +17,15 @@ void require(bool condition, Span span, std::string_view message) {
 // may be outside its lifetime on the other edge at a cleanup boundary.
 void verify_cleanup(const Body &body, const Program &p) {
     enum : unsigned char { Outside = 1, Empty = 2, Active = 4 };
+    StateIndex index(body);
     std::vector<std::vector<unsigned char>> seen(body.blocks.size());
     std::vector<bool> reached(body.blocks.size());
     std::deque<BlockId> queue{{0}};
-    seen[0].assign(body.places.size(), Outside);
+    seen[0].assign(index.size(), Outside);
     // Reconstruct part lifetimes from final instructions, including the
     // untouched siblings that have no state slot in the cleanup pass.
-    auto set = [&](auto &&self, auto &state, PlaceId place, unsigned char status) -> void {
-        state[place.index] = status;
+    auto set = [&](auto &&self, auto state, PlaceId place, unsigned char status) -> void {
+        state[place] = status;
         if (auto parts = body.parts.find(place); parts != body.parts.end())
             for (auto [_, child] : parts->second)
                 self(self, state, child, status == Active ? Active : 0);
@@ -32,17 +33,18 @@ void verify_cleanup(const Body &body, const Program &p) {
     // The storage of a borrowed receiver belongs to the caller.
     for (auto id : body.params)
         if (body.places[id].storage == Storage::Receiver)
-            set(set, seen[0], id, Empty);
+            set(set, index.row(seen[0]), id, Empty);
     reached[0] = true;
     while (!queue.empty()) {
         auto id = queue.front();
         queue.pop_front();
-        auto state = seen[id.index];
+        auto values = seen[id.index];
+        auto state = index.row(values);
         auto &bb = body.blocks[id];
         for (auto &ins : bb.instructions) {
             auto available = [&](PlaceId slot) {
                 if (slot && body.places[slot].tracked)
-                    require(!(state[slot.index] & Outside), ins.span,
+                    require(!(state[slot] & Outside), ins.span,
                             "access outside the storage lifetime");
             };
             available(ins.left);
@@ -58,11 +60,11 @@ void verify_cleanup(const Body &body, const Program &p) {
             auto &slot = body.places[key];
             if (!slot.tracked && !slot.parent)
                 continue;
-            auto v = state[key.index];
+            auto v = state[key];
             auto whole = [&](auto &&self, PlaceId parent) -> void {
                 if (auto it = body.parts.find(parent); it != body.parts.end())
                     for (auto [_, child] : it->second) {
-                        require(state[child.index] == Active, ins.span, "use of a partial value");
+                        require(state[child] == Active, ins.span, "use of a partial value");
                         self(self, child);
                     }
             };
@@ -87,8 +89,8 @@ void verify_cleanup(const Body &body, const Program &p) {
                     if (guards && ins.guards[guards - 1] == path) {
                         require(body.places[path].flag, ins.span, "missing cleanup flag");
                         --guards;
-                    } else if (state[path.index])
-                        require(state[path.index] == Active, ins.span,
+                    } else if (state[path])
+                        require(state[path] == Active, ins.span,
                                 "destruction or relocation without a live root");
                 }
                 require(!guards, ins.span, "unrelated cleanup flag");
@@ -103,7 +105,7 @@ void verify_cleanup(const Body &body, const Program &p) {
                 auto parts = body.parts.find(key);
                 auto ended = [&](SymbolId field) {
                     require(parts != body.parts.end() && parts->second.contains(field) &&
-                                !(state[parts->second.at(field).index] & Active),
+                                !(state[parts->second.at(field)] & Active),
                             ins.span, "missing field cleanup");
                 };
                 for (auto field : t.fields)
@@ -131,16 +133,16 @@ void verify_cleanup(const Body &body, const Program &p) {
             }
         }
         if (bb.end.kind == End::Return) {
-            for (uint32_t j = 0; j < state.size(); ++j) {
-                auto &slot = body.places[PlaceId{j}];
+            for (auto place : index.places()) {
+                auto &slot = body.places[place];
                 if (slot.tracked && p.types[slot.type].advanced) {
-                    auto root = PlaceId{j};
+                    auto root = place;
                     while (body.places[root].parent)
                         root = body.places[root].parent;
                     if (body.places[root].storage == Storage::Receiver)
-                        require(state[j] == Active, bb.end.span, "partial receiver at return");
+                        require(state[place] == Active, bb.end.span, "partial receiver at return");
                     else
-                        require(!(state[j] & Active), bb.end.span, "missing cleanup at return");
+                        require(!(state[place] & Active), bb.end.span, "missing cleanup at return");
                 }
             }
         }
@@ -149,11 +151,11 @@ void verify_cleanup(const Body &body, const Program &p) {
             // A body with no places still has a well-defined fixed point.
             bool changed = !reached[to.index];
             if (changed) {
-                next = state;
+                next = values;
                 reached[to.index] = true;
             } else
-                for (size_t j = 0; j < state.size(); ++j) {
-                    auto bits = next[j] | state[j];
+                for (size_t j = 0; j < values.size(); ++j) {
+                    auto bits = next[j] | values[j];
                     if (bits != next[j]) {
                         changed = true;
                         next[j] = bits;
@@ -307,7 +309,9 @@ constexpr const char *ends[] = {"open",        "goto",        "branch", "return"
 } // namespace
 void verify(const Body &body, const Program &p) {
     require(body.blocks.size() > 0, body.span, "empty function");
+    size_t tracked = 0;
     for (auto &slot : body.places) {
+        tracked += slot.tracked;
         require(slot.type.index < p.types.size() && slot.type != front::error_type, slot.origin,
                 "invalid runtime type");
         require(std::has_single_bit(slot.align), slot.origin, "invalid storage alignment");
@@ -375,11 +379,9 @@ void verify(const Body &body, const Program &p) {
             }
         } else
             require(end.arms.empty(), end.span, "unexpected switch arms");
-        // Elaboration discards unreachable blocks and indexes every other
-        // block's incoming state by place. Check both assumptions first.
+        // Even a zero-width state can belong to a reachable block.
         if (body.stage == Stage::Checked && block.reachable) {
-            require(block.incoming.size() == body.places.size(), end.span,
-                    "incomplete cleanup state");
+            require(block.incoming.size() == tracked, end.span, "incomplete cleanup state");
             end.each_successor([&](BlockId next) {
                 require(next.index < body.blocks.size() && body.blocks[next].reachable, end.span,
                         "unreachable successor of a reachable block");

@@ -6,7 +6,7 @@
 namespace huc::stage {
 std::string value_text(const Binding &b) {
     if (b.enumerators) {
-        auto it = b.enumerators->find(b.value.bits());
+        auto it = b.enumerators->find(b.read().bits());
         return it == b.enumerators->end() ? std::string() : it->second;
     }
     if (b.bytes)
@@ -14,10 +14,10 @@ std::string value_text(const Binding &b) {
     if (b.form != Binding::Form::Value)
         return spelling(b.tokens);
     if (b.type == "bool")
-        return b.value.truth() ? "true" : "false";
+        return b.read().truth() ? "true" : "false";
     if (b.type == "c8")
-        return quote(std::string(1, static_cast<char>(b.value.bits())), '\'');
-    auto ptr = b.value.address();
+        return quote(std::string(1, static_cast<char>(b.read().bits())), '\'');
+    auto ptr = b.read().address();
     if (ptr.kind == interp::Pointer::Kind::String)
         return quote(ptr.text);
     if (ptr.kind == interp::Pointer::Kind::Function)
@@ -26,11 +26,11 @@ std::string value_text(const Binding &b) {
         return "<compiler object>";
     if (b.type.ends_with("*") || b.type.starts_with("fn("))
         return "null";
-    if (b.value.bytes.empty() || b.value.bytes.size() > 8)
+    if (b.read().bytes.empty() || b.read().bytes.size() > 8)
         return b.type;
     return TargetNumber{
-        b.value.bits(),
-        {unsigned(b.value.bytes.size() * 8), b.type.starts_with('i'), b.type.starts_with('f')}}
+        b.read().bits(),
+        {unsigned(b.read().bytes.size() * 8), b.type.starts_with('i'), b.type.starts_with('f')}}
         .str();
 }
 
@@ -40,7 +40,7 @@ std::string literal(const Binding &b) {
     auto &t = b.type;
     if (t == "c8") {
         constexpr char digits[] = "0123456789abcdef";
-        auto byte = b.value.bits() & 255;
+        auto byte = b.read().bits() & 255;
         return std::string("'\\x") + digits[byte >> 4] + digits[byte & 15] + "'";
     }
     if (t == "bool" || b.enumerators)
@@ -48,8 +48,8 @@ std::string literal(const Binding &b) {
     if (t == "f32" || t == "f64") {
         auto digits = value_text(b);
         if (digits.find_first_not_of("-+0123456789eE.") != std::string::npos ||
-            (b.value.bits() && !(b.value.bits() << 1)))
-            return "bit_as<" + t + ">(" + std::to_string(b.value.bits()) + "u" + t.substr(1) + ")";
+            (b.read().bits() && !(b.read().bits() << 1)))
+            return "bit_as<" + t + ">(" + std::to_string(b.read().bits()) + "u" + t.substr(1) + ")";
         if (digits.find_first_of(".eE") == std::string::npos)
             digits += ".0";
         return digits + t;
@@ -57,12 +57,12 @@ std::string literal(const Binding &b) {
     if (t == "usize" || t == "isize" || t == "i8" || t == "i16" || t == "i32" || t == "i64" ||
         t == "u8" || t == "u16" || t == "u32" || t == "u64")
         return value_text(b) + t;
-    auto ptr = b.value.address();
+    auto ptr = b.read().address();
     if (ptr.kind == interp::Pointer::Kind::String && !ptr.offset && t == "c8*")
         return quote(ptr.text);
     if (ptr.kind == interp::Pointer::Kind::Function)
         return qualifier(ptr.text);
-    if ((t.ends_with('*') || t.starts_with("fn(") || t.starts_with("fn [")) && !b.value.truth())
+    if ((t.ends_with('*') || t.starts_with("fn(") || t.starts_with("fn [")) && !b.read().truth())
         return "as<" + t + ">(null)";
     return {};
 }
@@ -103,7 +103,7 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
     if (diag.stopped())
         return {};
     auto &p = workspace->program;
-    std::map<front::SymbolId, Bound> vars = compiler_storage;
+    std::map<front::SymbolId, Bound> vars;
     for (auto &[name, v] : ports) {
         auto id = workspace->port(ctx.module, name, *v);
         if (!id || diag.stopped())
@@ -145,17 +145,20 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
             return {};
         }
     }
-    auto answer = execute(entry, caller, vars, capture, retain);
-    result.storage = std::move(answer.retained);
-    result.value = std::move(answer.value);
+    auto answer = execute(entry, vars, capture, retain);
+    if (answer.retained)
+        result.data = std::move(answer.retained);
+    else
+        result.data = std::move(answer.value);
     if (evaluating == 1 && !diag.stopped() && !heap.empty())
-        check_heap(site, retain ? &result.value : nullptr);
+        check_heap(site, retain ? &result.read() : nullptr);
     return result;
 }
 
-interp::Result Session::execute(front::SymbolId entry, Context &caller,
-                                const std::map<front::SymbolId, Bound> &vars,
+interp::Result Session::execute(front::SymbolId entry, const std::map<front::SymbolId, Bound> &vars,
                                 front::SymbolId capture, bool retain, bool builder) {
+    if (!workspace->function(entry))
+        return {};
     auto &p = workspace->program;
     interp::Request eval{.function = entry,
                          .cancellation = request.cancellation,
@@ -175,42 +178,20 @@ interp::Result Session::execute(front::SymbolId entry, Context &caller,
             cleanup(node.mapped().first, node.mapped().second);
     };
     eval.prepare = [&](front::SymbolId id, Span site) { return prepare_call(id, site); };
-    eval.storage = [&](front::SymbolId id) -> std::shared_ptr<interp::Object> {
-        auto it = compiler_storage.find(id);
-        if (it == compiler_storage.end())
-            return {};
-        auto &v = *it->second;
-        if (!v.storage)
-            v.storage =
-                std::make_shared<interp::Object>(interp::Object{v.value, v.writable, true, v.site});
-        return v.storage;
-    };
-    for (auto &[id, v] : vars) {
-        if (!v->storage)
-            v->storage = std::make_shared<interp::Object>(
-                interp::Object{v->value, v->writable, true, v->site});
-        eval.globals[id] = v->storage;
-    }
-    auto update = [&] {
-        for (auto &[n, v] : globals)
-            if (v->storage)
-                v->value = v->storage->value;
-        for (auto &[n, v] : caller.locals)
-            if (v->storage)
-                v->value = v->storage->value;
-        for (auto &[id, v] : vars) {
-            v->value = eval.globals.at(id)->value;
-            for (auto &frame : frames)
-                for (auto &local : frame.variables)
-                    if (local.object == v->object && v->object)
-                        local = inspect(*v, local.name);
-        }
+    eval.destructor = [&](front::TypeId type) { return workspace->destructor(type); };
+    // Expression ports are local to this call. A deferred callee can
+    // bind more objects as it prepares. Resolve both at the first use.
+    eval.storage = [&](front::SymbolId id) -> Binding::Storage {
+        if (auto port = vars.find(id); port != vars.end())
+            return port->second->ensure_storage();
+        if (auto it = compiler_storage.find(id); it != compiler_storage.end())
+            return it->second->ensure_storage();
+        return {};
     };
     auto depth = frames.size();
     auto builder_bindings = builder ? frames.back().variables.size() : 0;
     if (request.observe)
         eval.observe = [&](const interp::Stop &event) {
-            update();
             if (!event.function || (event.function == eval.function && !builder))
                 return;
             auto &sym = p.symbols[event.function];
@@ -263,7 +244,6 @@ interp::Result Session::execute(front::SymbolId entry, Context &caller,
         workspace->report(errors);
         return {};
     }
-    update();
     return answer;
 }
 
@@ -288,16 +268,15 @@ void Session::binding(View v, Context &ctx) {
     auto &m = inputs.modules[ctx.module];
     bool global = ctx.scope == Context::Scope::Module && !ctx.temporary;
     auto key = global ? m.name + "::" + name.text : name.text;
-    auto &bindings = global ? globals : ctx.locals;
     Tokens written;
-    auto type_context = ctx;
-    type_context.evaluating = true;
     auto pattern = body.first(init - body.begin());
     auto initializer = body.subspan(init - body.begin() + 1);
     Bound b;
     if (family_pattern(pattern))
         b = std::make_shared<Binding>(evaluate(initializer, ctx, {}, false, true, pattern));
     else {
+        auto type_context = ctx;
+        type_context.evaluating = true;
         rewrite(pattern, type_context, written);
         b = std::make_shared<Binding>(compiler_value(initializer, ctx, compact(written)));
     }
@@ -309,25 +288,24 @@ void Session::binding(View v, Context &ctx) {
     b->writable = mut;
     b->temporary = ctx.temporary;
     b->object = ++next_object;
-    if (b->storage)
-        b->storage->writable = mut;
+    if (auto storage = b->storage())
+        storage->writable = mut;
     if (!global && b->form == Binding::Form::Value) {
         if (ctx.on_return && !ctx.temporary)
             ctx.on_return->push_back(b);
         else
-            ctx.owned.push_back(b);
+            ctx.names.own(b);
     }
-    bindings[key] = b;
-    if (!global)
-        roots.emplace(b->object, b);
-    ctx.runtime.erase(name.text);
-    ctx.local_sites.erase(name.text);
-    ctx.mutable_names.erase(name.text);
     if (global) {
+        globals[key] = b;
         m.declarations[name.text] = pub;
         m.compiler_names[name.text] = name.site;
-    } else if (request.observe && !frames.empty())
-        frames.back().variables.push_back(inspect(*b));
+    } else {
+        ctx.names.bind(name.text, b);
+        roots.emplace(b->object, b);
+        if (request.observe && !frames.empty())
+            frames.back().variables.push_back(inspect(*b));
+    }
     stop(StageStop::Kind::Bind, name.site);
 }
 
@@ -353,7 +331,7 @@ void Session::control(View v, Context &ctx, Tokens &out) {
         auto answer = evaluate(condition, scope);
         if (!diag.stopped() && answer.type != "bool")
             diag.report(D::err_phase_condition, span(condition), {v[0].text});
-        return !diag.stopped() && answer.value.truth();
+        return !diag.stopped() && answer.read().truth();
     };
     if (v[0] == "if1") {
         if (test(header, ctx))
@@ -370,7 +348,7 @@ void Session::control(View v, Context &ctx, Tokens &out) {
         return;
     }
     Context loop = ctx;
-    loop.current_scope.clear();
+    loop.names.enter(LocalScope::Kind::CompilerLoop);
     loop.temporary = true;
     std::vector<View> updates;
     auto saved = frames.back().variables.size();
@@ -397,6 +375,7 @@ void Session::control(View v, Context &ctx, Tokens &out) {
         if (!step(v[0].site))
             break;
         auto iteration = loop;
+        iteration.names.enter(LocalScope::Kind::CompilerLoop);
         // A deferred body can already carry the request's origin. Add
         // the loop round above each distinct chain, including insertions.
         std::map<OriginId, OriginId> rounds;
@@ -416,7 +395,8 @@ void Session::control(View v, Context &ctx, Tokens &out) {
             word.origin = round(word.origin);
         auto local_count = frames.back().variables.size();
         prepare(words, iteration, out);
-        cleanup(iteration.module, iteration.owned, loop.owned.size());
+        cleanup(iteration.module, iteration.names.owned());
+        std::move(iteration.names).publish_runtime(loop.names);
         frames.back().variables.resize(local_count);
         for (auto update : updates)
             if (!diag.stopped())
@@ -424,7 +404,8 @@ void Session::control(View v, Context &ctx, Tokens &out) {
         if (!diag.stopped())
             stop(StageStop::Kind::Assign, v[0].site);
     }
-    cleanup(loop.module, loop.owned, ctx.owned.size());
+    cleanup(loop.module, loop.names.owned());
+    std::move(loop.names).publish_runtime(ctx.names);
     frames.back().variables.resize(saved);
 }
 } // namespace huc::stage

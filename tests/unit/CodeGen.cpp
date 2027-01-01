@@ -68,6 +68,42 @@ std::string_view function(std::string_view ir, std::string_view name) {
     CHECK(begin != ir.npos && end != ir.npos);
     return ir.substr(begin, end - begin);
 }
+TEST(scalar_intermediates) {
+    for (auto level : {OptimizationLevel::O0, OptimizationLevel::O2}) {
+        test::Program app(level);
+        app.source(R"(module values;
+extern "C" {
+    _Bool flip(_Bool bit){return !bit;}
+    int source(void){return 41;}
+    #pragma weak alias=source
+}
+fn [noinline] add(x:i32, y:i32)->i32{return x*2+y;}
+fn bump(p:mut i32*)->i32{*p+=4;return *p;}
+fn main()->i32{
+    let mut n:i32=1;
+    let before:i32=n+bump(&n)+n;
+    let flag:bool=c::flip(false);
+    if(before!=11 || n!=5 || !flag){return 1;}
+    // The first argument is evaluated before either arm of the second.
+    if(add(n,flag?bump(&n):0)!=19){return 2;}
+    if(c::alias!=c::source){return 3;}
+    return c::alias()+1-42;
+}
+)");
+        auto result = app.compile();
+        if (level == OptimizationLevel::O0) {
+            CompiledIR ir(result);
+            auto &fn = ir.get("__huc.values::add");
+            unsigned allocations = 0;
+            for (auto &op : llvm::instructions(fn))
+                allocations += llvm::isa<llvm::AllocaInst>(op);
+            // Only the two named parameters and return slot need storage.
+            CHECK(allocations <= 3);
+        }
+        CHECK(app.run().empty());
+    }
+}
+
 TEST(fieldwise_init_calls) {
     // Inspect the calls before the optimizer can inline the remaining work.
     test::Program p(OptimizationLevel::O0);

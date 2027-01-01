@@ -172,10 +172,10 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
     r.output_directory = r.require_entry ? out / "llvm" : out;
     if (!r.require_entry && (!exe.empty() || !options.libraries.empty()))
         return fail("link options require build");
-    std::optional<Huc1ExpandResult> expansion;
+    auto executable = exe.empty() ? out / "bin" / r.root.stem() : exe;
     auto show = [&](const Analysis &analysis) {
         for (auto &diag : analysis.diagnostics())
-            if (!expansion || diag.is_error())
+            if (!staging || diag.is_error())
                 errors << render(diag, analysis.sources(), json) << (json ? "\n" : "");
         if (ast)
             output << analysis.syntax_dump();
@@ -185,22 +185,41 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
             output << analysis.mir_dump();
         return analysis.succeeded();
     };
-    auto executable = exe.empty() ? out / "bin" / r.root.stem() : exe;
+    auto available = [&](const fs::path &name, const auto &input, const auto &artifacts,
+                         std::string_view kind) {
+        auto path = Sources::normalize(name);
+        if (!input.is_input(path) &&
+            std::none_of(artifacts.begin(), artifacts.end(),
+                         [&](const auto &file) { return path == Sources::normalize(file.path); }))
+            return true;
+        Diagnostics d;
+        auto &message = d.report(
+            D::err_output, {},
+            {name.string(), std::string(kind) + " would replace a compiler input or output"});
+        errors << render(message, input.sources(), json) << (json ? "\n" : "");
+        return false;
+    };
     if (staging) {
         Huc1ExpandRequest request;
         static_cast<AnalysisRequest &>(request) = r;
         request.write_source_maps = r.write_source_maps;
         if (cmd != "check")
             request.output_directory = cmd == "stage" ? out : out / "huc0";
-        expansion.emplace(huc1_expand(request));
-        for (auto &diag : expansion->diagnostics())
-            errors << render(diag, expansion->sources(), json) << (json ? "\n" : "");
-        if (!expansion->succeeded())
+        auto expansion = huc1_expand(request);
+        for (auto &diag : expansion.diagnostics())
+            errors << render(diag, expansion.sources(), json) << (json ? "\n" : "");
+        if (!expansion.succeeded())
             return 1;
         if (cmd != "build")
-            return show(*expansion->generated()) ? 0 : 1;
-        r.root = expansion->find(ArtifactKind::Huc0Source).value();
-        r.dependency_record = expansion->find(ArtifactKind::DependencyRecord);
+            return show(*expansion.generated()) ? 0 : 1;
+        // Check the explicit outputs while the original inputs are known.
+        // Only the handoff paths survive into the separate HUC0 compilation.
+        if (!available(executable, expansion, expansion.artifacts(), "executable") ||
+            (r.write_dependency_record && !available(*r.write_dependency_record, expansion,
+                                                     expansion.artifacts(), "dependency record")))
+            return 1;
+        r.root = expansion.find(ArtifactKind::Huc0Source).value();
+        r.dependency_record = expansion.find(ArtifactKind::DependencyRecord);
         r.import_roots.clear();
         r.overlays.clear();
     }
@@ -214,23 +233,8 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
         options.sysroot = result.c_settings.sysroot;
         options.object = *result.find(ArtifactKind::Object);
         options.output = executable;
-        auto path = Sources::normalize(options.output);
-        if ((expansion && (expansion->is_input(path) ||
-                           std::any_of(expansion->artifacts().begin(), expansion->artifacts().end(),
-                                       [&](const auto &artifact) {
-                                           return path == Sources::normalize(artifact.path);
-                                       }))) ||
-            result.analysis.is_input(path) ||
-            std::any_of(result.artifacts.begin(), result.artifacts.end(), [&](auto &artifact) {
-                return path == Sources::normalize(artifact.path);
-            })) {
-            Diagnostics d;
-            auto &message = d.report(
-                D::err_output, {},
-                {options.output.string(), "executable would replace a compiler input or output"});
-            errors << render(message, result.analysis.sources(), json) << (json ? "\n" : "");
+        if (!available(options.output, result.analysis, result.artifacts, "executable"))
             return 1;
-        }
         auto link = driver::link(options);
         if (link.status) {
             Diagnostics d;

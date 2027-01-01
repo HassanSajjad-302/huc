@@ -19,6 +19,7 @@ struct Fact {
     uint32_t block;
 };
 struct UnitState {
+    class Action;
     Unit input;
     UnitId id;
     std::string module;
@@ -28,7 +29,7 @@ struct UnitState {
     std::map<std::string, uint32_t, std::less<>> blocks;
     llvm::SmallVector<char, 0> pcm;
     std::unique_ptr<clang::CompilerInstance> ci;
-    std::unique_ptr<clang::FrontendAction> action;
+    std::unique_ptr<Action> action;
     std::unique_ptr<clang::CodeGenerator> generator;
     bool started = false;
     bool loaded = false;

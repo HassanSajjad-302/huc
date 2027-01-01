@@ -239,7 +239,7 @@ void Emitter::bind_arguments() {
         if (pass.kind == Pass::Ignore)
             continue;
         if (pass.kind == Pass::Indirect || body.places[slot].storage == mir::Storage::Receiver) {
-            slots[slot.index] = fn->getArg(arg++);
+            locations[slot.index].operand = fn->getArg(arg++);
         } else if (pass.flatten && llvm::isa<llvm::StructType>(pass.coerce)) {
             Value *v = llvm::PoisonValue::get(pass.coerce);
             for (unsigned i = 0; i < pass.coerce->getStructNumElements(); ++i)

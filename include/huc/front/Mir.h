@@ -120,6 +120,7 @@ struct Terminator {
 struct Block {
     std::vector<Instruction> instructions;
     Terminator end;
+    // Checked MIR only, in increasing PlaceId order over tracked places.
     std::vector<State> incoming;
     bool reachable = false;
 };

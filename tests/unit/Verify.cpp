@@ -1,3 +1,4 @@
+#include "front/mir/Builder.h"
 #include "support/Fixture.h"
 
 namespace {
@@ -59,11 +60,43 @@ TEST(mir_reject_bad_call) {
         }
     throw std::runtime_error("missing call");
 }
+TEST(mir_cleanup_state_width) {
+    // Several temporaries precede each new binding. Place IDs and
+    // cleanup columns cannot coincide here, even in the first block.
+    test::Fixture f(R"(
+fn sum(mut a:i32,b:i32)->i32{
+    let c:i32=(a+b)*(b-3);
+    let mut d:i32=c+4;
+    if(c<0){d+=a;}else{d+=b;}
+    while(a>0){a-=1;d+=a*2;}
+    return d;
+}
+fn untouched()->i32{return 42;}
+)");
+    f.valid();
+    for (auto name : {"sum", "untouched"}) {
+        auto body = Builder(f.program, f.sources, f.diags).function(f.symbol(name));
+        verify(body, f.program);
+        CHECK(check(body, f.program, f.diags));
+        verify(body, f.program);
+        size_t columns = 0;
+        for (auto &place : body.places)
+            columns += place.tracked;
+        CHECK(columns < body.places.size());
+        CHECK(columns == (body.params.empty() ? 0u : 4u));
+        for (auto &block : body.blocks)
+            if (block.reachable)
+                CHECK(block.incoming.size() == columns);
+        elaborate(body, f.program);
+        verify(body, f.program);
+    }
+}
 TEST(mir_reject_incomplete_flow) {
     test::Fixture f("fn f(x: i32) -> i32 { return x; }");
     f.valid();
     Body body;
-    body.places.add({front::i32_type, Storage::Local});
+    body.places.add({front::i32_type, Storage::Temporary});
+    body.places.add({.type = front::i32_type, .storage = Storage::Local, .tracked = true});
     auto entry = body.blocks.add();
     auto exit = body.blocks.add();
     body.blocks[entry].end = {End::Jump, {}, {}, exit};
@@ -79,6 +112,8 @@ TEST(mir_reject_incomplete_flow) {
     body.blocks[exit].reachable = true;
     body.blocks[exit].incoming = {State::Absent};
     verify(body, f.program);
+    body.blocks[exit].incoming.push_back(State::Absent);
+    rejects(body, f.program, "incomplete cleanup state");
 }
 TEST(mir_reject_missing_cleanup) {
     test::Fixture f("struct A{fn drop(&mut self)->void{}} fn f(a:A)->void{}");

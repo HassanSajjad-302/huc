@@ -194,6 +194,35 @@ TEST(stage_error_positions) {
     CHECK(cancelled.cancelled() && !cancelled.succeeded());
     CHECK(test::read(tmp.path / "demo.huc0") == "previous");
 }
+TEST(stage_late_error_snapshot) {
+    test::Directory tmp;
+    auto r = source("module demo;let1 count:i32=41+1;fn incomplete()->i32{}");
+    r.revision = 38;
+    r.output_directory = tmp.path;
+    std::ofstream(tmp.path / "demo.huc0") << "previous";
+    uint64_t last = 0;
+    bool printed = false, reported = false;
+    r.observe = [&](const StageStop &stop) {
+        CHECK(stop.sequence > last);
+        last = stop.sequence;
+        if (stop.kind == StageStop::Kind::Print)
+            printed = true;
+        if (stop.kind != StageStop::Kind::Error)
+            return;
+        CHECK(printed && !reported && stop.site);
+        CHECK(stop.state.revision == 38 && stop.state.module == "demo");
+        CHECK(stop.frames.empty() && stop.state.pending.empty());
+        CHECK(stop.globals.size() == 1 && stop.globals.front().bits == 42);
+        CHECK(!stop.ranges.empty() && stop.printed.find("incomplete") != std::string::npos);
+        CHECK(stop.sources.find(r.root) == stop.site.file);
+        reported = true;
+    };
+    auto result = huc1_expand(r);
+    CHECK(reported && !result.succeeded() && result.generated());
+    CHECK(result.diagnostics().back().id == D::err_fallthrough);
+    CHECK(result.artifacts().empty() && test::read(tmp.path / "demo.huc0") == "previous");
+}
+
 TEST(stage_watch_values) {
     auto r = source(R"(module demo;
 struct Options { let count:i32;let flags:bool[3]; }
@@ -337,6 +366,31 @@ fn main()->i32{
     for (auto &l : layouts)
         CHECK(l.kind == TypeLayout::Kind::Structure);
 }
+TEST(stage_builder_c_type_identity) {
+    auto r = source(R"(module demo;
+import lib;
+extern "C" {struct pair {int a; int b;};}
+fn main()->i32{
+    let mut p:c::struct_pair;
+    p.a=15;
+    p.b=27;
+    #lib::sum(p, .answer);
+    return answer-42;
+}
+)");
+    r.overlays["lib.huc1"] = R"(module lib;
+pub fn1 sum<T:auto>(x:T,name:meta::Name){
+    return meta::local{let temp:$T=$x;let $name:i32=temp.a+temp.b;};
+}
+)";
+    auto staged = huc1_expand(r);
+    valid(staged);
+    test::Program app(OptimizationLevel::O0);
+    app.source(std::string(staged.output()));
+    app.compile();
+    CHECK(app.run().empty());
+}
+
 TEST(stage_inferred_c_types_keep_identity) {
     auto r = source(R"(module demo;
 import mid;

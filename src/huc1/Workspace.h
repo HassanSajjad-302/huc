@@ -17,10 +17,12 @@ class Workspace {
     Diagnostics diagnostics;
     foreign::Session foreign;
     front::Preparation checker;
+    enum class Purpose { Program, CompilerImport, Private };
+    Purpose module_purpose() const;
     struct Piece {
         Text text;
         syntax::File syntax;
-        bool published;
+        Purpose purpose;
         uint32_t type_begin = 0, type_end = 0;
         std::vector<syntax::ExprId> inferred;
         std::map<uint32_t, std::pair<ModuleId, syntax::DeclId>> namespaces;
@@ -43,10 +45,6 @@ class Workspace {
     void resolve_spellings(Piece &);
     std::map<std::string, foreign::Position> positions;
     std::map<std::string, front::SymbolId> expressions;
-    std::deque<front::SymbolId> ready;
-    std::deque<front::TypeId> records;
-    std::set<front::TypeId> destructors;
-    std::set<front::SymbolId> queries;
     std::set<syntax::DeclId> omitted;
     TypeNames foreign_aliases;
     std::map<front::TypeId, front::SymbolId> alias_symbols;
@@ -90,14 +88,14 @@ class Workspace {
     void require(Requirements &);
     void track(syntax::DeclId, size_t first_symbol, size_t first_reference, uint32_t expr_begin,
                uint32_t expr_end);
-    size_t prepared = 0, private_count = 0;
     unsigned serial = 0;
     std::string space;
-    void consume(View, bool publish);
-    syntax::DeclId accept(Text, bool publish, bool prefix, bool external = false,
+    void consume(Tokens &, Purpose);
+    Piece &parse_piece(Text, Purpose);
+    syntax::DeclId accept(Text, Purpose, bool prefix, bool external = false,
                           front::SymbolId activation = {});
     void check_errors();
-    void lower();
+    void check_compiler_imports();
 
   public:
     explicit Workspace(Session &);
@@ -107,6 +105,8 @@ class Workspace {
     void definition(ModuleId, View);
     void sync();
     void print_program();
+    const mir::Body *function(front::SymbolId);
+    const mir::Body *destructor(front::TypeId);
     front::TypeId resolve(ModuleId, std::string_view, Span);
     std::string spelling(front::TypeId, ModuleId context = {}) const;
     std::string spell(ModuleId, front::TypeId, Span);

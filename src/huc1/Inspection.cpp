@@ -205,8 +205,8 @@ CompilerVariable Session::inspect(const Binding &binding, std::string name) {
     out.type = state.present(std::move(out.type));
     switch (binding.form) {
     case Form::Value: {
-        auto &v = binding.storage ? binding.storage->value : binding.value;
-        if (binding.storage && !binding.storage->live) {
+        auto &v = binding.read();
+        if (auto obj = binding.storage(); obj && !obj->live) {
             out.kind = Kind::Inactive;
             out.value = "<inactive>";
         } else if (binding.identity) {
@@ -262,7 +262,7 @@ CompilerVariable Session::inspect(front::SymbolId id, const interp::Value &v) {
     b.type = type_name(p, s.type);
     b.writable = s.mut;
     b.site = workspace->location(s.span).source;
-    b.value = v;
+    b.data = v;
     if (auto it = execution_symbols.find(id); it != execution_symbols.end())
         b.id = it->second;
     return inspect(b);
@@ -271,7 +271,7 @@ CompilerVariable Session::inspect(front::SymbolId id, const interp::Value &v) {
 std::vector<Bound> Session::visible_values(const Context &ctx) const {
     std::vector<Bound> result;
     if (request.observe)
-        for (auto &[name, b] : ctx.locals)
+        for (auto &[name, b] : ctx.names.bindings())
             if (b->binder || b->parameter)
                 result.push_back(b);
     return result;

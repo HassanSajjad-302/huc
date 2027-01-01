@@ -26,26 +26,35 @@ front::TypeId Session::probe(View words, Context &ctx) {
     auto site = span(words);
     text.append("(", site);
     bool first = true;
-    for (auto &[n, local] : ctx.runtime) {
-        bool needed = std::any_of(words.begin(), words.end(), [&](auto &a) { return a.text == n; });
-        if (!needed)
+    std::set<std::string> used;
+    for (auto &word : words) {
+        auto &n = word.text;
+        auto local = ctx.names.runtime(n);
+        if (!local || !used.insert(n).second)
             continue;
         auto id = local_type(ctx, n, site);
-        auto t = id ? workspace->spell(ctx.module, id, site) : local.written;
+        auto t = id ? workspace->spell(ctx.module, id, site) : local->written;
         if (t.empty() || t.find("auto") != t.npos)
             continue;
         auto name = n == "self" ? "__huc_self" : n;
-        auto source = ctx.local_sites.contains(n) ? ctx.local_sites.at(n) : site;
+        auto source = local->site ? local->site : site;
         if (!first)
             text.append(",", source);
-        text.append((ctx.mutable_names.contains(n) ? "mut " + name : name) + ": " + t, source);
+        text.append((local->writable ? "mut " + name : name) + ": " + t, source);
         first = false;
     }
     text.append(") -> void { let [noinit] mut __huc_type: type_of(", site);
+    // A sole call operand may begin with old. The operand of type_of
+    // needs its own grouping since it is no longer in the call.
+    bool old = words.front() == "old";
+    if (old)
+        text.append("(", site);
     for (auto &token : words) {
         auto t = token == "self" ? token.spell("__huc_self") : token;
         text.append(View(&t, 1));
     }
+    if (old)
+        text.append(")", site);
     text.append("); }", site);
     auto id = workspace->expression(std::move(text), ctx, site, true);
     if (!id || diag.stopped())
@@ -58,16 +67,15 @@ front::TypeId Session::probe(View words, Context &ctx) {
 }
 
 front::TypeId Session::local_type(Context &ctx, const std::string &name, Span site) {
-    auto it = ctx.runtime.find(name);
-    if (it == ctx.runtime.end())
+    auto local = ctx.names.runtime(name);
+    if (!local)
         return {};
-    auto &local = it->second;
-    if (local.identity)
-        return local.identity;
-    if (local.written.empty() || local.written.find("auto") != std::string::npos)
+    if (local->identity)
+        return local->identity;
+    if (local->written.empty() || local->written.find("auto") != std::string::npos)
         return {};
-    local.identity = workspace->resolve(ctx.module, local.written, site);
-    return local.identity;
+    local->identity = workspace->resolve(ctx.module, local->written, site);
+    return local->identity;
 }
 
 // Keep the checked identity across operand capture, deduction and type_of.
@@ -94,10 +102,10 @@ front::TypeId Session::infer(View v, Context &ctx) {
             return p.types.pointer(char_type, false);
         if (first.kind == Kind::Character)
             return char_type;
-        if (ctx.runtime.contains(first.text))
+        if (ctx.names.runtime(first.text))
             return local_type(ctx, first.text, first.site);
-        if (auto it = ctx.locals.find(first.text); it != ctx.locals.end()) {
-            auto &b = *it->second;
+        if (auto bound = ctx.names.binding(first.text)) {
+            auto &b = *bound;
             if (b.identity)
                 return b.identity;
             return workspace->resolve(ctx.module, b.type, first.site);
@@ -132,10 +140,10 @@ front::TypeId Session::infer(View v, Context &ctx) {
                 return front::builtin(Builtin::U64);
         }
     }
-    if (v.size() == 2 && first == "&" && ctx.runtime.contains(v[1].text)) {
+    if (v.size() == 2 && first == "&" && ctx.names.runtime(v[1].text)) {
         auto id = local_type(ctx, v[1].text, v[1].site);
         if (id)
-            return p.types.pointer(id, ctx.mutable_names.contains(v[1].text));
+            return p.types.pointer(id, ctx.names.runtime(v[1].text)->writable);
     }
     return probe(v, ctx);
 }
@@ -165,12 +173,7 @@ void Session::remember(View v, Context &ctx) {
     }
     if (id)
         type = workspace->spell(ctx.module, id, name.site);
-    ctx.runtime[name.text] = {canonical(type), id};
-    ctx.local_sites[name.text] = name.site;
-    if (mut)
-        ctx.mutable_names[name.text] = name.site;
-    else
-        ctx.mutable_names.erase(name.text);
+    ctx.names.declare(name.text, {canonical(type), id, name.site, mut});
 }
 
 std::string Session::type(View v, Context &ctx) {
@@ -185,10 +188,9 @@ std::string Session::type(View v, Context &ctx) {
     }
     Tokens out;
     rewrite(v, ctx, out);
-    auto t = canonical(compact(out));
-    if (auto a = aliases.find(inputs.modules[ctx.module].name + "::" + t); a != aliases.end())
-        return a->second;
-    return t;
+    // Resolve aliases through the checked declarations. Replaying an
+    // alias's source would reintroduce unprepared generic arguments.
+    return canonical(compact(out));
 }
 
 Binding Session::argument(View v, Context &ctx, std::string expected) {
@@ -250,7 +252,7 @@ Binding Session::argument(View v, Context &ctx, std::string expected) {
 std::vector<Binding> Session::arguments(View v, Context &ctx, const Definition &def) {
     std::vector<Binding> out;
     Context hints{def.module};
-    hints.locals = def.enclosing;
+    hints.names = LocalScope(def.enclosing);
     for (auto entry : split(v, true)) {
         if (diag.stopped())
             break;
@@ -276,7 +278,7 @@ std::vector<Binding> Session::arguments(View v, Context &ctx, const Definition &
         if (out.size() <= def.binders.size()) {
             auto b = std::make_shared<Binding>(out.back());
             b->binder = true;
-            hints.locals[def.binders[out.size() - 1].name.text] = std::move(b);
+            hints.names.bind(def.binders[out.size() - 1].name.text, std::move(b));
         }
     }
     return out;
@@ -299,16 +301,16 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                         diag.report(D::err_list_use, part[0].site, {part[0].text, "a value list"});
                         break;
                     }
-                    out.push_back({item.tokens, item.type});
+                    out.push_back({item.tokens, item.type, false, {}, item.identity});
                 }
                 continue;
             }
         }
         auto &a = out.emplace_back();
         if (builder) {
+            auto local = part.size() == 1 ? ctx.names.runtime(part[0].text) : nullptr;
             if (delayed && (part.front() == "#" || at(part, 2, "local") ||
-                            (part.size() == 1 && ctx.runtime.contains(part[0].text) &&
-                             ctx.runtime.at(part[0].text).written == "meta::Code"))) {
+                            (local && local->written == "meta::Code"))) {
                 append(a.words, part);
                 a.type = "meta::Code";
                 a.code_input = true;
@@ -338,6 +340,7 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                 a.supplied = source;
                 a.words = source->tokens;
                 a.type = source->type;
+                a.identity = source->identity;
                 continue;
             }
             auto &params = builder->parameters;
@@ -383,8 +386,8 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                 if (i &&
                     (a.words[i - 1] == "." || a.words[i - 1] == "->" || a.words[i - 1] == "::"))
                     continue;
-                if (auto s = ctx.local_sites.find(t.text); s != ctx.local_sites.end())
-                    t.bound = s->second;
+                if (auto local = ctx.names.runtime(t.text))
+                    t.bound = local->site;
             }
         a.literal = unsized(a.words);
         a.identity = infer(a.words, ctx);

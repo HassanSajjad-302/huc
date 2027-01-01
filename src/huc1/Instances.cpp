@@ -11,17 +11,17 @@ std::string describe(const Binding &b) {
     if (!b.value_key.empty())
         return b.value_key;
     if (auto text = literal(b); !text.empty())
-        return b.value.address().kind == interp::Pointer::Kind::Function ? b.type + "=" + text
-                                                                         : text;
+        return b.read().address().kind == interp::Pointer::Kind::Function ? b.type + "=" + text
+                                                                          : text;
     // Aggregate values have a type and a target representation but need
     // not have a source literal. Pointer-bearing data is rejected earlier.
     static constexpr char hex[] = "0123456789abcdef";
     std::string repr = b.type + "{";
-    for (auto byte : b.value.bytes) {
+    for (auto byte : b.read().bytes) {
         repr += hex[byte >> 4];
         repr += hex[byte & 15];
     }
-    for (auto &[at, pointer] : b.value.pointers)
+    for (auto &[at, pointer] : b.read().pointers)
         repr += "," + std::to_string(at) + "=" + pointer.text;
     return repr + "}";
 }
@@ -79,7 +79,7 @@ std::string pointer(std::string t, bool writable) {
 size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
                         const Reference *member, BuilderCall *nested) {
     bool builder = fragment || nested;
-    if (v.empty() || (!member && ctx.runtime.contains(v[0].text)))
+    if (v.empty() || (!member && ctx.names.runtime(v[0].text)))
         return 0;
     auto &caller = inputs.modules[ctx.source()];
     if (!member && v.front() == "std" && at(v, 1, "::") && caller.name != "std" &&
@@ -203,8 +203,6 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         body.owner = primary.owner;
         body.request = ctx.definition.unit ? ctx.definition : workspace->position(ctx.module);
         body.enclosing_request = ctx.origin;
-        if (member)
-            body.permissions["self"] = member->writable;
         body.request_depth = ctx.request_depth + 1;
         if (body.request_depth > request.limits.specialization_depth) {
             diag.report(
@@ -214,7 +212,7 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         }
         body.origin =
             sources.origins.add({token.site, token.origin, "request for " + primary.name.text});
-        body.locals = primary.enclosing;
+        body.names = LocalScope(primary.enclosing);
         body.compiler_body = ctx.compiler_body || ctx.evaluating || ctx.type_query;
         body.destination = ctx.destination;
         if (!deduce(primary, written, actual, call, body, token.site) || diag.stopped())
@@ -222,6 +220,8 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         auto selected = specialize(g, written, body, token.site);
         if (!selected)
             return i;
+        if (member)
+            body.names.permission("self", member->writable);
         body.definition = selected->position;
         if (selected->author != selected->module) {
             body.author = selected->author;
@@ -235,7 +235,7 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         }
         for (auto &b : written)
             workspace->carry(b, ref.module, token.site);
-        for (auto &[key, b] : body.locals)
+        for (auto &[key, b] : body.names.bindings())
             if (b->binder)
                 workspace->carry(*b, ref.module, token.site);
         if (diag.stopped())
@@ -296,7 +296,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
     std::string key = m.name + "::" + (def.owner.empty() ? "" : def.owner + "::") +
                       (def.concrete.empty() ? def.name.text : def.concrete) + list_text(args);
     for (auto &arg : args)
-        for (auto &[offset, ptr] : arg.value.pointers) {
+        for (auto &[offset, ptr] : arg.read().pointers) {
             if (ptr.kind != interp::Pointer::Kind::Function || !ptr.function)
                 continue;
             auto c = workspace->program.symbols[ptr.function].foreign;
@@ -319,12 +319,13 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
         if (param.name == "self") {
             if (at(param.prefix, 2, "?") && at(param.prefix, 0, "&") &&
                 at(param.prefix, 1, "mut")) {
-                auto writable = ctx.permissions["self"];
+                auto writable = ctx.names.permission("self").value_or(false);
                 append(receiver, View(param.prefix).first(writable ? 2 : 1));
                 key += writable ? "+w" : "+r";
             } else {
                 append(receiver, param.prefix);
-                ctx.permissions["self"] = at(param.prefix, 1, "mut") || at(param.prefix, 0, "mut");
+                ctx.names.permission("self",
+                                     at(param.prefix, 1, "mut") || at(param.prefix, 0, "mut"));
             }
             receiver.push_back(param.name);
             continue;
@@ -334,17 +335,17 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
         size_t head = at(pat, 0, "mut") ? (choose ? 2 : 1) : 0;
         if (at(pat, 1, "<") && head)
             head = matching(pat, 1) + 1;
-        auto b = head < pat.size() ? ctx.locals.find(pat[head].text) : ctx.locals.end();
-        if (b != ctx.locals.end() && b->second->form == Form::List &&
+        auto b = head < pat.size() ? ctx.names.binding(pat[head].text) : Bound{};
+        if (b && b->form == Form::List &&
             std::all_of(pat.begin() + head + 1, pat.end(), [](auto &p) { return p == "*"; })) {
             auto list = std::make_shared<Binding>();
             list->name = param.name.text;
             list->form = Form::List;
             list->site = param.name.site;
-            for (auto &el : b->second->entries) {
+            for (auto &el : b->entries) {
                 auto entry = param.name.text + "_" + std::to_string(list->entries.size());
                 if (el.form != Form::Type) {
-                    diag.report(D::err_binder_kind, site.site, {b->first, "a type", el.type});
+                    diag.report(D::err_binder_kind, site.site, {pat[head].text, "a type", el.type});
                     return;
                 }
                 slots.push_back({&param, entry, &el, choose});
@@ -354,7 +355,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
                 value.tokens.push_back(param.name.spell(entry));
                 list->entries.push_back(std::move(value));
             }
-            ctx.locals[param.name.text] = list;
+            ctx.names.bind(param.name.text, list);
         } else
             slots.push_back({&param, param.name.text, nullptr, choose});
     }
@@ -375,9 +376,9 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
             auto &t = call ? actual[i].type : dest[i];
             s.writable = t.starts_with("mut ");
             key += s.writable ? "+w" : "+r";
-            ctx.permissions[s.name] = s.writable;
+            ctx.names.permission(s.name, s.writable);
         } else if (!pat.empty() && pat.back() == "*" && !at(pat, 1, "<"))
-            ctx.permissions[s.name] = at(pat, 0, "mut");
+            ctx.names.permission(s.name, at(pat, 0, "mut"));
     }
     Instance inst;
     inst.family = m.name + "::" + def.name.text;
@@ -402,8 +403,9 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
             }
             if (s.choose ? s.writable : at(pat, 0, "mut"))
                 t = "mut " + t;
-            auto index = i - (slots.size() - ctx.locals.at(p.name.text)->entries.size());
-            ctx.locals.at(p.name.text)->entries.at(index).type = t;
+            auto list = ctx.names.binding(p.name.text);
+            auto index = i - (slots.size() - list->entries.size());
+            list->entries.at(index).type = t;
         } else if (s.choose)
             t = std::string(s.writable ? "mut " : "") + type(pat.subspan(2), ctx);
         else
@@ -419,12 +421,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
             return;
         }
         inst.parameters.push_back(t);
-        ctx.runtime[s.name] = {t};
-        ctx.local_sites[s.name] = p.name.site;
-        if (t.ends_with("*"))
-            ctx.permissions[s.name] = t.starts_with("mut ");
-        if (!p.prefix.empty() && p.prefix.back() == "mut")
-            ctx.mutable_names[s.name] = p.name.site;
+        ctx.names.parameter(s.name, t, p.name.site, !p.prefix.empty() && p.prefix.back() == "mut");
         if (call && actual[i].type.empty() && t.starts_with("fn(") && !actual[i].words.empty()) {
             auto receiver = ctx;
             receiver.destination = t;
@@ -436,7 +433,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
     if (function)
         inst.result = type(def.result, ctx);
     if (auto it = state.specializations.find(ctx.origin); it != state.specializations.end())
-        it->second.permissions = ctx.permissions;
+        it->second.permissions = ctx.names.permissions();
     if (diag.stopped())
         return;
     out.push_back(site.spell(inst.name));
@@ -553,7 +550,7 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
         return nullptr;
     auto method = method_of.find(id);
     if (f == deferred.end() && method == method_of.end())
-        return workspace->mir.function(id);
+        return workspace->function(id);
     if (auto cached = pure.find(id); cached != pure.end())
         return cached->second;
     if (compiler_depth >= 128) {
@@ -574,7 +571,7 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
         }
         if (!ctx.on_return->empty())
             cleanups[fn] = {ctx.module, std::move(*ctx.on_return)};
-        auto body = workspace->mir.function(fn);
+        auto body = workspace->function(fn);
         // A compiler object belongs to the active module view. A body
         // that names one must bind it again on the next invocation.
         auto phase = std::any_of(recipe.begin(), recipe.end(), [](auto &t) {

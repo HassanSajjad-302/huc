@@ -144,9 +144,9 @@ Reference Session::reference(const Context &ctx, View v) const {
     auto &file = inputs.modules[ctx.source()];
     if (v.empty())
         return ref;
-    if (auto it = ctx.locals.find(v.front().text);
-        it != ctx.locals.end() && it->second->form == Binding::Form::Family && at(v, 1, "<")) {
-        auto &key = it->second->type;
+    if (auto b = ctx.names.binding(v.front().text);
+        b && b->form == Binding::Form::Family && at(v, 1, "<")) {
+        auto &key = b->type;
         return {inputs.names.at(key.substr(0, key.rfind("::"))), 0, key};
     }
     if (v.size() > 2 && v[1] == "::") {
@@ -165,8 +165,9 @@ Reference Session::reference(const Context &ctx, View v) const {
         }
     }
     ref.key = inputs.modules[ref.module].name + "::" + v[ref.offset].text;
-    if (!ref.offset && ctx.variable_families.contains(v[0].text))
-        ref.key = ctx.variable_families.at(v[0].text);
+    if (!ref.offset)
+        if (auto family = ctx.names.family(v[0].text))
+            ref.key = *family;
     if (at(v, ref.offset + 1, "::") && ref.offset + 2 < v.size()) {
         auto method = ref.key + "::" + v[ref.offset + 2].text;
         if (groups.contains(method)) {
@@ -240,7 +241,7 @@ bool Session::define(View v, Context &ctx, size_t head, Tokens &out) {
     f.author = ctx.source();
     f.position = ctx.definition.unit ? ctx.definition : workspace->position(ctx.source());
     f.owner = ctx.owner;
-    f.enclosing = ctx.locals;
+    f.enclosing = ctx.names.bindings();
     f.forward = v.back() == ";" && !at(v, v.size() - 2, "}");
     auto key = m.name + "::" + (ctx.owner.empty() ? "" : ctx.owner + "::") + name.text;
     if (builder)
@@ -330,11 +331,11 @@ bool Session::define(View v, Context &ctx, size_t head, Tokens &out) {
     if (!valid_header(f))
         return true;
     if (f.kind == "let" && ctx.scope == Context::Scope::Block) {
-        if (f.pattern && ctx.variable_families.contains(name.text))
-            key = ctx.variable_families[name.text];
+        if (auto family = ctx.names.family(name.text); f.pattern && family)
+            key = *family;
         else {
             key += "#local" + std::to_string(f.order);
-            ctx.variable_families[name.text] = key;
+            ctx.names.family(name.text, key);
         }
         if (!f.pattern) {
             f.local_output = std::make_shared<Tokens>();
@@ -514,7 +515,7 @@ bool Session::owns(const Definition &spec) {
 }
 
 void Session::emit(View tokens, ModuleId id, bool compiler_only) {
-    auto &dest = compiler_only ? compiler_functions : program;
+    auto &dest = compiler_only ? compiler_tokens : program_tokens;
     if (id != current || compiler_only)
         append(dest, inputs.modules[id].header);
     append(dest, tokens);

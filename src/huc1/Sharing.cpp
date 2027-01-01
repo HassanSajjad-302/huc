@@ -126,8 +126,8 @@ bool Session::shared(View v, const Context &ctx) {
         if (!a.substitution || !b.substitution)
             return !a.substitution && !b.substitution;
         auto &x = substitutions[a.substitution], &y = substitutions[b.substitution];
-        return x.identity == y.identity && x.form == y.form && x.value.bytes == y.value.bytes &&
-               x.value.pointers == y.value.pointers && x.value.members == y.value.members;
+        return x.identity == y.identity && x.form == y.form && x.read().bytes == y.read().bytes &&
+               x.read().pointers == y.read().pointers && x.read().members == y.read().members;
     };
     bool matches = word != "let1" && prior.source == ctx.source() && prior.words.size() == v.size();
     for (size_t i = 0; matches && i < v.size(); ++i)
@@ -154,7 +154,7 @@ bool Session::shared(View v, const Context &ctx) {
 }
 
 bool Session::pending_name(View v, const Context &ctx) {
-    if (v.empty() || ctx.runtime.contains(v.front().text))
+    if (v.empty() || ctx.names.runtime(v.front().text))
         return false;
     auto ref = reference(ctx, v);
     auto &name = v[ref.offset];

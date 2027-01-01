@@ -106,20 +106,17 @@ void Session::rebind(Pending &task, const Definition &prior, const Definition &n
     auto &ctx = task.context;
     auto name = task.header.at(prior.prefix.size()).text;
     auto &inst = instances.at(name);
-    auto previous = std::exchange(ctx.locals, next.enclosing);
+    auto previous = ctx.names.bindings();
+    ctx.names = LocalScope(next.enclosing);
     ctx.definition = next.position;
     ctx.visibility = next.order;
-    ctx.runtime.clear();
-    ctx.local_sites.clear();
-    ctx.mutable_names.clear();
-    ctx.permissions.clear();
     for (size_t i = 0; i < prior.binders.size(); ++i) {
         auto &n = next.binders[i].name;
         auto binding = std::make_shared<Binding>(*previous.at(prior.binders[i].name.text));
         binding->name = n.text;
         binding->site = n.site;
         binding->id = declare(StageSymbol::Kind::Binder, n, binding->type);
-        ctx.locals[n.text] = std::move(binding);
+        ctx.names.bind(n.text, std::move(binding));
     }
     for (size_t i = 0; i < prior.parameters.size(); ++i) {
         auto it = previous.find(prior.parameters[i].name.text);
@@ -135,7 +132,7 @@ void Session::rebind(Pending &task, const Definition &prior, const Definition &n
             entry.site = n.site;
             entry.tokens = {n.spell(entry.name)};
         }
-        ctx.locals[n.text] = std::move(list);
+        ctx.names.bind(n.text, std::move(list));
     }
     task.header = function_header(next, inst, ctx, {});
 }
@@ -184,10 +181,9 @@ Tokens Session::function_header(const Definition &def, const Instance &inst, Con
                 desc += "mut ";
             desc += name + ": " + display_type(m.id, type);
         };
-        auto list = ctx.locals.find(param.name.text);
-        if (list != ctx.locals.end() && list->second->form == Binding::Form::List &&
-            !list->second->binder) {
-            for (auto &entry : list->second->entries)
+        auto list = ctx.names.binding(param.name.text);
+        if (list && list->form == Binding::Form::List && !list->binder) {
+            for (auto &entry : list->entries)
                 add(entry.name);
         } else
             add(param.name.text);

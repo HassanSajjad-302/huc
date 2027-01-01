@@ -5,9 +5,7 @@ namespace huc::stage {
 // stored values. A padding byte, a lifetime flag or an inactive union
 // member must never change the specialization that is selected.
 bool Session::value_argument(Binding &b, const std::string &name, Span request_site) {
-    if (b.storage)
-        b.value = b.storage->value;
-    b.storage.reset();
+    b.freeze();
     b.object = 0;
     b.writable = false;
     b.temporary = false;
@@ -40,7 +38,7 @@ bool Session::value_argument(Binding &b, const std::string &name, Span request_s
         return false;
     if (!p.types[b.identity].aggregate())
         return true;
-    auto &v = b.value;
+    auto &v = b.read();
     std::string key = type_name(p, b.identity) + "{";
     auto add = [&](auto &self, front::TypeId id, uint64_t offset, unsigned width = 0) -> bool {
         poll(request.cancellation);

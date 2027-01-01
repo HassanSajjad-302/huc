@@ -14,6 +14,7 @@
 #include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Support/SmallVectorMemoryBuffer.h"
 #include "llvm/Support/TargetSelect.h"
 #include <mutex>
 
@@ -197,33 +198,55 @@ struct Consumer final : ASTConsumer {
 class ModuleConsumer final : public MultiplexConsumer {
   public:
     using MultiplexConsumer::MultiplexConsumer;
-    void HandleTranslationUnit(ASTContext &ctx) override {
+    // Sema and the consumers stay alive until the unit's action ends.
+    // Only a later C importer needs the serialized view.
+    void HandleTranslationUnit(ASTContext &) override {}
+
+    void write(ASTContext &ctx) {
         std::vector<std::pair<FunctionDecl *, Stmt *>> bodies;
         auto restore = llvm::scope_exit([&] {
             for (auto [decl, body] : bodies)
                 decl->setBody(body);
         });
-        if (!ctx.getDiagnostics().hasErrorOccurred()) {
-            for (auto *d : ctx.getTranslationUnitDecl()->noload_decls()) {
-                auto *fn = llvm::dyn_cast<FunctionDecl>(d);
-                if (!fn || fn->isFromASTFile() || !fn->isExternallyVisible() ||
-                    !fn->doesThisDeclarationHaveABody())
-                    continue;
-                if (fn->isInlineSpecified() && !fn->isInlineDefinitionExternallyVisible())
-                    continue;
-                bodies.emplace_back(fn, fn->getBody());
-                fn->setBody(nullptr);
-            }
+        for (auto *d : ctx.getTranslationUnitDecl()->noload_decls()) {
+            auto *fn = llvm::dyn_cast<FunctionDecl>(d);
+            if (!fn || fn->isFromASTFile() || !fn->isExternallyVisible() ||
+                !fn->doesThisDeclarationHaveABody())
+                continue;
+            if (fn->isInlineSpecified() && !fn->isInlineDefinitionExternallyVisible())
+                continue;
+            bodies.emplace_back(fn, fn->getBody());
+            fn->setBody(nullptr);
         }
         MultiplexConsumer::HandleTranslationUnit(ctx);
     }
 };
+} // namespace
 
-class Action final : public GenerateModuleFromModuleMapAction {
+class UnitState::Action final : public GenerateModuleFromModuleMapAction {
     Session::Impl &s;
     UnitState &u;
+    ModuleConsumer *writer = nullptr; // owned by Clang until EndSourceFile
+    bool published = false;
 
   public:
+    bool has_interface() const { return published; }
+
+    bool ensure_interface() {
+        if (published)
+            return true;
+        if (writer)
+            writer->write(u.ci->getASTContext());
+        if (!u.ci->getDiagnostics().hasErrorOccurred() && !u.pcm.empty()) {
+            auto path = u.stem + ".pcm";
+            published = s.memory->addFile(
+                path, 0, std::make_unique<llvm::SmallVectorMemoryBuffer>(std::move(u.pcm), path));
+        }
+        if (!published && !s.diagnostics.stopped())
+            s.diagnostics.report(D::err_c_frontend, u.input.blocks.front(), {u.input.name});
+        return published;
+    }
+
     Action(Session::Impl &s, UnitState &u)
         : GenerateModuleFromModuleMapAction(std::make_unique<llvm::raw_svector_ostream>(u.pcm)),
           s(s), u(u) {}
@@ -244,10 +267,11 @@ class Action final : public GenerateModuleFromModuleMapAction {
         if (s.options.emit)
             u.generator = CreateLLVMCodeGen(ci, u.input.name, s.context);
         sinks.emplace_back(std::make_unique<Consumer>(u, s.diagnostics));
-        return std::make_unique<ModuleConsumer>(std::move(sinks));
+        auto consumer = std::make_unique<ModuleConsumer>(std::move(sinks));
+        writer = consumer.get();
+        return consumer;
     }
 };
-} // namespace
 
 std::string Session::digest(std::string_view bytes) {
     llvm::SHA256 hash;
@@ -305,8 +329,11 @@ bool Session::Impl::build(UnitState &u) {
         // A HUC-only wrapper has no C tokens to preprocess. Importing
         // PCMs here would expose private dependencies to the AST reader
         // of unrelated consumers. HUC lookup uses the recorded facts.
-        if (!u.input.blocks.empty() && !prev.input.blocks.empty())
+        if (!u.input.blocks.empty() && !prev.input.blocks.empty()) {
+            if (!prev.action->ensure_interface())
+                return false;
             content += "#pragma clang module import " + prev.module + "\n";
+        }
     }
     for (auto &dep : u.input.imports)
         u.dependency.imports.push_back({unit(dep.unit).input.name, dep.reexport});
@@ -367,7 +394,7 @@ bool Session::Impl::build(UnitState &u) {
     for (auto &prior : units) {
         if (prior.get() == &u)
             break;
-        if (prior->pcm.empty())
+        if (!prior->action || !prior->action->has_interface())
             continue;
         args.push_back("-fmodule-file=" + prior->module + "=" + prior->stem + ".pcm");
         args.push_back("-fmodule-map-file=" + prior->stem + ".modulemap");
@@ -390,7 +417,7 @@ bool Session::Impl::build(UnitState &u) {
     auto &ci = *(u.ci = std::make_unique<CompilerInstance>(std::move(inv)));
     ci.setVirtualFileSystem(fs);
     ci.createDiagnostics(new Reporter(diagnostics, u));
-    auto &act = *(u.action = std::make_unique<Action>(*this, u));
+    auto &act = *(u.action = std::make_unique<UnitState::Action>(*this, u));
     if (!act.PrepareToExecute(ci) || !ci.createTarget())
         return false;
     if (!act.BeginSourceFile(ci, ci.getFrontendOpts().Inputs.front()))
@@ -401,9 +428,8 @@ bool Session::Impl::build(UnitState &u) {
             .explain(llvm::toString(std::move(err)));
         return false;
     }
-    if (ci.getDiagnostics().hasErrorOccurred() || u.pcm.empty())
+    if (ci.getDiagnostics().hasErrorOccurred())
         return false;
-    file(u.stem + ".pcm", llvm::StringRef(u.pcm.data(), u.pcm.size()));
     record_linkage(u);
     u.dependency.configuration = configuration_key(ci);
     return true;

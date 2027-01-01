@@ -62,7 +62,8 @@ size_t Session::method(View v, Context &ctx, Tokens &out) {
     if (!id || diag.stopped())
         return 0;
     auto &t = p.types[id];
-    bool writable = pointer ? t.writable : ctx.mutable_names.contains(object.front().text);
+    auto local = ctx.names.runtime(object.front().text);
+    bool writable = pointer ? t.writable : local && local->writable;
     if (pointer && t.pointer())
         id = t.element;
     while (id && p.types[id].declaration) {

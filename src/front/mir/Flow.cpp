@@ -1,4 +1,4 @@
-#include "huc/front/Mir.h"
+#include "front/mir/StateIndex.h"
 #include <algorithm>
 #include <deque>
 #include <optional>
@@ -14,7 +14,7 @@ BlockId Terminator::selected(uint64_t value) const {
 }
 
 namespace {
-using States = std::vector<State>;
+using States = StateIndex::Row<State>;
 
 // A child has no cleanup state on a path where its parent is absent.
 State child_state(State value) {
@@ -45,38 +45,36 @@ Change change(const Instruction &op) {
     }
 }
 
-void reset(const Body &body, States &state, PlaceId place, State value) {
+void reset(const Body &body, States state, PlaceId place, State value) {
     if (!place || !body.places[place].tracked)
         return;
-    state[place.index] = value;
+    state[place] = value;
     if (auto it = body.parts.find(place); it != body.parts.end())
         for (auto [_, child] : it->second)
             reset(body, state, child, child_state(value));
 }
 
-void effect(const Body &body, const Instruction &op, States &state) {
+void effect(const Body &body, const Instruction &op, States state) {
     auto [place, value] = change(op);
     reset(body, state, place, value);
 }
 
-void solve(Body &body) {
+void solve(Body &body, const StateIndex &index) {
     auto first = BlockId{0};
     auto &entry = body.blocks[first];
-    entry.incoming.assign(body.places.size(), State::Absent);
-    for (uint32_t i = 0; i < body.places.size(); ++i) {
-        PlaceId id{i};
-        auto &place = body.places[id];
-        if (!place.parent && place.tracked)
-            reset(body, entry.incoming, id, State::Inactive);
-    }
+    entry.incoming.assign(index.size(), State::Absent);
+    auto initial = index.row(entry.incoming);
+    for (auto id : index.places())
+        if (!body.places[id].parent)
+            initial[id] = State::Inactive;
     entry.reachable = true;
     std::deque<BlockId> work{first};
     while (!work.empty()) {
         auto &block = body.blocks[work.front()];
         work.pop_front();
-        States state = block.incoming;
+        auto state = block.incoming;
         for (auto &op : block.instructions)
-            effect(body, op, state);
+            effect(body, op, index.row(state));
         block.end.each_successor([&](BlockId target) {
             auto &succ = body.blocks[target];
             bool changed = !succ.reachable;
@@ -224,7 +222,7 @@ PlaceId missing(const Body &body, const States &state, PlaceId parent) {
     for (auto [_, child] : parts->second) {
         if (!body.places[child].tracked)
             continue;
-        if (state[child.index] != State::Active)
+        if (state[child] != State::Active)
             return child;
         if (auto deeper = missing(body, state, child))
             return deeper;
@@ -232,7 +230,7 @@ PlaceId missing(const Body &body, const States &state, PlaceId parent) {
     return {};
 }
 PlaceId incomplete_drop(const Body &body, const Program &p, const States &state, PlaceId parent) {
-    if (state[parent.index] == State::Inactive)
+    if (state[parent] == State::Inactive)
         return {};
     auto parts = body.parts.find(parent);
     if (parts == body.parts.end())
@@ -248,7 +246,8 @@ PlaceId incomplete_drop(const Body &body, const Program &p, const States &state,
 } // namespace
 
 bool check(Body &body, const Program &p, Diagnostics &diags) {
-    solve(body);
+    StateIndex index(body);
+    solve(body, index);
     std::multimap<PlaceId, Span> conflicts;
     for (auto &bb : body.blocks)
         if (bb.reachable)
@@ -272,14 +271,15 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
     for (auto &bb : body.blocks) {
         if (!bb.reachable)
             continue;
-        States state = bb.incoming;
+        auto values = bb.incoming;
+        auto state = index.row(values);
         for (auto &op : bb.instructions) {
             if (op.dest && body.places[op.dest].tracked) {
                 auto &slot = body.places[op.dest];
-                auto status = state[op.dest.index];
+                auto status = state[op.dest];
                 auto reason = [&](Diagnostic &diag, PlaceId failed) {
                     auto n = body.name(p, failed);
-                    bool conditional = state[failed.index] == State::MaybeActive;
+                    bool conditional = state[failed] == State::MaybeActive;
                     auto evidence = explain(body, op, failed, conditional);
                     evidence.note(diag, n);
                     auto &place = body.places[failed];
@@ -290,7 +290,7 @@ bool check(Body &body, const Program &p, Diagnostics &diags) {
                         diag.note(D::note_declaration, p.symbols[place.symbol].span, {n});
                 };
                 auto describe = [&](PlaceId id) {
-                    return state[id.index] == State::Inactive ? "Inactive" : "MaybeActive";
+                    return state[id] == State::Inactive ? "Inactive" : "MaybeActive";
                 };
                 if ((op.code == Code::Use || op.code == Code::Observe || op.code == Code::Select) &&
                     !reported(op)) {
@@ -356,7 +356,7 @@ namespace {
 void cleanup(Body &body, const Program &p, const States &state, PlaceId id, Span site,
              std::vector<Instruction> &out, std::vector<PlaceId> &guards) {
     auto &slot = body.places[id];
-    auto status = slot.tracked ? state[id.index] : State::Active;
+    auto status = slot.tracked ? state[id] : State::Active;
     if (status == State::Inactive || !p.types[slot.type].advanced) {
         out.push_back({Code::Deactivate, site, id});
         return;
@@ -384,6 +384,7 @@ void cleanup(Body &body, const Program &p, const States &state, PlaceId id, Span
 } // namespace
 
 void elaborate(Body &body, const Program &p) {
+    StateIndex index(body);
     std::vector<PlaceId> guards;
     for (uint32_t i = 0; i < body.blocks.size(); ++i) {
         auto &block = body.blocks[BlockId{i}];
@@ -392,7 +393,8 @@ void elaborate(Body &body, const Program &p) {
             block.end = {End::Unreachable, block.end.span};
             continue;
         }
-        auto state = std::move(block.incoming);
+        auto values = std::move(block.incoming);
+        auto state = index.row(values);
         auto built = std::move(block.instructions);
         for (auto &op : built) {
             if (op.code == Code::DropIfActive)

@@ -108,8 +108,9 @@ struct Request {
     bool wrapper = false;      // An expression harness is not a user call.
     std::function<void(const Stop &)> observe;
     // Deferred calls can prepare more final MIR at the point of execution.
-    // Never call either hook for a branch that was not taken.
+    // Only request bodies on the path taken by the interpreter.
     std::function<const mir::Body *(front::SymbolId, Span)> prepare;
+    std::function<const mir::Body *(front::TypeId)> destructor;
     std::function<std::shared_ptr<Object>(front::SymbolId)> storage;
     std::function<void(front::SymbolId)> returning;
     std::function<const Intrinsic *(front::SymbolId)> intrinsic;

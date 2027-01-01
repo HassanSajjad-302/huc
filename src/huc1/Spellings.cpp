@@ -2,6 +2,39 @@
 #include <algorithm>
 
 namespace huc::stage {
+std::string type_name(const front::Program &p, front::TypeId id, const TypeNames *aliases) {
+    if (aliases)
+        if (auto found = aliases->find(id); found != aliases->end())
+            return found->second;
+    auto &t = p.types[id];
+    if (t.declaration && !t.foreign &&
+        (t.kind == front::Kind::Enum || t.kind == front::Kind::Record))
+        return qualifier(p.symbols[t.declaration].qualified);
+    if (t.pointer() || t.kind == front::Kind::Array) {
+        auto inner = type_name(p, t.element, aliases);
+        auto base = t.element;
+        while (p.types[base].kind == front::Kind::Array)
+            base = p.types[base].element;
+        if (p.types[t.element].callable() || (t.pointer() && p.types[base].writable))
+            inner = "(" + inner + ")";
+        return (t.writable ? "mut " : "") + inner +
+               (t.pointer() ? "*" : "[" + std::to_string(t.count) + "]");
+    }
+    if (t.callable()) {
+        auto &sig = t.signature;
+        std::string text = sig.calling == front::Convention::C      ? "fn [callconv(c)]("
+                           : sig.calling == front::Convention::Slot ? "fn [virtual]("
+                                                                    : "fn(";
+        for (size_t i = 0; i < sig.parameters.size(); ++i) {
+            if (i)
+                text += ", ";
+            text += type_name(p, sig.parameters[i], aliases);
+        }
+        return text + ") -> " + type_name(p, sig.result, aliases);
+    }
+    return t.name;
+}
+
 std::string Session::display_type(ModuleId module, std::string type) const {
     auto &m = inputs.modules[module];
     type = state.present(std::move(type));
@@ -95,7 +128,7 @@ void Workspace::spell_values(const Piece &piece, Emitter &out) const {
         auto range = piece.text.lookup(e.op.span.begin);
         if (!range)
             continue;
-        auto text = piece.text.bytes.substr(range->begin, range->end - range->begin);
+        auto text = arena[piece.text.file].buffer->substr(range->begin, range->end - range->begin);
         if (e.kind == Expr::Literal && e.literal == TokenKind::Character) {
             out.values.emplace(id, std::move(text));
             continue;

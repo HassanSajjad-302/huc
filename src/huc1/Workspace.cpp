@@ -84,7 +84,7 @@ void Workspace::handles() {
     positions["meta"] = positions.at(program.graph.root_name);
     Text text;
     text.append("module meta; struct Code { let __slot:u64; } struct Name { let __slot:u64; }", {});
-    accept(std::move(text), false, false);
+    accept(std::move(text), Purpose::Private, false);
     space = prior;
 }
 
@@ -155,23 +155,38 @@ void Workspace::check_errors() {
         report(diagnostics);
 }
 
-syntax::DeclId Workspace::accept(Text text, bool publish, bool prefix, bool external,
-                                 front::SymbolId activation) {
-    if (session.diag.stopped())
-        return {};
-    auto file =
-        arena.add_buffer("preparation-" + std::to_string(pieces.size()) + ".huc1", text.bytes);
-    text.file = file;
-    auto &piece = pieces.emplace(file, Piece{std::move(text), {}, publish}).first->second;
-    piece.type_begin = program.tree.types.size();
+Workspace::Purpose Workspace::module_purpose() const {
+    return session.inputs.modules[session.current].runtime ? Purpose::Program
+                                                           : Purpose::CompilerImport;
+}
 
+// A piece owns the map. The source arena owns the only copy of the
+// input text. Only printed pieces need the lexical token boundaries again.
+Workspace::Piece &Workspace::parse_piece(Text text, Purpose purpose) {
+    auto file = arena.add_buffer("preparation-" + std::to_string(pieces.size()) + ".huc1",
+                                 std::move(text.bytes));
+    text.file = file;
+    auto &piece = pieces.emplace(file, Piece{std::move(text), {}, purpose}).first->second;
+    piece.type_begin = program.tree.types.size();
     auto &f = piece.syntax;
     f = syntax::parse(program.tree, file, arena, diagnostics, syntax::Language::Huc1,
                       session.request.cancellation);
-    if (diagnostics.stopped()) {
-        check_errors();
-        return {};
+    if (purpose != Purpose::Program) {
+        f.tokens = std::vector<syntax::Token>{};
+        f.comments = std::vector<Span>{};
     }
+    check_errors();
+    return piece;
+}
+
+syntax::DeclId Workspace::accept(Text text, Purpose purpose, bool prefix, bool external,
+                                 front::SymbolId activation) {
+    if (session.diag.stopped())
+        return {};
+    auto &piece = parse_piece(std::move(text), purpose);
+    if (session.diag.stopped())
+        return {};
+    auto &f = piece.syntax;
     if (prefix && !f.items.empty())
         f.items.erase(f.items.begin());
     return check_piece(piece, external, activation);
@@ -205,7 +220,7 @@ void Workspace::definition(ModuleId module, View words) {
     unit.append(words);
     if (module != session.current)
         unit.append(session.inputs.modules[session.current].header);
-    accept(std::move(unit), session.inputs.modules[session.current].runtime, false);
+    accept(std::move(unit), module_purpose(), false);
     space = prior;
 }
 
@@ -233,8 +248,7 @@ syntax::DeclId Workspace::check_piece(Piece &piece, bool external, front::Symbol
                                       const Suspended *resume) {
     auto file = piece.text.file;
     auto &f = piece.syntax;
-    auto publish = piece.published;
-    auto previous_types = program.types.size();
+    auto publish = piece.purpose == Purpose::Program;
     syntax::DeclId last;
     auto expr = f.expr_begin;
     for (auto id : f.items) {
@@ -304,7 +318,7 @@ syntax::DeclId Workspace::check_piece(Piece &piece, bool external, front::Symbol
                     session.state.symbols[found->second].uses.push_back(place.source);
             }
         }
-        auto enqueue = [&](syntax::DeclId member) {
+        auto bind_method = [&](syntax::DeclId member) {
             auto &node = program.tree.decls[member];
             if (node.kind != syntax::Decl::Function && node.kind != syntax::Decl::Constructor &&
                 node.kind != syntax::Decl::Copy && node.kind != syntax::Decl::Drop)
@@ -316,32 +330,11 @@ syntax::DeclId Workspace::check_piece(Piece &piece, bool external, front::Symbol
                 if (session.methods.at(recipe - 1).after_layout)
                     session.after_layout.push_back(recipe);
             }
-            if (sym && program.symbols[sym].definition == member &&
-                !program.symbols[sym].attrs.abstract)
-                ready.push_back(sym);
         };
-        enqueue(id);
-        if (decl.kind == syntax::Decl::Structure || decl.kind == syntax::Decl::Impl) {
+        bind_method(id);
+        if (decl.kind == syntax::Decl::Structure || decl.kind == syntax::Decl::Impl)
             for (auto m : decl.members)
-                enqueue(m);
-            if (decl.kind == syntax::Decl::Structure && !decl.forward) {
-                auto symbol = program.binding(id);
-                if (symbol) {
-                    auto type = program.symbols[symbol].type;
-                    records.push_back(type);
-                    // Array types can predate the completion of a waiting
-                    // record. Its cleanup needs the innermost elements too.
-                    if (resume)
-                        for (auto field : program.types[type].fields) {
-                            auto part = program.symbols[field].type;
-                            while (program.types[part].kind == front::Kind::Array) {
-                                records.push_back(part);
-                                part = program.types[part].element;
-                            }
-                        }
-                }
-            }
-        }
+                bind_method(m);
         if (publish && decl.kind != syntax::Decl::Module) {
             auto start = expr;
             while (expr < f.expr_end &&
@@ -370,9 +363,6 @@ syntax::DeclId Workspace::check_piece(Piece &piece, bool external, front::Symbol
         }
         last = activation && decl.kind == syntax::Decl::Impl ? decl.members.front() : id;
     }
-    for (auto i = previous_types; i < program.types.size(); ++i)
-        if (program.types[front::TypeId{static_cast<uint32_t>(i)}].kind == front::Kind::Array)
-            records.push_back(front::TypeId{static_cast<uint32_t>(i)});
     piece.type_end = program.tree.types.size();
     if (publish) {
         // Type inference can introduce a C alias which must precede
@@ -411,7 +401,7 @@ void Workspace::reserve(ModuleId module, View header, size_t head) {
     text.append(";", header[head].site);
     if (prior != m.name)
         text.append(" module " + prior + ";", {});
-    accept(std::move(text), session.inputs.modules[session.current].runtime, false);
+    accept(std::move(text), module_purpose(), false);
     if (session.diag.stopped())
         return;
     auto id = program.registry.at(m.name + "::" + header[head].text);
@@ -420,29 +410,24 @@ void Workspace::reserve(ModuleId module, View header, size_t head) {
     reservations.emplace(id, forward);
 }
 
-void Workspace::consume(View v, bool publish) {
-    if (v.empty() || session.diag.stopped())
+void Workspace::consume(Tokens &pending, Purpose purpose) {
+    if (pending.empty() || session.diag.stopped())
         return;
-    bool header = v.front() != "module";
-    Text t;
+    bool header = pending.front() != "module";
+    Text input;
     if (header)
-        t.append("module " + space + ";", {});
-    t.append(v);
-    accept(std::move(t), publish, header);
+        input.append("module " + space + ";", {});
+    input.append(pending);
+    // A nested declaration can append and consume a new piece during
+    // the check. Release the prior tokens before giving it control.
+    pending.clear();
+    accept(std::move(input), purpose, header);
 }
 
 void Workspace::sync() {
     bool nested = std::exchange(synchronizing, true);
-    auto &ordinary = session.program;
-    if (prepared < ordinary.size()) {
-        auto first = std::exchange(prepared, ordinary.size());
-        consume(View(ordinary).subspan(first), session.inputs.modules[session.current].runtime);
-    }
-    auto &compiler = session.compiler_functions;
-    if (private_count < compiler.size()) {
-        auto first = std::exchange(private_count, compiler.size());
-        consume(View(compiler).subspan(first), false);
-    }
+    consume(session.program_tokens, module_purpose());
+    consume(session.compiler_tokens, Purpose::Private);
     synchronizing = nested;
     if (nested)
         return;
@@ -466,7 +451,7 @@ front::SymbolId Workspace::port(ModuleId id, std::string_view key, const Binding
     Text text;
     text.append("module " + space + ";", {});
     text.append(" let mut " + std::string(key) + ": " + b.type + ";", b.site);
-    auto decl = accept(std::move(text), false, true, true);
+    auto decl = accept(std::move(text), Purpose::Private, true, true);
     space = prior;
     return decl ? program.binding(decl) : front::SymbolId{};
 }
@@ -497,42 +482,62 @@ front::SymbolId Workspace::expression(Text source, Context &ctx, Span where, boo
     for (auto &r : source.ranges)
         unit.ranges.push_back(
             {uint32_t(start + r.begin), uint32_t(start + r.end), r.source, r.origin});
-    auto decl = accept(std::move(unit), false, true);
+    auto decl = accept(std::move(unit), Purpose::Private, true);
     space = prior;
     if (!decl)
         return {};
     auto fn = program.binding(decl);
     program.registry.erase(m.name + "::" + unique);
     expressions.emplace(std::move(key), fn);
-    if (probe)
-        queries.insert(fn);
-    else
-        lower();
     return fn;
 }
 
-void Workspace::lower() {
-    while (!ready.empty()) {
-        auto id = ready.front();
-        ready.pop_front();
-        if (queries.contains(id) || mir.function(id))
-            continue;
-        if (!mir::append_function(mir, program, id, arena, diagnostics,
-                                  session.request.cancellation)) {
-            check_errors();
-            return;
-        }
+// The evaluator only needs the body it is about to enter. Both paths
+// use the ordinary verified MIR pipeline. Symbol and type IDs belong to
+// this one preparation, including separately prepared activations.
+const mir::Body *Workspace::function(front::SymbolId id) {
+    if (session.diag.stopped())
+        return nullptr;
+    if (auto body = mir.function(id))
+        return body;
+    auto &fn = program.symbols[id];
+    if (!fn.definition || fn.attrs.abstract || fn.foreign)
+        return nullptr;
+    if (!mir::append_function(mir, program, id, arena, diagnostics, session.request.cancellation)) {
+        check_errors();
+        return nullptr;
     }
-    while (!records.empty()) {
-        auto t = records.front();
-        records.pop_front();
-        auto &info = program.types[t];
-        if (info.complete && info.advanced && destructors.insert(t).second)
-            if (!mir::append_destructor(mir, program, t, arena, diagnostics,
-                                        session.request.cancellation)) {
-                check_errors();
+    return mir.function(id);
+}
+
+const mir::Body *Workspace::destructor(front::TypeId type) {
+    if (session.diag.stopped())
+        return nullptr;
+    if (auto body = mir.destructor(type))
+        return body;
+    if (!mir::append_destructor(mir, program, type, arena, diagnostics,
+                                session.request.cancellation)) {
+        check_errors();
+        return nullptr;
+    }
+    return mir.destructor(type);
+}
+
+// The final HUC0 check handles all printed definitions. An import1-only
+// module has no section there. Its ordinary definitions must still pass
+// the lifetime checks even if no compiler expression calls them.
+void Workspace::check_compiler_imports() {
+    for (auto id : program.functions) {
+        auto &fn = program.symbols[id];
+        if (!fn.definition || fn.attrs.abstract || fn.foreign)
+            continue;
+        auto file = program.tree.decls[fn.definition].span.file;
+        auto it = pieces.find(file);
+        if (it != pieces.end() && it->second.purpose == Purpose::CompilerImport) {
+            function(id);
+            if (session.diag.stopped())
                 return;
-            }
+        }
     }
 }
 
@@ -546,16 +551,13 @@ front::SymbolId Workspace::compiler(ModuleId id, View header, bool forward,
     Text source;
     source.append("module " + space + ";", {});
     source.append(header);
-    auto decl = accept(std::move(source), false, true, forward, activation);
+    auto decl = accept(std::move(source), Purpose::Private, true, forward, activation);
     space = prior;
     if (!decl || session.diag.stopped())
         return {};
     auto fn = program.binding(decl);
-    if (!forward) {
-        if (!activation)
-            program.registry.erase(program.symbols[fn].qualified);
-        lower();
-    }
+    if (!forward && !activation)
+        program.registry.erase(program.symbols[fn].qualified);
     return fn;
 }
 
@@ -575,18 +577,10 @@ front::TypeId Workspace::resolve(ModuleId module, std::string_view type, Span wh
     text.append("module " + name + "; type __query = ", where);
     text.append(type, where);
     text.append(";", where);
-    auto file =
-        arena.add_buffer("preparation-" + std::to_string(pieces.size()) + ".huc1", text.bytes);
-    text.file = file;
-    auto &piece = pieces.emplace(file, Piece{std::move(text), {}, false}).first->second;
-    auto &syntax = piece.syntax;
-    syntax = huc::syntax::parse(program.tree, file, arena, diagnostics, huc::syntax::Language::Huc1,
-                                session.request.cancellation);
-    if (diagnostics.stopped()) {
-        check_errors();
+    auto &piece = parse_piece(std::move(text), Purpose::Private);
+    if (session.diag.stopped())
         return {};
-    }
-    auto &decl = program.tree.decls[syntax.items.back()];
+    auto &decl = program.tree.decls[piece.syntax.items.back()];
     auto result = checker.resolve(decl.type, program.graph.root, name, positions.at(name));
     check_errors();
     return result;
@@ -599,16 +593,9 @@ syntax::ExprId Workspace::literal_expression(ModuleId module, View tokens) {
     text.append("module " + session.inputs.modules[module].name + "; let __huc_rank:auto=", {});
     text.append(tokens);
     text.append(";", {});
-    auto file =
-        arena.add_buffer("preparation-" + std::to_string(pieces.size()) + ".huc1", text.bytes);
-    text.file = file;
-    auto &piece = pieces.emplace(file, Piece{std::move(text), {}, false}).first->second;
-    piece.syntax = syntax::parse(program.tree, file, arena, diagnostics, syntax::Language::Huc1,
-                                 session.request.cancellation);
-    if (diagnostics.stopped()) {
-        check_errors();
+    auto &piece = parse_piece(std::move(text), Purpose::Private);
+    if (session.diag.stopped())
         return {};
-    }
     return program.tree.decls[piece.syntax.items.back()].value;
 }
 
@@ -724,6 +711,8 @@ void Workspace::print_program() {
     sync();
     checker.finish();
     check_errors();
+    if (!session.diag.stopped())
+        check_compiler_imports();
     if (session.diag.stopped())
         return;
     for (auto &[sym, index] : session.method_of)

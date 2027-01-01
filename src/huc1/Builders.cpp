@@ -55,29 +55,27 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
     bool needs_block = false;
     auto capture = [&](Operand &a, std::string type, std::string name, Span position) {
         Binding b{Form::Capture};
-        b.type = type;
         b.site = position;
         b.name = name;
         b.tokens = a.words;
         b.parameter = true;
-        if (a.identity && type != a.type && !a.literal) {
-            auto target = workspace->resolve(fn.module, type, position);
-            if (target)
-                type = workspace->spelling(target);
-            b.type = type;
-            b.identity = target;
-        }
-        if (type != a.type && !a.literal && !(a.type.empty() && type.ends_with('*'))) {
+        // The caller and builder may spell the same C type differently.
+        // A literal, on the other hand, needs the resolved scalar suffix.
+        b.identity = workspace->resolve(fn.module, type, position);
+        if (!b.identity || diag.stopped())
+            return b;
+        b.type = workspace->spelling(b.identity, fn.module);
+        auto &target = workspace->program.types[b.identity];
+        bool same = a.identity ? a.identity == b.identity : a.type == b.type;
+        if (!same && !a.literal && !(a.type.empty() && target.pointer())) {
             diag.report(D::err_expr_type, span(a.words), {a.type, type})
                 .note(D::note_required_type, position, {type});
             return b;
         }
-        if (a.literal && type != a.type && !b.tokens.empty()) {
-            auto &last = b.tokens.back();
-            last.text += type;
-        }
-        if (type.ends_with("*"))
-            ctx.permissions[name] = type.starts_with("mut ");
+        if (a.literal && !same && !b.tokens.empty())
+            b.tokens.back().text += b.type;
+        if (target.pointer())
+            ctx.names.permission(name, target.writable);
         return b;
     };
     for (auto &p : fn.parameters) {
@@ -92,17 +90,16 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
             b->form = Form::Block;
             b->type = type;
             needs_block = true;
-        } else if (auto it = ctx.locals.find(type);
-                   it != ctx.locals.end() && it->second->form == Form::List) {
+        } else if (auto list = ctx.names.binding(type); list && list->form == Form::List) {
             b->form = Form::List;
-            for (auto &elem : it->second->entries) {
+            for (auto &elem : list->entries) {
                 if (cursor >= actual.size()) {
                     diag.report(D::err_builder_call, site.site, {fn.name.text, "missing capture"});
                     return;
                 }
                 auto n = p.name.text + "_" + std::to_string(b->entries.size());
                 b->entries.push_back(capture(actual[cursor++], elem.type, n, p.name.site));
-                ctx.locals[n] = std::make_shared<Binding>(b->entries.back());
+                ctx.names.bind(n, std::make_shared<Binding>(b->entries.back()));
             }
         } else {
             if (cursor >= actual.size()) {
@@ -144,15 +141,14 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
         b->site = p.name.site;
         b->parameter = true;
         b->id = declare(StageSymbol::Kind::Capture, p.name, b->type);
-        ctx.locals[p.name.text] = b;
-        ctx.current_scope.insert(p.name.text);
+        ctx.names.bind(p.name.text, b);
     }
     if (cursor != actual.size()) {
         diag.report(D::err_builder_call, site.site, {fn.name.text, "too many arguments"});
         return;
     }
     if (auto it = state.specializations.find(ctx.origin); it != state.specializations.end())
-        it->second.permissions = ctx.permissions;
+        it->second.permissions = ctx.names.permissions();
     enter(CompilerFrame::Kind::Builder, fn.name.text, site.site, fn.name.site, ctx.origin,
           visible_values(ctx));
     // Prepare captures and insertion sites first. The resulting private
@@ -168,8 +164,7 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
         source.append("}", fn.body.back().site, ctx.origin);
         auto id = workspace->expression(std::move(source), ctx, site.site);
         if (id && !diag.stopped()) {
-            auto ports = compiler_storage;
-            auto result = execute(id, ctx, ports, {}, false, true);
+            auto result = execute(id, {}, {}, false, true);
             if (!diag.stopped()) {
                 auto code = read_handle(result.value, Form::Code, site.site);
                 if (code.needs_block && !needs_block)
@@ -185,7 +180,7 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
         }
     }
     cleanup(ctx.module, *ctx.on_return);
-    cleanup(ctx.module, ctx.owned);
+    cleanup(ctx.module, ctx.names.owned());
     while (handles.size() > base)
         handles.pop_back();
     if (evaluating == 1 && !diag.stopped())

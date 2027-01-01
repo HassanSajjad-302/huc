@@ -5,6 +5,7 @@
 #include "huc0/Target.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/NoFolder.h"
 #include <set>
 
 namespace huc::backend {
@@ -93,15 +94,24 @@ class Emitter {
     CodeGen &cg;
     const mir::Body &body;
     Span origin;
-    llvm::IRBuilder<llvm::ConstantFolder, llvm::IRBuilderCallbackInserter> ir;
+    llvm::IRBuilder<llvm::NoFolder, llvm::IRBuilderCallbackInserter> ir;
     Function *fn;
     Signature abi;
-    std::vector<Value *> slots, flags;
+    struct Location {
+        // Direct values use the scalar representation (including i1).
+        // Otherwise the operand is the address of the MIR place.
+        Value *operand = nullptr;
+        Value *flag = nullptr;
+        bool direct = false;
+    };
+    std::vector<Location> locations;
     std::vector<llvm::BasicBlock *> blocks;
     const front::Type &info(TypeId id) const { return cg.types[id]; }
     const mir::Place &slot(PlaceId id) const { return body.places[id]; }
     TypeId type(PlaceId id) const { return slot(id).type; }
-    Value *ptr(PlaceId id) const;
+    void reserve(PlaceId id);
+    void select_values();
+    Value *ptr(PlaceId id);
     Value *allocate(llvm::Type *, unsigned align, llvm::Twine name);
     Value *load(PlaceId);
     void store(PlaceId, Value *);

@@ -16,7 +16,7 @@ void Session::select_record(const Definition &def, const Instance &inst, const C
     auto symbol = p.registry.at(inputs.modules[def.module].name + "::" + inst.name);
     SelectedRecord choice{&def, ctx};
     for (auto &binder : def.binders)
-        choice.binders.push_back(ctx.locals.at(binder.name.text));
+        choice.binders.push_back(ctx.names.binding(binder.name.text));
     selected_records.emplace(p.symbols[symbol].type, std::move(choice));
 }
 
@@ -38,9 +38,9 @@ void Session::prepare_record(front::TypeId id, Span site) {
     ctx.definition = def.position;
     ctx.compiler_body = false;
     ctx.concrete = true;
-    ctx.locals = def.enclosing;
+    ctx.names = LocalScope(def.enclosing);
     for (size_t j = 0; j < def.binders.size(); ++j)
-        ctx.locals[def.binders[j].name.text] = chosen.binders[j];
+        ctx.names.bind(def.binders[j].name.text, chosen.binders[j]);
     in_definition(def.author, [&] {
         enter(CompilerFrame::Kind::Preparation, display_names.at(inst.name), site, def.name.site,
               ctx.origin, visible_values(ctx));
@@ -63,9 +63,9 @@ void Session::prepare_record(front::TypeId id, Span site) {
             if (impl.target != &def)
                 continue;
             auto target = ctx;
-            target.locals = impl.enclosing;
+            target.names = LocalScope(impl.enclosing);
             for (size_t j = 0; j < impl.binders.size(); ++j)
-                target.locals[impl.binders[j].name.text] = chosen.binders[j];
+                target.names.bind(impl.binders[j].name.text, chosen.binders[j]);
             Tokens implementation = {generated(impl.name, "impl", Kind::Keyword),
                                      impl.name.spell(inst.name)};
             append(implementation, impl.body);
@@ -97,7 +97,7 @@ void Session::record(View v, Context &ctx, Tokens &out, size_t head) {
     auto inner = ctx;
     inner.scope = v[0] == "impl" ? Context::Scope::Impl : Context::Scope::Structure;
     inner.owner = v[head].text;
-    inner.current_scope.clear();
+    inner.names.enter();
     inner.concrete = false;
     bool delayed = instances.contains(inner.owner) || inputs.modules[ctx.module].standard;
     inner.after_layout = !delayed && inner.scope == Context::Scope::Structure;
@@ -105,7 +105,7 @@ void Session::record(View v, Context &ctx, Tokens &out, size_t head) {
     ++inner.depth;
     auto before = frames.back().variables.size();
     prepare(v.subspan(i + 1, end - i - 1), inner, prepared);
-    cleanup(inner.module, inner.owned, ctx.owned.size());
+    cleanup(inner.module, inner.names.owned());
     frames.back().variables.resize(before);
     prepared.push_back(v[end]);
     append(out, prepared);

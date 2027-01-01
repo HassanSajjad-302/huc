@@ -25,9 +25,8 @@ void Session::constructor(const Token &site, View raw, Context &ctx, Tokens &out
         auto word = raw[i];
         pattern.push_back(word);
         if (word != "$") {
-            if (auto it = ctx.locals.find(word.text);
-                it != ctx.locals.end() && it->second->form == Form::Capture)
-                capture_spelling.emplace(word.site, it->second->site);
+            if (auto b = ctx.names.binding(word.text); b && b->form == Form::Capture)
+                capture_spelling.emplace(word.site, b->site);
             continue;
         }
         if (++i == raw.size()) {
@@ -35,12 +34,12 @@ void Session::constructor(const Token &site, View raw, Context &ctx, Tokens &out
             return;
         }
         auto n = raw[i];
-        if (auto it = ctx.runtime.find(n.text); it != ctx.runtime.end()) {
+        if (auto local = ctx.names.runtime(n.text)) {
             pattern.push_back(n);
             if (!names.insert(n.text).second)
                 continue;
             auto id = local_type(ctx, n.text, n.site);
-            auto type = id ? workspace->spell(ctx.module, id, n.site) : it->second.written;
+            auto type = id ? workspace->spell(ctx.module, id, n.site) : local->written;
             if (type.empty() || type == "auto") {
                 diag.report(D::err_preparation_value, n.site, {n.text});
                 return;
@@ -99,11 +98,10 @@ void Session::constructor(const Token &site, View raw, Context &ctx, Tokens &out
             // Preparation locals (including for1 counters) can leave
             // their scope before the resulting instructions execute.
             auto frozen = std::make_shared<Binding>(*b);
-            if (b->storage)
-                frozen->value = b->storage->value;
+            frozen->freeze();
             b = std::move(frozen);
         }
-        saved.locals[n.text] = std::move(b);
+        saved.names.bind(n.text, std::move(b));
         pattern.push_back(n);
     }
     if (diag.stopped())
@@ -126,13 +124,13 @@ void Session::constructor(const Token &site, View raw, Context &ctx, Tokens &out
                     if (!b.bytes)
                         return interp::Value{};
                 } else {
-                    b.value = arg;
+                    b.data = arg;
                     b.identity = input.identity;
                 }
                 b.type = type;
                 b.name = word.text;
                 b.site = word.site;
-                scope.locals[word.text] = std::make_shared<Binding>(std::move(b));
+                scope.names.bind(word.text, std::make_shared<Binding>(std::move(b)));
             }
             auto code = substitute(pattern, scope);
             if (diag.stopped()) {

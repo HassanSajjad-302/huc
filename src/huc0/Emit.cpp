@@ -11,17 +11,70 @@ Emitter::Emitter(CodeGen &cg, const mir::Body &b, Function *f, Signature sig)
     // Setup instructions belong to the function name. Using its full
     // body here would map every source breakpoint to the prologue.
     : cg(cg), body(b), origin(b.symbol ? cg.p.definition(b.symbol).name.span : b.span),
-      ir(cg.ctx, llvm::ConstantFolder{},
-         llvm::IRBuilderCallbackInserter(
-             [this](llvm::Instruction *ins) { this->cg.mark(ins, origin); })),
-      fn(f), abi(std::move(sig)), slots(b.places.size()), flags(b.places.size()) {
+      // C declarations can still become aliases during linking. Folding
+      // comparisons before that point would give them the wrong identity.
+      ir(cg.ctx, llvm::NoFolder{}, llvm::IRBuilderCallbackInserter([this](llvm::Instruction *ins) {
+             this->cg.mark(ins, origin);
+         })),
+      fn(f), abi(std::move(sig)), locations(b.places.size()) {
 }
 
-Value *Emitter::ptr(PlaceId id) const {
-    if (!id || id.index >= slots.size() || !slots[id.index])
+// Keep a scalar intermediate in SSA only if a single definition
+// precedes every use within one block. This excludes branch results,
+// loop counters and a value kept across a short-circuit operand.
+void Emitter::select_values() {
+    for (uint32_t i = 0; i < locations.size(); ++i) {
+        auto &p = slot(PlaceId{i});
+        locations[i].direct = (p.storage == Storage::Temporary || p.storage == Storage::Argument) &&
+                              !p.tracked && !p.flag && !p.parent && !p.symbol && !p.bit_width &&
+                              !p.is_volatile && !info(p.type).aggregate();
+    }
+    std::vector<const mir::Block *> writer(locations.size());
+    for (auto &block : body.blocks) {
+        auto read = [&](PlaceId id) {
+            if (id && writer[id.index] != &block)
+                locations[id.index].direct = false;
+        };
+        for (auto &op : block.instructions) {
+            read(op.left);
+            read(op.right);
+            for (auto arg : op.args)
+                read(arg);
+            if (op.left && (op.code == Code::Address || op.code == Code::Field ||
+                            (op.code == Code::Index && !op.bits)))
+                locations[op.left.index].direct = false;
+            if (op.dest) {
+                if (writer[op.dest.index])
+                    locations[op.dest.index].direct = false;
+                writer[op.dest.index] = &block;
+            }
+        }
+        read(block.end.condition);
+    }
+}
+
+void Emitter::reserve(PlaceId id) {
+    auto &place = slot(id);
+    auto name = place.symbol ? cg.p.symbols[place.symbol].name : "v" + std::to_string(id.index);
+    locations[id.index].operand = allocate(cg.memory(place.type), place.align, name);
+}
+Value *Emitter::ptr(PlaceId id) {
+    if (!id || id.index >= locations.size())
+        throw CompilerError("LLVM places", "invalid MIR place", body.span);
+    auto &location = locations[id.index];
+    // An ABI coercion can still require an address for a scalar. Make
+    // the transition to memory once, before that first access.
+    if (location.direct) {
+        auto *value = location.operand;
+        location.direct = false;
+        reserve(id);
+        if (value)
+            store(id, value);
+    }
+    if (!location.operand)
         throw CompilerError("LLVM places", "unbound MIR place in " + fn->getName().str(),
                             body.span);
-    return slots[id.index];
+    return location.operand;
 }
 Value *Emitter::allocate(llvm::Type *ty, unsigned align, llvm::Twine name) {
     auto &entry = fn->getEntryBlock();
@@ -36,41 +89,39 @@ void Emitter::begin() {
     ir.SetInsertPoint(entry);
     for (size_t i = 0; i < body.blocks.size(); ++i)
         blocks.push_back(llvm::BasicBlock::Create(cg.ctx, "bb" + std::to_string(i), fn));
-    auto reserve = [&](PlaceId id) {
-        auto &place = slot(id);
-        auto name = place.symbol ? cg.p.symbols[place.symbol].name : "v" + std::to_string(id.index);
-        slots[id.index] = allocate(cg.memory(place.type), place.align, name);
-    };
+    select_values();
     if (body.result) {
         if (abi.result.kind == Pass::Indirect)
-            slots[body.result.index] = fn->getArg(0);
+            locations[body.result.index].operand = fn->getArg(0);
         else
             reserve(body.result);
     }
-    for (uint32_t i = 0; i < slots.size(); ++i) {
+    for (uint32_t i = 0; i < locations.size(); ++i) {
         PlaceId id{i};
         auto &place = slot(id);
+        auto &location = locations[i];
         if (place.flag) {
-            flags[i] = allocate(ir.getInt1Ty(), 1, "active");
-            ir.CreateStore(ir.getFalse(), flags[i]);
+            location.flag = allocate(ir.getInt1Ty(), 1, "active");
+            ir.CreateStore(ir.getFalse(), location.flag);
         }
         switch (place.storage) {
         case Storage::Global: {
             auto *global = cg.global(place.symbol);
             if (cg.p.symbols[place.symbol].thread_local_storage)
-                slots[i] = ir.CreateThreadLocalAddress(global);
+                location.operand = ir.CreateThreadLocalAddress(global);
             else
-                slots[i] = global;
+                location.operand = global;
             break;
         }
         case Storage::Result:
-            slots[i] = ptr(body.result);
+            location.operand = ptr(body.result);
             break;
         case Storage::Projection:
         case Storage::Receiver:
             break;
         default:
-            reserve(id);
+            if (!location.direct)
+                reserve(id);
             break;
         }
     }
@@ -80,7 +131,7 @@ void Emitter::begin() {
     for (auto &[owner, parts] : body.parts)
         for (auto [field, id] : parts) {
             auto offset = field ? cg.p.symbols[field].bit_offset / 8 : 0;
-            slots[id.index] = ir.CreateConstGEP1_64(ir.getInt8Ty(), ptr(owner), offset);
+            locations[id.index].operand = ir.CreateConstGEP1_64(ir.getInt8Ty(), ptr(owner), offset);
         }
     if (cg.debug) {
         cg.debug->begin(fn, body);
@@ -92,6 +143,8 @@ void Emitter::begin() {
 }
 
 Value *Emitter::load(PlaceId id) {
+    if (locations[id.index].direct)
+        return locations[id.index].operand;
     auto &s = slot(id);
     auto *ty = cg.scalar(s.type);
     if (s.bit_width) {
@@ -108,6 +161,11 @@ Value *Emitter::load(PlaceId id) {
 }
 void Emitter::store(PlaceId id, Value *v) {
     auto &s = slot(id);
+    auto &location = locations[id.index];
+    if (location.direct) {
+        location.operand = v;
+        return;
+    }
     if (s.bit_width) {
         unsigned width = (s.first_bit + s.bit_width + 7) / 8 * 8;
         auto *bytes = ir.getIntNTy(width);
@@ -143,8 +201,8 @@ void Emitter::transfer(PlaceId to, PlaceId from, bool move) {
 void Emitter::set_flag(PlaceId place, bool value) {
     if (!place)
         return;
-    if (flags[place.index])
-        ir.CreateStore(ir.getInt1(value), flags[place.index]);
+    if (locations[place.index].flag)
+        ir.CreateStore(ir.getInt1(value), locations[place.index].flag);
     if (auto parts = body.parts.find(place); parts != body.parts.end())
         for (auto [_, child] : parts->second)
             set_flag(child, value);
@@ -185,7 +243,8 @@ void Emitter::instruction(const Instruction &op) {
         auto *resume = llvm::BasicBlock::Create(cg.ctx, "resume", fn);
         Value *active = ir.getTrue();
         for (auto guard : op.guards)
-            active = ir.CreateAnd(active, ir.CreateLoad(ir.getInt1Ty(), flags[guard.index]));
+            active =
+                ir.CreateAnd(active, ir.CreateLoad(ir.getInt1Ty(), locations[guard.index].flag));
         ir.CreateCondBr(active, destroy, resume);
         ir.SetInsertPoint(destroy);
         drop(dst, op.slot);
@@ -261,14 +320,14 @@ void Emitter::instruction(const Instruction &op) {
         store(dst, ptr(a));
         break;
     case Code::Deref:
-        slots[dst.index] = load(a);
+        locations[dst.index].operand = load(a);
         break;
     case Code::Field:
-        slots[dst.index] = ir.CreateConstGEP1_64(ir.getInt8Ty(), ptr(a), op.bits);
+        locations[dst.index].operand = ir.CreateConstGEP1_64(ir.getInt8Ty(), ptr(a), op.bits);
         break;
     case Code::Index: {
         auto *base = op.bits ? load(a) : ptr(a);
-        slots[dst.index] = element_address(type(dst), base, load(b), type(b));
+        locations[dst.index].operand = element_address(type(dst), base, load(b), type(b));
         break;
     }
     case Code::Call:

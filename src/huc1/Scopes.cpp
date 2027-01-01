@@ -2,24 +2,26 @@
 #include <algorithm>
 namespace huc::stage {
 bool Session::bind_name(Context &ctx, const Token &name, bool compiler) {
-    auto &m = inputs.modules[ctx.module];
-    auto global = m.name + "::" + name.text;
-    auto &locals = ctx.current_scope;
-    bool module = ctx.scope == Context::Scope::Module && !ctx.temporary;
-    auto prior = module ? globals.find(global) : ctx.locals.find(name.text);
-    bool has_compiler = prior != (module ? globals.end() : ctx.locals.end());
-    if ((module && (has_compiler || (compiler && m.declarations.contains(name.text)))) ||
-        (!module && locals.contains(name.text) && (compiler || has_compiler))) {
-        auto &e = diag.report(D::err_duplicate_name, name.site, {name.text});
-        if (has_compiler)
-            e.note(D::note_declaration, prior->second->site, {name.text});
-        else if (ctx.local_sites.contains(name.text))
-            e.note(D::note_declaration, ctx.local_sites.at(name.text), {name.text});
-        return false;
-    }
-    if (!module)
-        locals.insert(name.text);
-    return true;
+    const bool module = ctx.scope == Context::Scope::Module;
+    Bound prior;
+    if ((!module || ctx.temporary) && ctx.names.declared_here(name.text, compiler)) {
+        prior = ctx.names.binding(name.text);
+        if (!compiler && !prior)
+            return true; // the ordinary checker decides runtime conflicts
+    } else if (module && (!ctx.temporary || !compiler)) {
+        auto &m = inputs.modules[ctx.module];
+        if (auto it = globals.find(m.name + "::" + name.text); it != globals.end())
+            prior = it->second;
+        if (!prior && (!compiler || !m.declarations.contains(name.text)))
+            return true;
+    } else
+        return true;
+    auto &e = diag.report(D::err_duplicate_name, name.site, {name.text});
+    if (prior)
+        e.note(D::note_declaration, prior->site, {name.text});
+    else if (auto local = ctx.names.runtime(name.text))
+        e.note(D::note_declaration, local->site, {name.text});
+    return false;
 }
 
 void Session::block(View v, Context &parent, Tokens &out, bool outer) {
@@ -31,13 +33,13 @@ void Session::block(View v, Context &parent, Tokens &out, bool outer) {
     inner.scope = Context::Scope::Block;
     inner.concrete = false;
     if (!outer)
-        inner.current_scope.clear();
+        inner.names.enter();
     ++inner.depth;
     auto count = frames.back().variables.size();
     out.push_back(v.front());
     prepare(v.subspan(1, v.size() - 2), inner, out);
     out.push_back(v.back());
-    cleanup(inner.module, inner.owned, parent.owned.size());
+    cleanup(inner.module, inner.names.owned());
     frames.back().variables.resize(count);
 }
 
@@ -55,12 +57,12 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
         return;
     }
     auto ctx = parent;
-    ctx.current_scope.clear();
+    ctx.names.enter();
     ctx.defer_methods = false;
     ctx.concrete = false;
     ctx.scope = Context::Scope::Block;
     if (!parent.owner.empty() || parent.temporary)
-        for (auto &[key, b] : parent.locals)
+        for (auto &[key, b] : parent.names.bindings())
             if (b->id && !b->binder && !b->parameter)
                 ctx.forbidden_captures.insert(b->id);
     Tokens tokens;
@@ -74,12 +76,10 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
             tokens.push_back(generated(v[head], ","));
         if (param.back() == "self") {
             append(tokens, param);
-            ctx.runtime["self"] = {ctx.owner};
+            bool mut = at(param, 0, "mut") || at(param, 1, "mut");
+            ctx.names.declare("self", {ctx.owner, {}, param.back().site, mut});
             if (at(param, 0, "&"))
-                ctx.permissions["self"] = at(param, 1, "mut");
-            if (at(param, 0, "mut") || at(param, 1, "mut"))
-                ctx.mutable_names["self"] = param.back().site;
-            ctx.current_scope.insert("self");
+                ctx.names.permission("self", mut);
             continue;
         }
         auto colon = std::find(param.begin(), param.end(), ":");
@@ -88,20 +88,21 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
             return;
         }
         auto &n = *(colon - 1);
+        bool mut = colon - param.begin() > 1 && *(colon - 2) == "mut";
         auto pattern = View(colon + 1, param.end());
         auto first = at(pattern, 0, "mut") ? 1u : 0u;
         if (first < pattern.size()) {
-            auto it = ctx.locals.find(pattern[first].text);
-            if (it != ctx.locals.end() && it->second->form == Binding::Form::List &&
+            auto expansion = ctx.names.binding(pattern[first].text);
+            if (expansion && expansion->form == Binding::Form::List &&
                 std::all_of(pattern.begin() + first + 1, pattern.end(),
                             [](auto &t) { return t == "*"; })) {
                 auto list = std::make_shared<Binding>();
                 list->name = n.text;
                 list->form = Binding::Form::List;
                 list->site = n.site;
-                if (it->second->entries.empty() && tokens.back() == ",")
+                if (expansion->entries.empty() && tokens.back() == ",")
                     tokens.pop_back();
-                for (auto &entry : it->second->entries) {
+                for (auto &entry : expansion->entries) {
                     if (!list->entries.empty())
                         tokens.push_back(generated(n, ","));
                     auto key = n.text + "_" + std::to_string(list->entries.size());
@@ -117,11 +118,7 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
                     tokens.push_back(n.spell(key));
                     tokens.push_back(*colon);
                     tokens.push_back(generated(n, t, Kind::Builtin));
-                    ctx.runtime[key] = {t};
-                    ctx.local_sites[key] = n.site;
-                    ctx.current_scope.insert(key);
-                    if (t.ends_with("*"))
-                        ctx.permissions[key] = t.starts_with("mut ");
+                    ctx.names.parameter(key, t, n.site, mut);
                     Binding arg{Binding::Form::Parameter};
                     arg.name = key;
                     arg.type = t;
@@ -129,7 +126,7 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
                     arg.tokens = {n.spell(key)};
                     list->entries.push_back(std::move(arg));
                 }
-                ctx.locals[n.text] = std::move(list);
+                ctx.names.bind(n.text, std::move(list));
                 continue;
             }
         }
@@ -139,13 +136,7 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
         if (diag.stopped())
             return;
         auto t = canonical(compact(View(tokens).subspan(start)));
-        ctx.runtime[n.text] = {t};
-        ctx.local_sites[n.text] = n.site;
-        ctx.current_scope.insert(n.text);
-        if (colon - param.begin() > 1 && *(colon - 2) == "mut")
-            ctx.mutable_names[n.text] = n.site;
-        if (t.ends_with('*') && !(at(View(colon + 1, param.end()), 1, "<")))
-            ctx.permissions[n.text] = t.starts_with("mut ");
+        ctx.names.parameter(n.text, t, n.site, mut);
     }
     tokens.push_back(v[last]);
     auto brace = std::find(v.begin() + last + 1, v.end(), "{");
@@ -247,7 +238,7 @@ void Session::for_loop(View v, Context &parent, Tokens &out) {
         return;
     }
     auto loop = parent;
-    loop.current_scope.clear();
+    loop.names.enter();
     rewrite(v.first(open + 1), loop, out);
     if (at(pieces[0], 0, "let"))
         item(v.subspan(open + 1, pieces[0].size() + 1), loop, out);

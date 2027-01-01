@@ -148,13 +148,12 @@ bool Session::opens_angles(View v, size_t i, const Context &ctx) const {
         // A field can share a name with a family on a different type.
         // A known receiver lets us settle that case without a probe.
         if (first >= 2) {
-            auto object = ctx.runtime.find(v[first - 2].text);
-            if (object != ctx.runtime.end()) {
+            if (auto object = ctx.names.runtime(v[first - 2].text)) {
                 auto &p = workspace->program;
-                auto id = object->second.identity;
+                auto id = object->identity;
                 if (!id) {
-                    auto found = p.registry.find(inputs.modules[ctx.module].name +
-                                                 "::" + object->second.written);
+                    auto found =
+                        p.registry.find(inputs.modules[ctx.module].name + "::" + object->written);
                     if (found != p.registry.end())
                         id = p.symbols[found->second].type;
                 }
@@ -172,7 +171,7 @@ bool Session::opens_angles(View v, size_t i, const Context &ctx) const {
         return true;
     if (v[first] == "meta" && first + 1 < i)
         return true;
-    if (first + 1 == i && (ctx.runtime.contains(word.text) || ctx.locals.contains(word.text)))
+    if (first + 1 == i && (ctx.names.runtime(word.text) || ctx.names.binding(word.text)))
         return false;
     auto ref = reference(ctx, v.subspan(first, i - first));
     auto found = groups.find(ref.key);
@@ -206,10 +205,10 @@ bool Session::array_suffix(View v, size_t i, const Context &ctx) const {
     if (start && (v[start - 1] == "." || v[start - 1] == "->"))
         return false;
     if (start + 1 == i) {
-        if (ctx.runtime.contains(word.text))
+        if (ctx.names.runtime(word.text))
             return false;
-        if (auto b = ctx.locals.find(word.text); b != ctx.locals.end())
-            return b->second->form == Binding::Form::Type;
+        if (auto b = ctx.names.binding(word.text))
+            return b->form == Binding::Form::Type;
     }
     auto ref = reference(ctx, v.subspan(start, i - start));
     if (auto g = groups.find(ref.key); g != groups.end() && !g->second.definitions.empty())

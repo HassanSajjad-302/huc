@@ -21,8 +21,8 @@ bool same(const Binding &x, const Binding &y) {
            (x.form == Form::Type ||
             (!x.value_key.empty() && !y.value_key.empty()
                  ? x.value_key == y.value_key
-                 : (x.value.bytes == y.value.bytes && x.value.pointers == y.value.pointers &&
-                    x.value.members == y.value.members)));
+                 : (x.read().bytes == y.read().bytes && x.read().pointers == y.read().pointers &&
+                    x.read().members == y.read().members)));
 }
 std::string list_name(const Definition &d) {
     if (!d.binders.empty() && compact(d.binders.back().type) == "meta::Args")
@@ -156,10 +156,10 @@ struct Match {
                 return false;
             auto &a = v[0];
             if (a == "true" || a == "false")
-                return arg.type == "bool" && (a == "true") == arg.value.truth();
+                return arg.type == "bool" && (a == "true") == arg.read().truth();
             if (a.kind == Kind::Integer) {
                 auto n = syntax::parse_number(a.text);
-                return n.valid && Integer(n.digits, n.base).low_bits() == arg.value.bits();
+                return n.valid && Integer(n.digits, n.base).low_bits() == arg.read().bits();
             }
             return compact(v) == value_text(arg);
         }
@@ -200,7 +200,7 @@ struct Match {
                 count.site = arg.site;
                 count.type = "u64";
                 count.identity = front::usize_type;
-                count.value = interp::Value::number(actual.count, 8);
+                count.data = interp::Value::number(actual.count, 8);
                 return one(v.first(v.size() - 3), argument(actual.element), true) &&
                        one(v.subspan(v.size() - 2, 1), count, true);
             }
@@ -249,7 +249,7 @@ struct Match {
             Binding n;
             n.type = "u64";
             n.site = arg.site;
-            n.value = interp::Value::number(count, 8);
+            n.data = interp::Value::number(count, 8);
             return one(elem, typed(t.substr(0, start), arg.site), true) &&
                    one(v.subspan(v.size() - 2, 1), n, true);
         }
@@ -332,7 +332,7 @@ Tokens Session::infer_pattern(View pattern, View words, Context &ctx) {
         if (b == match.bindings.end())
             return mismatch();
         b->second->binder = true;
-        scope.locals[n] = b->second;
+        scope.names.bind(n, b->second);
     }
     Tokens concrete;
     rewrite(input, scope, concrete);
@@ -456,7 +456,7 @@ bool Session::deduce(const Definition &fn, std::vector<Binding> &args, std::vect
         value->site = param.name.site;
         value->id = declare(StageSymbol::Kind::Binder, param.name, value->type);
         value->binder = true;
-        body.locals[name] = value;
+        body.names.bind(name, value);
     }
     return !diag.stopped();
 }
@@ -503,7 +503,7 @@ const Definition *Session::specialize(Group &group, const std::vector<Binding> &
     group.selections.push_back({args, winner, site});
     if (winner == &primary)
         return winner;
-    body.locals = winner->enclosing;
+    body.names = LocalScope(winner->enclosing);
     for (auto &param : winner->binders) {
         auto &b = chosen[param.name.text];
         if (!b) {
@@ -514,7 +514,7 @@ const Definition *Session::specialize(Group &group, const std::vector<Binding> &
         b->name = param.name.text;
         b->site = param.name.site;
         b->id = declare(StageSymbol::Kind::Binder, param.name, b->type);
-        body.locals[b->name] = b;
+        body.names.bind(b->name, b);
     }
     return winner;
 }
@@ -572,7 +572,7 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
         else {
             // A recursive body can see its own header before publication.
             Context scope{f.module};
-            scope.locals = f.enclosing;
+            scope.names = LocalScope(f.enclosing);
             scope.author = f.author;
             front::Signature sig;
             for (auto &param : f.parameters) {
@@ -609,8 +609,7 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
                 if (actual_type)
                     score = p.types.rank(actual_type, expected);
             } else if (p.types[expected].callable() && !a.words.empty()) {
-                auto at = ctx;
-                auto nested = reference(at, a.words);
+                auto nested = reference(ctx, a.words);
                 if (auto group = groups.find(nested.key); group != groups.end()) {
                     for (auto &def : group->second.definitions) {
                         auto key = inputs.modules[def.module].name + "::" + def.concrete;

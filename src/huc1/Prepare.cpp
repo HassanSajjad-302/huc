@@ -7,15 +7,15 @@ Bound Session::find(Context &ctx, View v, size_t &count) {
     auto &m = inputs.modules[ctx.source()];
     if (v.empty())
         return {};
+    auto local = ctx.names.binding(v[0].text);
     if (at(v, 1, "::")) {
-        if (auto type = ctx.locals.find(v[0].text);
-            type != ctx.locals.end() && type->second->form == Binding::Form::Type)
-            return type->second;
+        if (local && local->form == Binding::Form::Type)
+            return local;
     } else {
-        if (ctx.runtime.contains(v[0].text))
+        if (ctx.names.runtime(v[0].text))
             return {};
-        if (auto it = ctx.locals.find(v[0].text); it != ctx.locals.end())
-            return it->second;
+        if (local)
+            return local;
     }
     auto module = inputs.modules[ctx.module].name;
     if (v.size() >= 3 && at(v, 1, "::")) {
@@ -75,8 +75,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
             ++i;
             continue;
         }
-        if (t.bound &&
-            (!ctx.local_sites.contains(t.text) || ctx.local_sites.at(t.text) != t.bound)) {
+        if (t.bound && (!ctx.names.runtime(t.text) || ctx.names.runtime(t.text)->site != t.bound)) {
             diag.report(D::err_capture_scope, t.site, {t.text})
                 .note(D::note_declaration, t.bound, {t.text});
             return;
@@ -287,7 +286,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                         return;
                 }
             }
-            if (!ctx.runtime.contains(t.text)) {
+            if (!ctx.names.runtime(t.text)) {
                 auto ref = reference(ctx, v.subspan(i));
                 if (!groups.contains(ref.key) && !workspace->program.registry.contains(ref.key) &&
                     groups.contains("#" + ref.key) &&
@@ -309,7 +308,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
             auto ref = reference(ctx, v.subspan(i));
             auto open = i + ref.offset + 1;
             if (at(v, open, "<") && !opens_angles(v, open, ctx) && t != "meta" && t != "c" &&
-                !ctx.runtime.contains(t.text) && !ctx.locals.contains(t.text) &&
+                !ctx.names.runtime(t.text) && !ctx.names.binding(t.text) &&
                 !groups.contains(ref.key) && !workspace->program.registry.contains(ref.key) &&
                 !inputs.modules[ref.module].declarations.contains(v[open - 1].text)) {
                 auto end = matching(v, open);
@@ -359,7 +358,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                     continue;
                 }
             }
-            if (ctx.evaluating && ctx.runtime.contains(t.text)) {
+            if (ctx.evaluating && ctx.names.runtime(t.text)) {
                 if (ctx.integer_context == "[]")
                     diag.report(D::err_array_length, t.site, {t.text});
                 else if (!ctx.integer_context.empty())
@@ -398,24 +397,61 @@ void Session::prepare(View v, Context &ctx, Tokens &out) {
         if (request.observe)
             stop(StageStop::Kind::Prepare, seq.front().site,
                  seq.front().origin ? seq.front().origin : ctx.origin);
-        if (&out == &program && seq.front().position && shared(seq, ctx)) {
+        if (&out == &program_tokens && seq.front().position && shared(seq, ctx)) {
             v = v.subspan(end);
             continue;
         }
-        if (&out == &program && ctx.module != current) {
+        if (&out == &program_tokens && ctx.module != current) {
             Tokens generated;
             item(seq, ctx, generated);
             if (!generated.empty())
                 emit(generated, ctx.module);
         } else
             item(seq, ctx, out);
-        if (&out == &program && !diag.stopped()) {
+        if (&out == &program_tokens && !diag.stopped()) {
             workspace->sync();
             if (!publishing)
                 publish_after();
         }
         v = v.subspan(end);
     }
+}
+
+void Session::initializer(View v, size_t head, Context ctx, Tokens &out) {
+    auto eq = std::find(v.begin() + head + 2, v.end(), "=");
+    if (eq == v.end()) {
+        rewrite(v, ctx, out);
+        return;
+    }
+    auto pattern = View(v.begin() + head + 2, eq);
+    if (!family_pattern(pattern)) {
+        ctx.destination = compact(pattern);
+        if (ctx.destination == "auto")
+            ctx.destination.clear();
+        rewrite(v, ctx, out);
+        return;
+    }
+    if (ctx.scope == Context::Scope::Structure) {
+        diag.report(D::err_auto_field, v[head].site, {v[head].text});
+        return;
+    }
+    if (eq + 1 == v.end() || v.back() != ";") {
+        expected(v, eq - v.begin() + 1, "an initializer followed by ';'");
+        return;
+    }
+    ctx.destination.clear();
+    Tokens values;
+    rewrite(View(eq + 1, v.end() - 1), ctx, values);
+    if (diag.stopped())
+        return;
+    auto written = infer_pattern(pattern, values, ctx);
+    if (diag.stopped())
+        return;
+    append(out, v.first(head + 2));
+    append(out, written);
+    out.push_back(*eq);
+    append(out, values);
+    out.push_back(v.back());
 }
 
 void Session::item(View v, Context &ctx, Tokens &out) {
@@ -514,7 +550,7 @@ void Session::item(View v, Context &ctx, Tokens &out) {
         if (at(v, 1, "drop_at") && at(v, 2, "(") && at(v, 3, "&") && v.size() >= 7) {
             size_t n;
             auto b = find(ctx, v.subspan(4), n);
-            if (b && n + 6 == v.size() && !ctx.locals.contains(b->name)) {
+            if (b && n + 6 == v.size() && !ctx.names.binding(b->name)) {
                 diag.report(D::err_compiler_binding, t.site,
                             {"drop_at", "module-level let1 '" + b->name + "'"})
                     .note(D::note_declaration, b->site, {b->name});
@@ -613,9 +649,6 @@ void Session::item(View v, Context &ctx, Tokens &out) {
             using K = StageSymbol::Kind;
             declare(t == "fn" ? K::Function : t == "let" ? K::Global : K::Type, name);
         }
-        if (t == "type" && at(v, head + 1, "=") && v.size() > head + 3)
-            aliases[m.name + "::" + name.text] =
-                canonical(compact(v.subspan(head + 2, v.size() - head - 3)));
         if (at(v, head + 1, "<")) {
             unsupported(name, "generic declaration");
             return;
@@ -639,43 +672,18 @@ void Session::item(View v, Context &ctx, Tokens &out) {
         append(out, v);
         return;
     }
-    // Prepare each block separately. A runtime branch retains both arms.
     Tokens prepared;
     if (t == "let" && head + 3 < v.size() && at(v, head + 1, ":")) {
-        auto eq = std::find(v.begin() + head + 2, v.end(), "=");
-        if (eq != v.end()) {
-            auto declctx = ctx;
-            auto pattern = View(v.begin() + head + 2, eq);
-            if (family_pattern(pattern)) {
-                if (ctx.scope == Context::Scope::Structure) {
-                    diag.report(D::err_auto_field, v[head].site, {v[head].text});
-                    return;
-                }
-                declctx.destination.clear();
-                Tokens values;
-                rewrite(View(eq + 1, v.end() - 1), declctx, values);
-                if (diag.stopped())
-                    return;
-                auto written = infer_pattern(pattern, values, declctx);
-                if (diag.stopped())
-                    return;
-                append(prepared, v.first(head + 2));
-                append(prepared, written);
-                prepared.push_back(*eq);
-                append(prepared, values);
-                prepared.push_back(v.back());
-            } else {
-                declctx.destination = compact(pattern);
-                if (declctx.destination == "auto")
-                    declctx.destination.clear();
-                rewrite(v, declctx, prepared);
-            }
-            if (ctx.scope == Context::Scope::Block && !diag.stopped())
-                remember(prepared, ctx);
-            append(out, prepared);
-            return;
-        }
+        // Finish the initializer in the outer environment before a
+        // declaration shadows a name that the initializer itself reads.
+        initializer(v, head, ctx, prepared);
+        if (ctx.scope == Context::Scope::Block && !diag.stopped())
+            remember(prepared, ctx);
+        append(out, prepared);
+        return;
     }
+
+    // Prepare each block separately. A runtime branch retains both arms.
     size_t i = 0;
     while (i < v.size() && !diag.stopped()) {
         auto brace = std::find(v.begin() + i, v.end(), "{") - v.begin();
@@ -690,8 +698,6 @@ void Session::item(View v, Context &ctx, Tokens &out) {
         block(v.subspan(brace, end - brace + 1), ctx, prepared);
         i = end + 1;
     }
-    if (t == "let" && head < v.size() && ctx.scope == Context::Scope::Block)
-        remember(prepared, ctx);
     append(out, prepared);
 }
 } // namespace huc::stage

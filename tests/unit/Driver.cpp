@@ -86,6 +86,28 @@ pub fn total() -> i32 {return c::limit;}
 }
 } // namespace
 
+TEST(driver_stage_output_collisions) {
+    test::Directory dir;
+    auto source = dir.path / "main.huc1";
+    auto imported = dir.path / "base.huc1";
+    auto out = dir.path / "output";
+    auto map = out / "huc0/app.huc0.map";
+    std::ofstream(source) << "module app; import base; fn main()->i32{return base::answer()-42;}";
+    std::ofstream(imported) << "module base; pub fn answer()->i32{return 42;}";
+    auto main_text = test::read(source), base_text = test::read(imported);
+    for (auto &path : {source, imported, map}) {
+        for (auto option : {"-o", "--write-dep-record"}) {
+            Invocation bad(
+                {"build", source.string(), "--out-dir", out.string(), option, path.string()});
+            CHECK(bad.status == 1);
+            CHECK(bad.err.str().find("err-output") != std::string::npos);
+            CHECK(test::read(source) == main_text && test::read(imported) == base_text);
+            auto json = llvm::json::parse(test::read(map));
+            CHECK(json && json->getAsObject()->getArray("ranges"));
+        }
+    }
+}
+
 TEST(driver_output_collisions) {
     test::Directory dir;
     auto source = dir.path / "main.huc0";

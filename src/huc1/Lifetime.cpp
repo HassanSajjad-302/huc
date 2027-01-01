@@ -34,8 +34,9 @@ Bound Session::fallback(Module &m, const Token &name) {
             view.heap[id] = borrow(original, m.name, heap.contains(id) ? heap.at(id) : Object{});
         for (auto &[path, original] : m.saved) {
             auto entry = std::make_shared<Binding>(*original);
-            entry->storage = borrow(original->storage, path,
-                                    globals.contains(path) ? globals.at(path)->storage : Object{});
+            if (auto prior = original->storage())
+                entry->data = borrow(
+                    prior, path, globals.contains(path) ? globals.at(path)->storage() : Object{});
             view.bindings[path] = std::move(entry);
         }
         for (auto &[source, copy] : targets) {
@@ -51,26 +52,26 @@ Bound Session::fallback(Module &m, const Token &name) {
     return view.bindings.at(key);
 }
 
-void Session::cleanup(ModuleId module, std::vector<Bound> &locals, size_t from) {
-    while (!diag.stopped() && locals.size() > from) {
-        auto b = std::move(locals.back());
-        locals.pop_back();
+void Session::cleanup(ModuleId module, std::span<const Bound> locals) {
+    for (auto it = locals.rbegin(); !diag.stopped() && it != locals.rend(); ++it) {
+        auto b = *it;
         roots.erase(b->object);
-        if (!b->storage || !b->storage->live)
+        auto storage = b->storage();
+        if (!storage || !storage->live)
             continue;
         if (b->identity && workspace->program.types[b->identity].advanced) {
             // The final owner can destroy an immutable object. Use its
             // original storage so self references and dispatch still work.
-            b->storage->writable = true;
+            storage->writable = true;
             Context scope{module};
-            scope.locals.emplace("__huc_object", b);
+            scope.names.bind("__huc_object", b);
             Token site{"", b->site};
             Tokens call{generated(site, "drop_at", Kind::Builtin), generated(site, "("),
                         generated(site, "&"), generated(site, "__huc_object", Kind::Name),
                         generated(site, ")")};
             evaluate(call, scope, {}, true);
         }
-        b->storage->live = false;
+        storage->live = false;
         std::erase_if(compiler_storage, [&](auto &entry) { return entry.second == b; });
     }
 }
@@ -150,10 +151,8 @@ void Session::check_heap(Span boundary, const interp::Value *held, bool complete
         if (held)
             work.push_back(held);
         auto root = [&](const Bound &b) {
-            if (b->storage && b->storage->live)
-                work.push_back(&b->storage->value);
-            else if (!b->storage)
-                work.push_back(&b->value);
+            if (auto storage = b->storage(); !storage || storage->live)
+                work.push_back(&b->read());
         };
         for (auto &[n, b] : globals)
             root(b);
