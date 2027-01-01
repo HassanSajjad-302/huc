@@ -34,6 +34,11 @@ std::string value_text(const Binding &b) {
         .str();
 }
 
+// Two values of one type are equal if and only if their words are.
+std::string value_word(const Binding &b) {
+    return b.value_key.empty() ? value_text(b) : b.value_key;
+}
+
 std::string literal(const Binding &b) {
     if (b.bytes)
         return quote(*b.bytes);
@@ -67,6 +72,21 @@ std::string literal(const Binding &b) {
     return {};
 }
 
+// An enum value is written with the name of its enumerator.
+void Session::name_values(Binding &b) {
+    auto &p = workspace->program;
+    if (!b.identity || p.types[b.identity].kind != front::Kind::Enum)
+        return;
+    auto &names = enum_names[b.identity];
+    if (!names) {
+        auto type = type_name(p, b.identity) + "::";
+        names = std::make_shared<std::map<uint64_t, std::string>>();
+        for (auto [bits, sym] : p.types[b.identity].enumerators)
+            (*names)[bits] = type + p.symbols[sym].name;
+    }
+    b.enumerators = names;
+}
+
 // Evaluate with a private checked body. The checker determines the result
 // type once and the interpreter executes final MIR, including all calls.
 // Names of compiler storage are mapped to explicit ports. Program globals
@@ -79,7 +99,8 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
         return {};
     }
     Evaluation chain(*this);
-    ++evaluations;
+    if (request.observe)
+        ++variable_uses; // An observer follows this step in every call.
     auto site = span(expression);
     if (!step(site))
         return {};
@@ -129,15 +150,7 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
         auto t = p.symbols[capture].type;
         result.type = type_name(p, t);
         result.identity = t;
-        if (p.types[t].kind == front::Kind::Enum) {
-            auto &names = enum_names[t];
-            if (!names) {
-                names = std::make_shared<std::map<uint64_t, std::string>>();
-                for (auto [bits, sym] : p.types[t].enumerators)
-                    (*names)[bits] = result.type + "::" + p.symbols[sym].name;
-            }
-            result.enumerators = names;
-        }
+        name_values(result);
     } else if (stmt.expr) {
         auto t = p.expr(stmt.expr).type;
         if (t != front::void_type && t != front::never_type && !type.empty()) {
@@ -184,8 +197,10 @@ interp::Result Session::execute(front::SymbolId entry, const std::map<front::Sym
     eval.storage = [&](front::SymbolId id) -> Binding::Storage {
         if (auto port = vars.find(id); port != vars.end())
             return port->second->ensure_storage();
-        if (auto it = compiler_storage.find(id); it != compiler_storage.end())
+        if (auto it = compiler_storage.find(id); it != compiler_storage.end()) {
+            ++variable_uses;
             return it->second->ensure_storage();
+        }
         return {};
     };
     auto depth = frames.size();
@@ -322,7 +337,7 @@ void Session::control(View v, Context &ctx, Tokens &out) {
     }
     auto end = matching(v, close + 1);
     if (end == v.size()) {
-        diag.report(D::err_deferred_delimiter, v[close + 1].site, {"block"});
+        unclosed("block", v[close + 1].site, v, close + 1);
         return;
     }
     auto header = v.subspan(2, close - 2);

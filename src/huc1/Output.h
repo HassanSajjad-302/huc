@@ -19,11 +19,17 @@ struct Token {
     SubstitutionId substitution;
     front::TypeId input; // Read a compiler binding at a nested builder call.
     bool written_c = false;
-    uint32_t recipe = 0; // Saved body, indexed by the checked header's name.
-    Span position;       // Logical source_* position, separate from the spelling.
-    Span bound;          // A captured local retains the particular binding at the call.
+    uint32_t recipe = 0;    // Saved body, indexed by the checked header's name.
+    Span position;          // Logical source_* position, separate from the spelling.
+    Span bound;             // A captured local retains the particular binding at the call.
+    front::SymbolId callee; // A captured call waits for the body that receives it.
     std::shared_ptr<const std::vector<Token>> expansion; // An unexpanded list or fragment.
     bool operator==(std::string_view s) const { return text == s; }
+    // Keeps the path in front of the name.
+    void rename(std::string_view name) {
+        auto path = text.rfind("::");
+        text.replace(path == text.npos ? 0 : path + 2, text.npos, name);
+    }
     Token spell(std::string s) const {
         auto copy = *this;
         copy.text = std::move(s);

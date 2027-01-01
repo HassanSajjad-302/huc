@@ -54,6 +54,53 @@ fn main()->i32{
               D::err_unknown_name);
 }
 
+// A compiler loop, a condition or an insertion can write arms. The else after
+// it belongs to the switch, and anywhere else it has no place.
+TEST(stage_switch_arms) {
+    run(R"(
+fn1 arms<N:i32>(body:meta::Block){
+    let mut all:meta::Code=meta::local{};
+    for(let mut i:i32=3;i<N;i+=1){all=meta::local{$all case $i{$body}};}
+    return all;
+}
+fn pick<N:i32>(x:i32)->i32{
+    switch(x){
+        for1(let1 mut i:i32=0;i<N;i+=1){#meta::local{case $i{return $i*10;}}}
+        else{return -1;}
+    }
+}
+fn walk<N:i32>(x:i32)->i32{
+    let1 mut i:i32=0;
+    switch(x){
+        while1(i<N){#meta::local{case $i{return $i+1;}} i+=1;}
+        #arms<5>():{if(x==3){return 30;}else{return 40;}}
+        else{return -2;}
+    }
+}
+fn choose<B:bool>(x:i32)->i32{
+    switch(x){
+        if1(B){case 1{return 1;}}else if1(!B){case 2{return 2;}}else{case 3{return 3;}}
+        #meta::local{case 4{return 4;}}
+        else{return -3;}
+    }
+}
+fn main()->i32{
+    let loops:bool=pick<2>(1)==10&&pick<2>(2)==-1;
+    let calls:bool=walk<2>(1)==2&&walk<2>(3)==30&&walk<2>(4)==40&&walk<2>(5)==-2;
+    let parts:bool=choose<true>(1)==1&&choose<true>(2)==-3&&choose<false>(2)==2&&choose<true>(4)==4;
+    return loops&&calls&&parts&&@pick<2>(1)==10&&@choose<true>(3)==-3?0:1;
+}
+)");
+    for (auto body : {
+             "for1(let1 mut i:i32=0;i<1;i+=1){y+=1;}else{y=5;}",
+             "if(y==1){y=2;}for1(let1 mut i:i32=0;i<0;i+=1){}else{y=5;}",
+             "if1(true){y=1;}else{y=2;}else{y=5;}",
+             "#meta::local{y=1;}else{y=5;}",
+             "switch(y){case 1{for1(let1 mut i:i32=0;i<0;i+=1){}else{y=5;}}else{}}",
+         })
+        error("fn f()->void{let mut y:i32=0;" + std::string(body) + "}", D::err_expected);
+}
+
 TEST(stage_loop_conflicts) {
     for (auto body : {
              "let i:i32=5;",

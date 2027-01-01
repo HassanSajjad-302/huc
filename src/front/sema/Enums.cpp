@@ -51,7 +51,8 @@ void Checker::enumeration(DeclId key) {
         auto &name = path.parts.back();
         auto prev = p.member(id, name.text);
         if (!prev) {
-            d.report(D::err_unknown_member, name.span, {t.name, name.text});
+            d.report(D::err_unknown_member, name.span, {t.name, name.text})
+                .note(D::note_declaration, symbols[t.declaration].span, {t.name});
             return {};
         }
         refer(name.span, prev);

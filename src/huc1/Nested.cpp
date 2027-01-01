@@ -73,6 +73,7 @@ Tokens Session::nested_call(View v, Context &ctx) {
                                 input.identity = in.type;
                                 input.type = workspace->spelling(in.type);
                                 input.site = word.site;
+                                name_values(input);
                                 auto spelling = materialize(input, invocation.scope, word);
                                 if (spelling.empty()) {
                                     d.report(D::err_materialize, word.site, {input.type});

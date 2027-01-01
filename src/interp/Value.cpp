@@ -17,15 +17,16 @@ Value Value::number(uint64_t bits, unsigned width) {
         v.bytes[i] = bits >> (i * 8);
     return v;
 }
-Value Value::pointer(Pointer p) {
+Value Value::pointer(PointerValue p) {
     Value v(8, true);
-    if (p.kind != Pointer::Kind::Null)
+    if (p->kind != Pointer::Kind::Null)
         v.pointers.emplace(0, std::move(p));
     return v;
 }
-Pointer Value::address() const {
+const Pointer &Value::address() const {
+    static const Pointer null;
     auto it = pointers.find(0);
-    return it == pointers.end() ? Pointer{} : it->second;
+    return it == pointers.end() ? null : *it->second;
 }
 uint64_t Value::bits() const {
     uint64_t bits = 0;
@@ -72,7 +73,7 @@ std::string Value::display(const front::Type &type) const {
     if (type.slot())
         return bits() ? "<virtual slot " + std::to_string((bits() - 1) / 8) + ">" : "null";
     if (type.pointer() || type.callable()) {
-        auto p = address();
+        auto &p = address();
         switch (p.kind) {
         case Pointer::Kind::Null:
             return "null";

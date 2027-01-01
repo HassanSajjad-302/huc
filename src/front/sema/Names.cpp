@@ -164,7 +164,8 @@ SymbolId Checker::lookup(const Path &path, TypeId *qualifier) {
             auto sym = p.member(type, last.text);
             if (!sym && (types[type].kind != Kind::Record ||
                          require_object(type, path.span(), "member access", true)))
-                d.report(D::err_unknown_member, last.span, {types[type].name, last.text});
+                d.report(D::err_unknown_member, last.span, {types[type].name, last.text})
+                    .note(D::note_declaration, symbols[type_sym].span, {types[type].name});
             refer(last.span, sym);
             return sym;
         }

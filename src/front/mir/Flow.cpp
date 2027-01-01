@@ -383,6 +383,22 @@ void cleanup(Body &body, const Program &p, const States &state, PlaceId id, Span
 }
 } // namespace
 
+static Scalar scalar_in(const Body &body, PlaceId id, const Program &p) {
+    auto &place = body.places[id];
+    auto &type = p.types[place.type];
+    bool number = type.numeric() || type.kind == front::Kind::Bool ||
+                  type.kind == front::Kind::Enum || type.slot();
+    bool pointer = !number && (type.pointer() || type.callable());
+    if (!pointer && !number)
+        return {};
+    bool own = place.storage == Storage::Local || place.storage == Storage::Parameter ||
+               place.storage == Storage::Temporary || place.storage == Storage::Argument ||
+               id == body.result;
+    NumberFormat format{number ? unsigned(type.size * 8) : 0, type.is_signed,
+                        type.kind == front::Kind::Float};
+    return {format, pointer, own && !place.parent && !place.bit_width && !place.is_volatile};
+}
+
 void elaborate(Body &body, const Program &p) {
     StateIndex index(body);
     std::vector<PlaceId> guards;
@@ -410,6 +426,8 @@ void elaborate(Body &body, const Program &p) {
             block.instructions.push_back(std::move(op));
         }
     }
+    for (uint32_t i = 0; i < body.places.size(); ++i)
+        body.scalars.push_back(scalar_in(body, PlaceId{i}, p));
     body.stage = Stage::Final;
 }
 } // namespace huc::mir

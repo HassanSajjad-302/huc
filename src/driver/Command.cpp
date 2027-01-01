@@ -2,6 +2,8 @@
 #include "driver/Link.h"
 #include "huc/huc0/Compiler.h"
 #include "huc/huc1/Compiler.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/TargetParser/Host.h"
 #include <algorithm>
 #include <ostream>
 
@@ -95,9 +97,12 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
             exe = value();
         else if (arg == "--target")
             r.target.triple = value();
-        else if (arg == "--cpu")
+        else if (arg == "--cpu") {
             r.target.cpu = value();
-        else if (arg == "--import-root")
+            // HUC and C code have to agree, and only Clang knows this word.
+            if (r.target.cpu == "native")
+                r.target.cpu = llvm::sys::getHostCPUName();
+        } else if (arg == "--import-root")
             r.import_roots.emplace_back(value());
         else if (arg == "--dep-record")
             r.dependency_record = value();

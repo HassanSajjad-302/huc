@@ -35,6 +35,7 @@ add_executable(huc_tests
     unit/StageExecution.cpp
     unit/StageDeclarations.cpp
     unit/StageLayouts.cpp
+    unit/StageNames.cpp
     unit/StageScopes.cpp
     unit/Modules.cpp
     unit/Check.cpp

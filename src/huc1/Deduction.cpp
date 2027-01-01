@@ -53,6 +53,12 @@ struct Match {
     std::set<std::string> supplied;
     std::string list;
     bool pattern = false;
+    // Two operands that want different things from one binder.
+    struct Conflict {
+        std::string binder;
+        Binding first, second;
+    };
+    std::optional<Conflict> conflict;
 
     Match(Session &s, const Definition &d, bool pattern = false)
         : session(s), decl(d), list(list_name(d)), pattern(pattern) {}
@@ -64,10 +70,13 @@ struct Match {
         if (supplied.contains(key))
             return true;
         auto &old = bindings[key];
-        if (old)
-            return same(*old, v);
-        old = std::make_shared<Binding>(v);
-        return true;
+        if (!old) {
+            old = std::make_shared<Binding>(v);
+            return true;
+        }
+        if (!same(*old, v))
+            conflict = {std::move(key), *old, v};
+        return !conflict;
     }
     bool length(size_t n) {
         auto &slot = bindings[list];
@@ -140,6 +149,8 @@ struct Match {
     }
 
     bool one(View v, const Binding &arg, bool nested = false) {
+        while (v.size() > 2 && v[0] == "(" && matching(v, 0) + 1 == v.size())
+            v = v.subspan(1, v.size() - 2);
         if (v.empty())
             return false;
         // Non-deduced pieces of an ordinary call are checked against
@@ -150,19 +161,12 @@ struct Match {
                 return binder(t.text) && !supplied.contains(t.text);
             }))
             return true;
+        // The declaration has already looked up what is concrete.
+        if (v.size() == 1 && v[0].substitution)
+            return same(session.substitutions[v[0].substitution], arg);
         auto t = canonical(arg.type);
-        if (arg.form == Form::Value) {
-            if (v.size() != 1)
-                return false;
-            auto &a = v[0];
-            if (a == "true" || a == "false")
-                return arg.type == "bool" && (a == "true") == arg.read().truth();
-            if (a.kind == Kind::Integer) {
-                auto n = syntax::parse_number(a.text);
-                return n.valid && Integer(n.digits, n.base).low_bits() == arg.read().bits();
-            }
-            return compact(v) == value_text(arg);
-        }
+        if (arg.form == Form::Value)
+            return compact(v) == value_word(arg);
         if (arg.identity) {
             auto &p = session.workspace->program;
             auto &actual = p.types[arg.identity];
@@ -188,10 +192,7 @@ struct Match {
                 if (!choose && mut != actual.writable &&
                     (mut || pattern || nested || decl.kind == "fn1"))
                     return false;
-                auto inner = base_pattern(v.first(v.size() - 1));
-                if (inner.size() > 1 && inner[0] == "(" && matching(inner, 0) + 1 == inner.size())
-                    inner = inner.subspan(1, inner.size() - 2);
-                return one(inner, argument(actual.element), true);
+                return one(base_pattern(v.first(v.size() - 1)), argument(actual.element), true);
             }
             if (v.back() == "]" && v.size() >= 4 && at(v, v.size() - 3, "[")) {
                 if (actual.kind != front::Kind::Array)
@@ -230,10 +231,7 @@ struct Match {
             if (!t.ends_with('*') || (!choose && mut && !t.starts_with("mut ")) ||
                 (!mut && (pattern || nested || decl.kind == "fn1") && t.starts_with("mut ")))
                 return false;
-            auto inner = base_pattern(v.first(v.size() - 1));
-            if (inner.size() > 1 && inner[0] == "(" && matching(inner, 0) + 1 == inner.size())
-                inner = inner.subspan(1, inner.size() - 2);
-            return one(inner, typed(pointee(t), arg.site), true);
+            return one(base_pattern(v.first(v.size() - 1)), typed(pointee(t), arg.site), true);
         }
         if (v.back() == "]") {
             auto start = t.rfind('[');
@@ -354,6 +352,28 @@ bool Session::deduce(const Definition &fn, std::vector<Binding> &args, std::vect
             .note(D::note_declaration, fn.name.site, {fn.name.text});
         return false;
     };
+    // Names a binder, and what the operands say about it.
+    auto unfit = [&](const Parameter &param, const Operand &operand) {
+        auto &clash = match.conflict;
+        auto found = std::find_if(param.type.begin(), param.type.end(),
+                                  [&](auto &t) { return match.binder(t.text); });
+        auto &name = clash                       ? clash->binder
+                     : found != param.type.end() ? found->text
+                                                 : param.name.text;
+        auto &e = diag.report(D::err_binder_deduction, site, {name, fn.name.text});
+        auto note = [&](const Binding &b, std::string reason) {
+            auto shown = describe_arguments(fn.module, {b});
+            e.note(D::note_candidate, b.site, {shown.substr(1, shown.size() - 2), reason});
+        };
+        if (clash) {
+            note(clash->first, "comes from here");
+            note(clash->second, "comes from here");
+        } else
+            note(typed(operand.type, span(operand.words), operand.identity),
+                 "does not have the form '" + spelling(param.type) + "'");
+        e.note(D::note_declaration, fn.name.site, {fn.name.text});
+        return false;
+    };
     if (list.empty() && args.size() > leading)
         return reject("too many angle arguments");
     for (size_t i = 0; i < std::min(leading, args.size()); ++i) {
@@ -392,7 +412,7 @@ bool Session::deduce(const Definition &fn, std::vector<Binding> &args, std::vect
         for (bool contextual : {false, true}) {
             for (size_t i = 0; i < actual.size(); ++i) {
                 auto &a = actual[i];
-                if (a.literal != contextual || a.type.empty())
+                if ((a.literal || !a.untyped.empty()) != contextual || a.type.empty())
                     continue;
                 auto &param = *params[std::min(i, prefix)];
                 if (i >= prefix) {
@@ -410,7 +430,7 @@ bool Session::deduce(const Definition &fn, std::vector<Binding> &args, std::vect
                         match.bindings.contains(param.type[0].text))
                         continue;
                     if (!match.one(param.type, typed(a.type, span(a.words), a.identity)))
-                        return missing(param.name.text);
+                        return unfit(param, a);
                 }
             }
         }
@@ -523,9 +543,18 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
                                     const Context &ctx, bool call, Span site, bool member) {
     struct Candidate {
         const Definition *def;
+        front::TypeId signature;
         std::vector<int> ranks;
     };
+    // The argument that does not fit, counted from 1. Zero means a wrong number of them.
+    struct Rejected {
+        const Definition *def;
+        front::TypeId signature;
+        size_t argument;
+    };
     std::vector<Candidate> viable;
+    std::vector<Rejected> rejected;
+    std::vector<const Definition *> later;
     auto &p = workspace->program;
     workspace->sync();
     if (diag.stopped())
@@ -535,15 +564,15 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
     std::vector<syntax::ExprId> expressions(actual.size());
     for (size_t i = 0; i < actual.size(); ++i) {
         auto &a = actual[i];
-        bool closed =
-            !a.words.empty() && std::all_of(a.words.begin(), a.words.end(), [](auto &word) {
-                return word.kind == Kind::Integer || word.kind == Kind::Float ||
-                       word.kind == Kind::Character || word.kind == Kind::String ||
-                       word.kind == Kind::Punctuation || word == "true" || word == "false" ||
-                       word == "null";
-            });
+        auto &words = a.untyped.empty() ? a.words : a.untyped;
+        bool closed = !words.empty() && std::all_of(words.begin(), words.end(), [](auto &word) {
+            return word.kind == Kind::Integer || word.kind == Kind::Float ||
+                   word.kind == Kind::Character || word.kind == Kind::String ||
+                   word.kind == Kind::Punctuation || word == "true" || word == "false" ||
+                   word == "null";
+        });
         if (closed)
-            expressions[i] = workspace->literal_expression(ctx.module, a.words);
+            expressions[i] = workspace->literal_expression(ctx.module, words);
         if (diag.stopped())
             return nullptr;
     }
@@ -552,8 +581,10 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
                       : front::TypeId{};
     for (auto &f : g.definitions) {
         if (f.order > ctx.visibility && f.owner.empty() && !inputs.modules[f.module].standard &&
-            (!ctx.additions || !ctx.additions->contains(f.order)))
+            (!ctx.additions || !ctx.additions->contains(f.order))) {
+            later.push_back(&f);
             continue;
+        }
         if (f.forward && std::any_of(g.definitions.begin(), g.definitions.end(), [&](auto &o) {
                 return !o.forward && o.concrete == f.concrete;
             }))
@@ -588,14 +619,16 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
         }
         if (!call) {
             if (wanted && wanted == signature)
-                viable.push_back({&f, {}});
+                viable.push_back({&f, signature, {}});
             continue;
         }
         auto &params = p.types[signature].signature.parameters;
         size_t skip = member && receiver;
-        if (params.size() != actual.size() + skip)
+        if (params.size() != actual.size() + skip) {
+            rejected.push_back({&f, signature, 0});
             continue;
-        Candidate cand{&f, {}};
+        }
+        Candidate cand{&f, signature, {}};
         for (size_t i = 0; i < actual.size(); ++i) {
             auto expected = params[i + skip];
             auto &a = actual[i];
@@ -622,8 +655,10 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
             }
             if (diag.stopped())
                 return nullptr;
-            if (score < 0)
+            if (score < 0) {
+                rejected.push_back({&f, signature, i + 1});
                 break;
+            }
             cand.ranks.push_back(score);
         }
         if (cand.ranks.size() == actual.size())
@@ -642,11 +677,53 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
                         [&](auto &b) { return a.def == b.def || beats(a, b); }))
             return a.def;
     auto &name = g.definitions.front().name.text;
-    auto &e = !call            ? diag.report(D::err_function_selection, site, {name})
-              : viable.empty() ? diag.report(D::err_no_match, site, {"overload", name})
-                               : diag.report(D::err_ambiguous_call, site, {name});
-    for (auto &f : g.definitions)
-        e.note(D::note_candidate, f.name.site, {f.name.text, "declared here"});
+    if (!call) {
+        auto &e = diag.report(D::err_function_selection, site, {name});
+        for (auto &f : g.definitions)
+            e.note(D::note_candidate, f.name.site, {f.name.text, "declared here"});
+        return nullptr;
+    }
+    auto shown = [&](front::TypeId id) { return state.present(p.types[id].name); };
+    if (!viable.empty()) {
+        auto &e = diag.report(D::err_ambiguous_call, site, {name});
+        for (auto &v : viable)
+            if (std::none_of(viable.begin(), viable.end(), [&](auto &o) { return beats(o, v); }))
+                e.note(D::note_candidate, v.def->name.site, {shown(v.signature), "is viable"});
+        explain_origin(e, ctx.origin);
+        return nullptr;
+    }
+    std::vector<std::string> written;
+    std::string text;
+    for (auto &a : actual) {
+        written.push_back(state.present(compact(a.words)));
+        text += (text.empty() ? "" : ", ") + written.back();
+    }
+    auto &e = diag.report(D::err_no_match, site, {"overload", name + "(" + text + ")"});
+    for (auto &[def, signature, argument] : rejected) {
+        auto &params = p.types[signature].signature.parameters;
+        bool receiver = member && !def->parameters.empty() && def->parameters[0].name == "self";
+        auto at = def->name.site;
+        std::string reason;
+        if (argument) {
+            auto &a = actual[argument - 1];
+            auto index = argument - 1 + receiver;
+            // A literal has no type of its own yet.
+            auto type = expressions[argument - 1] ? ""
+                        : a.identity              ? shown(a.identity)
+                                                  : state.present(a.type);
+            reason = "cannot take '" + written[argument - 1] + "'" +
+                     (type.empty() ? "" : " of type '" + type + "'") + " as argument " +
+                     std::to_string(argument) + " of type '" + shown(params[index]) + "'";
+            at = def->parameters[index].name.site;
+        } else {
+            auto count = params.size() - receiver;
+            reason = "expects " + std::to_string(count) + (count == 1 ? " argument" : " arguments");
+        }
+        e.note(D::note_candidate, at, {shown(signature), reason});
+    }
+    for (auto def : later)
+        e.note(D::note_candidate, def->name.site, {def->name.text, "is declared later"});
+    explain_origin(e, ctx.origin);
     return nullptr;
 }
 } // namespace huc::stage

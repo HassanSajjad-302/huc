@@ -176,4 +176,29 @@ fn1 borrow<T:auto>(value:T){return meta::local{let ptr:$T* = &$value;};}
 fn f(p:std::String*)->void{#borrow(*p);}
 )"));
 }
+
+// An abstract structure is never a value. Its methods still use self as an
+// operand, and the type of an operand may need a probe.
+TEST(stage_probe_abstract_receiver) {
+    run(R"(
+fn larger<T:auto>(a:T,b:T)->T{return a>b?a:b;}
+fn set<T:auto>(p:mut T*,v:T)->void{*p=v;}
+fn twice(n:i32)->i32{return n*2;}
+struct [virtual] Shape{
+    let mut n:i32;
+    fn init(&mut self,n:i32):n=n{}
+    fn drop(&mut self)->void{set(&self.n,twice(self.n));}
+    fn [abstract] area(&self)->i32;
+    fn [virtual] most(&self)->i32{return larger(self.area()+self.n,twice(self.n));}
+    fn grow(&mut self)->void{set(&self.n,self.n+1);}
+    fn first(&self)->Shape*{return larger(&self,&self);}
+}
+struct Square:Shape{
+    fn init(&mut self,n:i32):Shape(n){}
+    fn [override] area(&self)->i32{return self.n*self.n;}
+}
+fn test<>()->i32{let mut s:Square=Square(3);s.grow();return s.first()->most();}
+fn main()->i32{return test()==20&&@test()==20?0:1;}
+)");
+}
 } // namespace

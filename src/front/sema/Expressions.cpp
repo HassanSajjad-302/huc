@@ -105,9 +105,9 @@ void Checker::check_move(ExprId id, bool base) {
             element = types[element].element;
         if (types[element].kind == Kind::Record && !types[element].foreign &&
             !p.default_init(element))
-            d.report(D::err_take_default, where(id), {text(tree.exprs[id].args[0]), t.name})
-                .note(D::note_member_unavailable, where(id),
-                      {types[element].name, "init", "there is no zero-argument initializer"});
+            explain_default(
+                d.report(D::err_take_default, where(id), {text(tree.exprs[id].args[0]), t.name}),
+                element);
     }
     if (h.op == Op::LogicalCopy && !t.copyable)
         d.report(D::err_copy_unavailable, where(id), {t.name});
@@ -170,8 +170,27 @@ void Checker::writable(ExprId id, std::string_view action) {
     auto &h = p.expr(id);
     if (!h.place)
         d.report(D::err_not_place, where(id), {std::string(action)});
-    else if (!h.writable)
-        d.report(D::err_read_only, where(id), {text(id), "read-only storage"});
+    else if (!h.writable) {
+        auto &message = d.report(D::err_read_only, where(id), {text(id), "read-only storage"});
+        if (auto cause = read_only_cause(id); cause && symbols[cause].span)
+            message.note(D::note_declaration, symbols[cause].span, {symbols[cause].name});
+    }
+}
+
+// The fixed variable or field, or the pointer that only reads.
+SymbolId Checker::read_only_cause(ExprId id) const {
+    for (bool pointer = false; id;) {
+        auto &h = p.expr(id);
+        if (h.symbol && (pointer || !symbols[h.symbol].mut))
+            return h.symbol;
+        auto &args = tree.exprs[id].args;
+        if (args.empty())
+            break;
+        pointer = h.arrow || h.op == Op::Deref;
+        id = args[0];
+        pointer |= h.op == Op::Index && types[p.expr(id).type].pointer();
+    }
+    return {};
 }
 
 // A qualified method names the original declaration, even when the
@@ -299,6 +318,8 @@ TypeId Checker::member(ExprId id, bool callee) {
     if (!sym) {
         auto &msg =
             d.report(D::err_unknown_member, last.span, {types[lookup_type].name, last.text});
+        if (auto decl = types[lookup_type].declaration; decl && symbols[decl].span)
+            msg.note(D::note_declaration, symbols[decl].span, {types[lookup_type].name});
         if (types[lookup_type].foreign && c.macro(boundary, last.text))
             msg.note(D::note_c_macro, last.span, {last.text});
         return error_type;

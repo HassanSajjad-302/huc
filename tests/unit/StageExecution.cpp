@@ -1,4 +1,5 @@
 #include "support/Staging.h"
+#include <set>
 
 namespace {
 using namespace huc;
@@ -77,6 +78,72 @@ let1 n:i32=test();
           D::err_eval_derived_object);
 }
 
+// A structure derived without fields has the place and the size of its base. A
+// change through a pointer to the base leaves it alive.
+TEST(stage_base_parts) {
+    const std::string types = R"(
+struct [base] A{let mut n:i32;fn init(&mut self,n:i32):n=n{} fn drop(&mut self)->void{}}
+struct [base] B:A{fn init(&mut self,n:i32):A(n){} fn get(&self)->i32{return self.n;}}
+struct C:B{fn init(&mut self,n:i32):B(n){}}
+struct D:B{let mut more:i32;fn init(&mut self,n:i32):B(n),more=2{}}
+fn read<T:auto>(p:T*)->i32{return p->n+p->get()+as<B*>(p)->get()+as<A*>(p)->n;}
+)";
+    for (auto change : {
+             "*as<mut A*>(&x)=A(5);",
+             "*as<mut B*>(&x)=B(5);",
+             "init_at(as<mut A*>(&x),A(5));",
+             "init_at(as<mut B*>(&x),B(5));",
+             "let part:A= *as<mut A*>(&x);init_at(as<mut A*>(&x),A(part.n+4));",
+             "let p:mut A* = &x;p->n=5;",
+             "let p:mut B* = &x;p->n=5;",
+         })
+        for (auto type : {"C", "D"})
+            evaluates(types + "fn test()->i32{let mut x:" + type + "=" + type + "(1);" + change +
+                          "return read(&x);}",
+                      20);
+    // Only a part that is not built again is missing.
+    error(types + "fn test()->i32{let mut x:C=C(1);let part:A= *as<mut A*>(&x);return read(&x);}"
+                  "let1 n:i32=test();",
+          D::err_eval_unwritten);
+}
+
+// A field can leave its owner on one way only. Then a flag of its own decides
+// whether it still has to be destroyed, and the other fields are not touched.
+TEST(stage_conditional_parts) {
+    const std::string types = R"(
+struct Token{let mut log:mut i32*;let mut id:i32;
+fn [fieldwise] init(&mut self,log:mut i32*,id:i32);
+fn drop(&mut self)->void{*self.log=*self.log*10+self.id;}}
+struct Pair{let mut a:Token;let mut b:Token;
+fn init(&mut self,mut a:Token,mut b:Token):a=a,b=b{}}
+fn eat(t:Token)->bool{return true;}
+fn part(mut p:Pair,x:i32)->void{if(x==0){eat(p.a);}}
+)";
+    struct Case {
+        const char *body;
+        int first, second;
+    };
+    for (auto &[body, first, second] : {
+             Case{"let t:Token=x==0?p.a:p.b;", 12, 21},
+             Case{"if(x==0){let t:Token=p.a;}else{let t:Token=p.b;}", 12, 21},
+             Case{"if(x==0){eat(p.a);p.a=Token(log,3);}", 123, 21},
+             Case{"if(x==0&&eat(p.b)){eat(p.a);}", 21, 21},
+             Case{"for(let mut i:i32=0;i<2;i+=1){if(i==x){eat(p.b);break;}}", 21, 21},
+             Case{"for(let mut i:i32=0;i<2;i+=1){let mut q:Pair=Pair(Token(log,3),Token(log,4));"
+                  "if(i==x){eat(q.a);}}",
+                  344321, 433421},
+             Case{"if(x==0){p.a.[active]=false;}", 2, 21},
+             Case{"part(p,x);", 12, 21},
+         })
+        for (int x : {0, 1})
+            evaluates(types +
+                          "fn run(log:mut i32*,x:i32)->void{let mut p:Pair=Pair(Token(log,1),"
+                          "Token(log,2));" +
+                          body + "}fn test()->i32{let mut n:i32=0;run(&n," + std::to_string(x) +
+                          ");return n;}",
+                      x ? second : first);
+}
+
 TEST(stage_result_handover) {
     evaluates(resource + R"(
 fn make(out:mut i32*)->Resource{
@@ -85,6 +152,22 @@ fn make(out:mut i32*)->Resource{
     return r;
 }
 fn test()->i32{let mut n:i32=0;let r:Resource=make(&n);return n+r.n;}
+)",
+              42);
+    evaluates(R"(
+struct Count {
+    let to:mut i32*;
+    let n:i32;
+    fn [fieldwise] init(&mut self,to:mut i32*,n:i32);
+    fn drop(&mut self)->void{*self.to+=self.n;}
+}
+fn plus(n:i32)->i32{return n+1;}
+fn pass(mut c:Count)->Count{return c;}
+fn test()->i32{
+    let mut sum:i32=0;
+    {let a:Count=Count(&sum,plus(20));let b:Count=pass(Count(&sum,plus(20)));}
+    return sum;
+}
 )",
               42);
     error(resource + R"(
@@ -208,6 +291,11 @@ fn test()->i32{
     evaluates(types + "fn test()->i32{let mut "
                       "x:Slot;x.item=Item(42);init_at(&x.item,x.item);return x.item.a;}",
               42);
+    const auto word = resource + "union Word {let mut n:i32;let mut at:i32*;}"
+                                 "fn test()->i32{let a:i32=42;let mut w:Word;";
+    evaluates(word + "w.at= &a;w.n=*w.at;let b:i32=w.n;w.at= &b;return *w.at;}", 42);
+    error(word + "let p:i32* = &w.n;w.at= &a;return read(p);}let1 n:i32=test();",
+          D::err_eval_inactive);
     evaluates(types + R"(
 struct Owner {
     let mut slot:Slot;
@@ -223,6 +311,48 @@ fn f()->i32{let [noinit] mut data:u8[4];data.[active]=true;data[0]=1;return bit_
 let1 n:i32=f();
 )",
           D::err_eval_unwritten);
+}
+
+// Taking an address moves a number or a pointer of a frame to memory.
+TEST(stage_scalars_of_a_frame) {
+    evaluates(R"(
+fn set(at:mut (mut i32*)*,to:mut i32*)->void{*at=to;}
+fn change(mut n:i32)->i32{let p:mut i32* = &n;*p+=5;n*=2;return n;}
+fn either(first:bool,a:mut i32*,b:mut i32*)->mut i32*{return first ? a : b;}
+fn test()->i32{
+    let mut a:i32=1;
+    let mut b:i32=change(10);
+    let mut p:mut i32* = &a;
+    *p+=2;
+    let q:mut (mut i32*)* = &p;
+    set(q,&b);
+    *p+=a;
+    **q+=3;
+    p=either(p!=&b,q==&p ? &b : &a,&a);
+    *p*=2;
+    return a+b;
+}
+)",
+              42);
+}
+
+// An assignment through a base pointer keeps the type of the object.
+TEST(stage_base_assignment) {
+    evaluates(R"(
+struct [virtual] Base {
+    let mut n:i32;
+    fn init(&mut self,n:i32):n=n{}
+    fn [virtual] id(&self)->i32{return self.n;}
+}
+struct Derived:Base {
+    fn init(&mut self):Base(1){}
+    fn [override] id(&self)->i32{return self.n*6;}
+}
+fn set(p:mut Base*)->void{*p=Base(7);}
+fn id(p:Base*)->i32{return p->id();}
+fn test()->i32{let mut d:Derived;set(&d);return id(&d);}
+)",
+              42);
 }
 
 TEST(stage_union_keys_and_inspection) {
@@ -275,5 +405,88 @@ fn f()->i32{let mut data:D[2];let p:B* = &data[0];return p[1].x;}
 let1 n:i32=f();
 )",
           D::err_eval_base_stride);
+}
+
+// A captured call waits for the body that receives it. The compiler runs its
+// own version, and only a call that stays in the program prints a function.
+TEST(stage_captured_calls) {
+    const std::string tools = R"(
+let1 four:i32=4;
+fn twice<N:i32>()->i32{return N*2;}
+fn known<>()->i32{if(meta::for_program()){return 1;}return 2;}
+fn less<T:auto>(a:T,b:T)->bool{return a<b;}
+fn pick(f:fn(i32,i32)->bool,a:i32,b:i32)->i32{return f(a,b)?a:b;}
+fn1 up(body:meta::Block,end:i32){return meta::local{for(let mut k:i32=0;k<$end;k+=1){$body}};}
+fn1 add(to:i32,what:i32){return meta::local{$to+=$what;};}
+fn1 both(code:meta::Code){return meta::local{$code $code};}
+fn1 check(ok:bool){return meta::local{if1(!$ok){@meta::error("no");}};}
+fn1 later(name:meta::Name,what:i32){return meta::local{let $name:meta::Code=meta::local{n+=$what;};};}
+fn1 none(what:i32){return meta::local{};}
+)";
+    for (auto &[body, n] : {
+             std::pair{"#up(twice<3>()):{n+=1;}", 6},
+             std::pair{"#add(n,twice<four>()+twice<1>());", 10},
+             std::pair{"#both(#add(n,twice<5>()));", 20},
+             std::pair{"for1(let1 mut i:i32=0;i<3;i+=1){#add(n,i+twice<i>());}", 9},
+             std::pair{"#add(n,known());", 2},
+             std::pair{"#add(n,pick(less<i32>,7,9));", 7},
+             std::pair{"#check(twice<3>()==6);", 0},
+         }) {
+        auto run = std::string("{let mut n:i32=0;") + body;
+        evaluates(tools + "fn test<>()->i32" + run + "return n;}", n);
+        auto printed = success(
+            expand(tools + "fn1 make()" + run + "return meta::local{let made:i32=$n;};}#make();"));
+        CHECK(printed.find("let made: i32 = " + std::to_string(n) + ";") != printed.npos);
+    }
+    auto count = [](const std::string &text, std::string_view part) {
+        int n = 0;
+        for (size_t at = 0; (at = text.find(part, at)) != text.npos; at += part.size())
+            ++n;
+        return n;
+    };
+    // The same operands in a program, also by way of code that the compiler keeps.
+    auto program = [&](std::string body) {
+        return success(expand(tools +
+                              "fn1 outer(){#later(.part,known());#later(.other,twice<1>());"
+                              "return meta::local{$part $part};}fn run()->i32{let mut n:i32=0;" +
+                              body + "return n;}"));
+    };
+    for (auto body : {"#add(n,known());#add(n,known());", "#outer();"}) {
+        auto printed = program(body);
+        CHECK(count(printed, "if (true)") == 1 && count(printed, "if (false)") == 0);
+        CHECK(count(printed, "n += __huc_known_") == 2 && count(printed, "__huc_twice_") == 0);
+    }
+    for (auto body : {"#none(known());", "#check(known()==2);"})
+        CHECK(count(program(body), "__huc_known_") == 0);
+}
+
+// A prepared body serves many calls, also with inserted code. It is prepared
+// again when a builder reads or changes a variable of the compiler.
+TEST(stage_inserted_code_in_many_calls) {
+    const std::string tools = R"(
+fn1 up(body:meta::Block,i:meta::Name,end:i32){
+return meta::local{for(let mut $i:i32=0;$i<$end;$i+=1){$body}};}
+fn sum<>(n:i32)->i32{let mut s:i32=0;#up(.k,n):{s+=k;}return s;}
+let1 mut calls:i32=0;
+fn1 count(to:i32){calls+=1;let now:i32=calls;return meta::local{$to+=$now;};}
+fn counted<>(n:i32)->i32{let mut s:i32=n;#count(s);return s;}
+)";
+    evaluates(tools + "fn test<>()->i32{return sum(3)+sum(5)*100+sum(0)+sum(4)*10000;}", 61003);
+    evaluates(tools + "fn test<>()->i32{return counted(10)+counted(10)*100+counted(10)*10000;}",
+              131211);
+    // The message shows the call that fails, and not the first one.
+    auto result = expand(tools + R"(fn check<>(n:i32)->i32{let mut s:i32=0;
+#up(.k,n):{if(k>3){meta::error("large");}s+=1;}return s;}
+let a:i32=@check(2);
+let b:i32=@check(9);
+)");
+    CHECK(!result.succeeded() && result.diagnostics().back().id == D::err_user);
+    std::set<uint32_t> lines;
+    for (auto &note : result.diagnostics().back().notes)
+        if (note.span)
+            lines.insert(result.sources()[note.span.file].locate(note.span.begin).line);
+    auto &d = result.diagnostics().back();
+    auto last = result.sources()[d.span.file].locate(d.span.begin).line + 2;
+    CHECK(lines.contains(last) && !lines.contains(last - 1));
 }
 } // namespace

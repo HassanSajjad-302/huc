@@ -56,7 +56,7 @@ void Session::demand(const Reference &ref, Context &caller, Span site) {
         diag.report(D::err_module_hidden, site, {m.name});
         return;
     }
-    if (!caller.evaluating && !caller.compiler_body && caller.module != m.id &&
+    if (!caller.evaluating && !caller.compiler_body && !caller.operand && caller.module != m.id &&
         !visible.at(m.name)) {
         diag.report(D::err_phase_import, site, {m.name, "program code"});
         return;

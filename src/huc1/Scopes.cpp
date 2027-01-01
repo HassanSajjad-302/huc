@@ -141,6 +141,11 @@ void Session::procedure(View v, Context &parent, Tokens &out, size_t head) {
     tokens.push_back(v[last]);
     auto brace = std::find(v.begin() + last + 1, v.end(), "{");
     auto suffix = View(v.begin() + last + 1, brace);
+    // Later the body is gone, and a message would name a sign that nobody wrote.
+    if (brace != v.end() && v[head] != "init" && !at(suffix, 0, "->")) {
+        expected(v, last + 1, "'->' and a result type");
+        return;
+    }
     auto separate = parent.defer_methods && !parent.after_layout &&
                     parent.scope == Context::Scope::Structure && brace == v.end() &&
                     std::none_of(v.begin(), v.begin() + head,

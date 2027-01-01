@@ -66,19 +66,19 @@ struct Contents {
     explicit Contents(const interp::Value &v) : value(v) {
         for (auto &[offset, ptr] : value.pointers) {
             auto &text = pointers[offset];
-            if (ptr.kind == interp::Pointer::Kind::String)
-                text = quote(ptr.text);
-            else if (ptr.kind == interp::Pointer::Kind::Function)
-                text = qualifier(ptr.text);
-            else if (ptr.handover && !ptr.handover->empty())
+            if (ptr->kind == interp::Pointer::Kind::String)
+                text = quote(ptr->text);
+            else if (ptr->kind == interp::Pointer::Kind::Function)
+                text = qualifier(ptr->text);
+            else if (ptr->handover && !ptr->handover->empty())
                 text = "<handed over>";
-            else if (auto object = ptr.object.lock(); object && object->live)
+            else if (auto object = ptr->object.lock(); object && object->live)
                 text = object->allocation ? "allocation " + std::to_string(object->allocation)
                                           : "<compiler object>";
             else
                 text = "<expired>";
-            if (ptr.offset)
-                text += "+" + std::to_string(ptr.offset);
+            if (ptr->offset)
+                text += "+" + std::to_string(ptr->offset);
         }
         value.pointers.clear();
     }

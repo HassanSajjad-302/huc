@@ -152,7 +152,9 @@ class Checker : private CheckingContext {
     void statement(StmtId, bool scope = true);
     SymbolId result_local() const;
     void local(SymbolId);
+    SymbolId read_only_cause(ExprId) const;
     void check_default(TypeId, Span, bool base = false);
+    void explain_default(Diagnostic &, TypeId);
     bool require_object(TypeId, Span, std::string_view use, bool allow_abstract = false);
     TypeId array_type(TypeId, uint64_t count, Span);
     void layout_record(TypeId);

@@ -51,17 +51,24 @@ void Text::append(std::string_view part, Span site, OriginId origin) {
 void Text::append(View tokens) {
     // This intermediate text is for the parser. Keep angle adjacency
     // (which distinguishes shifts from separate tokens) across chunks.
+    // Messages quote expressions from it, so tokens that touch in the source
+    // stay together.
+    Span before;
     for (auto &token : tokens) {
         if (token.text.empty() && token.expansion) {
             append(*token.expansion);
+            before = {};
             continue;
         }
         if (!bytes.empty()) {
             bool angle = (bytes.back() == '<' || bytes.back() == '>') &&
                          (token.text == "=" || token.text == "<" || token.text == ">");
-            if (!angle || !token.adjacent)
+            bool touching =
+                before && before.file == token.site.file && before.end == token.site.begin;
+            if (!touching && (!angle || !token.adjacent))
                 bytes += ' ';
         }
+        before = token.site;
         if (token.written_c)
             written_c.insert(bytes.size());
         if (token.materialized)

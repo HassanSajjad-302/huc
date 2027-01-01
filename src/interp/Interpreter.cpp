@@ -1,5 +1,7 @@
 #include "huc/common/Numbers.h"
+#include "interp/Routine.h"
 #include "interp/Storage.h"
+#include "llvm/Support/MathExtras.h"
 #include <algorithm>
 
 namespace huc::interp {
@@ -12,13 +14,18 @@ struct Frame {
     std::vector<Slot> slots;
     BlockId pc{0};
     size_t next = 0;
+    const Routine *routine = nullptr; // None while somebody observes the frame.
+    uint32_t at = 0;
     Span last;
     bool counted = false;
     // A relocatable result is a distinct logical object until handover.
     PlaceId caller_result;
+    // A scalar comes back in the slot of the caller.
+    PlaceId caller_scalar;
     std::optional<Value> handed, pending_copy;
     Frame(const Body &b, Span site) : body(b), call(site), slots(b.places.size()) {}
     Slot &slot(PlaceId id) { return slots.at(id.index); }
+    const Scalar &scalar(PlaceId id) const { return body.scalars[id.index]; }
     TypeId type(PlaceId id) const { return body.places[id].type; }
 };
 
@@ -57,9 +64,11 @@ class Machine {
     }
 
     void fail(D id, Span where, std::vector<std::string> args = {}) {
-        if (d.stopped())
-            return;
-        auto &e = d.report(id, where, std::move(args));
+        if (!d.stopped())
+            trace(d.report(id, where, std::move(args)));
+    }
+    // The calls that lead to an error, the innermost one first.
+    void trace(Diagnostic &e) {
         unsigned n = 0;
         for (auto it = stack.rbegin(); it != stack.rend(); ++it, ++n) {
             if (stack.size() > 10 && n >= 5 && n + 5 < stack.size()) {
@@ -108,7 +117,8 @@ class Machine {
         case InitialData::String:
             if (!type.pointer())
                 return false;
-            out.pointers[offset] = {Pointer::Kind::String, {}, data.bits, data.bytes};
+            out.pointers.insert_or_assign(
+                offset, Pointer{Pointer::Kind::String, {}, data.bits, data.bytes});
             return true;
         case InitialData::Symbol: {
             auto &symbol = p.symbols[data.symbol];
@@ -117,7 +127,7 @@ class Machine {
             Pointer target{Pointer::Kind::Function, {}, 0, symbol.qualified};
             target.function = data.symbol;
             target.object_type = symbol.type;
-            out.pointers[offset] = std::move(target);
+            out.pointers.insert_or_assign(offset, std::move(target));
             return true;
         }
         case InitialData::Bytes:
@@ -161,7 +171,7 @@ class Machine {
         }
         return false;
     }
-    ObjectPtr storage(Frame &f, PlaceId id, Span site) {
+    Object *storage(Frame &f, PlaceId id, Span site) {
         auto &s = f.slot(id);
         auto &v = f.body.places[id];
         if (!s.owner || v.parent) {
@@ -202,16 +212,99 @@ class Machine {
                 if (!owner)
                     return {};
                 auto &parent = f.slot(v.parent);
+                auto active = s.active;
                 s = parent.field(types, f.type(v.parent), v.symbol, v.type,
                                  v.symbol ? p.symbols[v.symbol].bit_offset / 8 : 0,
                                  types[v.type].size);
+                s.active = active;
             } else if (v.storage == Storage::Projection) {
                 fail(D::err_eval_inactive, site, {"access", f.body.name(p, id)});
                 return {};
-            } else
+            } else {
                 s.owner = allocate(types[v.type].size, v.origin);
+                // From now on a scalar lives there.
+                if (s.owner && s.held.written)
+                    memory.store(s, v.type, std::exchange(s.held, {}));
+            }
         }
-        return s.owner;
+        return s.owner.get();
+    }
+    // A scalar without storage. Nothing has needed its address, so most checks
+    // of valid() cannot fail. Observers want to see objects.
+    Register *bare(Frame &f, PlaceId id) {
+        if (!f.scalar(id).local || req.observe)
+            return nullptr;
+        auto &s = f.slot(id);
+        return s.owner ? nullptr : &s.held;
+    }
+    bool captures(const Frame &f) const { return req.capture && f.body.symbol == req.function; }
+    // Reads a number or a pointer without building a Value. Empty after an
+    // error.
+    std::optional<Register> fetch(Frame &f, PlaceId id, Span site) {
+        if (d.stopped())
+            return {};
+        Register out;
+        if (auto held = bare(f, id))
+            out = *held;
+        else {
+            if (!valid(f, id, site, false))
+                return {};
+            auto &s = f.slot(id);
+            if (!memory.selected(s)) {
+                fail(D::err_eval_inactive, site, {"read", f.body.name(p, id)});
+                return {};
+            }
+            if (!apart(f, id, site))
+                return {};
+            auto &place = f.body.places[id];
+            auto &type = types[place.type];
+            if (place.bit_width) {
+                auto bits = s.owner->value.field(s.offset * 8 + place.first_bit, place.bit_width,
+                                                 type.is_signed);
+                out = {bits.value_or(0) & type.mask(), {}, bits.has_value()};
+            } else
+                out = memory.load(s, place.type);
+        }
+        if (!out.written) {
+            fail(D::err_eval_unwritten, site, {f.body.name(p, id)});
+            return {};
+        }
+        return out;
+    }
+    void put(Frame &f, PlaceId id, Register value, Span site) {
+        if (!id || d.stopped())
+            return;
+        auto size = types[f.type(id)].size;
+        value.written = true;
+        if (auto held = bare(f, id))
+            *held = std::move(value);
+        else if (req.observe || captures(f) || f.body.places[id].bit_width) {
+            auto v = Value::number(value.bits, size);
+            if (value.pointer)
+                v.pointers.emplace(0, std::move(*value.pointer));
+            write(f, id, std::move(v), site);
+        } else if (valid(f, id, site, true) && select(f, id, site))
+            memory.store(f.slot(id), f.type(id), std::move(value));
+    }
+    std::optional<uint64_t> number(Frame &f, PlaceId id, Span site) {
+        auto value = fetch(f, id, site);
+        return value ? std::optional(value->bits) : std::nullopt;
+    }
+    void set(Frame &f, PlaceId id, uint64_t bits, Span site) {
+        if (id)
+            put(f, id, {bits & types[f.type(id)].mask()}, site);
+    }
+    // A null pointer after an error as well.
+    PointerValue pointer(Frame &f, PlaceId id, Span site) {
+        static const PointerValue null{Pointer{}};
+        auto value = fetch(f, id, site);
+        return value && value->pointer ? std::move(*value->pointer) : null;
+    }
+    void point(Frame &f, PlaceId id, PointerValue target, Span site) {
+        Register value;
+        if (target->kind != Pointer::Kind::Null)
+            value.pointer = std::move(target);
+        put(f, id, std::move(value), site);
     }
     bool valid(Frame &f, PlaceId id, Span site, bool write) {
         auto owner = storage(f, id, site);
@@ -264,19 +357,33 @@ class Machine {
             fail(D::err_eval_representation, site, {from.name});
             return false;
         }
-        if (!t.aggregate() && !t.pointer() && !t.callable()) {
-            for (auto &[off, ref] : owner->value.pointers)
-                if (s.offset < off + 8 && off < s.offset + t.size) {
-                    fail(D::err_eval_representation, site, {"pointer"});
-                    return false;
-                }
-        }
         return true;
+    }
+    // A number never shares bytes with a stored pointer. Ask this about the
+    // member that a union holds now, not about the one that a store ends.
+    bool apart(Frame &f, PlaceId id) {
+        auto &t = types[f.type(id)];
+        if (t.aggregate() || t.pointer() || t.callable())
+            return true;
+        // The pointers are sorted. Only the last one in front of the end can
+        // reach into these bytes.
+        auto &s = f.slot(id);
+        auto &pointers = s.owner->value.pointers;
+        auto next = pointers.lower_bound(s.offset + t.size);
+        return next == pointers.begin() || s.offset >= std::prev(next)->first + 8;
+    }
+    bool apart(Frame &f, PlaceId id, Span site) {
+        if (apart(f, id))
+            return true;
+        fail(D::err_eval_representation, site, {"pointer"});
+        return false;
     }
     bool whole(Frame &f, PlaceId id, Span site, bool drop = false, bool returning = false) {
         auto &s = f.slot(id);
         auto type = f.type(id);
-        if (auto lost = memory.missing(s, type, drop)) {
+        // A result can be a field of an object that is still being built.
+        bool reached = returning || memory.selected(s);
+        if (auto lost = reached ? memory.missing(s, type, drop) : type) {
             auto name = f.body.name(p, id);
             if (returning)
                 fail(D::err_eval_result_empty, site,
@@ -303,24 +410,24 @@ class Machine {
     }
     bool select(Frame &f, PlaceId id, Span site) {
         if (memory.select(f.slot(id), f.type(id)))
-            return true;
+            return apart(f, id, site);
         fail(D::err_eval_inactive, site, {"store through", f.body.name(p, id)});
         return false;
     }
     Value read(Frame &f, PlaceId id, Span site) {
+        if (f.scalar(id)) {
+            auto held = fetch(f, id, site);
+            if (!held)
+                return {};
+            auto v = Value::number(held->bits, types[f.type(id)].size);
+            if (held->pointer)
+                v.pointers.emplace(0, std::move(*held->pointer));
+            return v;
+        }
         if (d.stopped() || !valid(f, id, site, false) || !whole(f, id, site))
             return {};
         auto &t = types[f.type(id)];
-        auto &place = f.body.places[id];
-        if (place.bit_width) {
-            auto &s = f.slot(id);
-            auto bits =
-                s.owner->value.field(s.offset * 8 + place.first_bit, place.bit_width, t.is_signed);
-            if (!bits)
-                fail(D::err_eval_unwritten, site, {f.body.name(p, id)});
-            return Value::number(bits.value_or(0), t.size);
-        }
-        auto v = memory.snapshot(f.slot(id), t.size);
+        auto v = memory.snapshot(f.slot(id), f.type(id));
         if (!t.aggregate() && !v.initialized())
             fail(D::err_eval_unwritten, site, {f.body.name(p, id)});
         if (!v.pointers.empty() && !t.pointer() && !t.callable() && !t.aggregate())
@@ -328,6 +435,13 @@ class Machine {
         return v;
     }
     void write(Frame &f, PlaceId id, Value v, Span site) {
+        if (id && bare(f, id) && v.initialized() && v.bytes.size() == types[f.type(id)].size) {
+            Register value{v.bits()};
+            if (auto it = v.pointers.find(0); it != v.pointers.end())
+                value.pointer = std::move(it->second);
+            put(f, id, std::move(value), site);
+            return;
+        }
         if (!id || d.stopped() || !valid(f, id, site, true) || !select(f, id, site))
             return;
         auto &slot = f.slot(id);
@@ -341,9 +455,9 @@ class Machine {
         if (place.bit_width)
             dest.set_field(slot.offset * 8 + place.first_bit, place.bit_width, v.bits());
         else
-            memory.store(slot, std::move(v));
+            memory.store(slot, f.type(id), std::move(v));
         if (req.capture && f.body.symbol == req.function && f.body.places[id].symbol == req.capture)
-            result.value = memory.snapshot(slot, size);
+            result.value = memory.snapshot(slot, f.type(id));
         if (req.observe &&
             (f.body.places[id].symbol || f.body.places[id].storage == Storage::Projection ||
              f.body.places[id].parent))
@@ -420,7 +534,7 @@ class Machine {
             if (!s.active && f.body.places[id].storage == Storage::Local &&
                 kind != Stop::Kind::Write)
                 continue;
-            vars.push_back({sym, memory.snapshot(s, size)});
+            vars.push_back({sym, memory.snapshot(s, f.type(id))});
         }
         if (changed) {
             unsigned depth = 0;
@@ -433,7 +547,7 @@ class Machine {
                     auto size = types[it->type(id)].size;
                     if (s.owner == changed && s.offset <= changed->value.bytes.size() &&
                         size <= changed->value.bytes.size() - s.offset)
-                        vars.push_back({symbol, memory.snapshot(s, size), depth});
+                        vars.push_back({symbol, memory.snapshot(s, it->type(id)), depth});
                 }
             }
         }
@@ -450,25 +564,38 @@ class Machine {
         }
         auto &f = stack.emplace_back(body, call);
         f.counted = counted;
+        if (!req.observe && !captures(f)) {
+            if (!body.routine)
+                body.routine = std::make_shared<const Routine>(body, p);
+            f.routine = body.routine.get();
+        }
         if (body.result)
-            f.slot(body.result) = dest;
+            f.slot(body.result) = std::move(dest);
         for (size_t i = 0; i < args.size(); ++i)
-            f.slot(body.params[i]) = args[i];
+            f.slot(body.params[i]) = std::move(args[i]);
+        // Every store to a captured binding updates the result.
+        if (req.capture && body.symbol == req.function)
+            if (auto it = body.bindings.find(req.capture);
+                it != body.bindings.end() && f.scalar(it->second).local)
+                storage(f, it->second, call);
         notify(f, Stop::Kind::Enter, call);
     }
     void call(Frame &f, const Instruction &op) {
         auto id = op.symbol;
         int slot = op.slot;
         if (!id && slot < 0 && types[op.signature].slot()) {
-            auto value = read(f, op.left, op.span).bits();
-            if (!value) {
+            auto value = number(f, op.left, op.span);
+            if (!value)
+                return;
+            if (!*value) {
                 fail(D::err_eval_null_call, op.span, {"virtual"});
                 return;
             }
-            slot = static_cast<int>((value - 1) / 8);
+            slot = static_cast<int>((*value - 1) / 8);
         }
         if (slot >= 0) {
-            auto ptr = read(f, op.args.front(), op.span).address();
+            auto at = pointer(f, op.args.front(), op.span);
+            auto &ptr = *at;
             auto receiver = dereference(ptr, op.span);
             if (!receiver)
                 return;
@@ -485,7 +612,8 @@ class Machine {
             }
         }
         if (!id) {
-            auto ptr = read(f, op.left, op.span).address();
+            auto at = pointer(f, op.left, op.span);
+            auto &ptr = *at;
             if (ptr.kind == Pointer::Kind::Null) {
                 fail(D::err_eval_null_call, op.span, {"function"});
                 return;
@@ -526,6 +654,8 @@ class Machine {
                 if (d.stopped())
                     return;
                 auto value = (*operation)(arguments, op.span, d);
+                if (d.stopped())
+                    trace(d.error());
                 if (op.dest && !d.stopped()) {
                     auto t = f.type(op.dest);
                     // Intrinsics return completed values, including the
@@ -552,16 +682,31 @@ class Machine {
         for (auto a : op.args) {
             auto param = body.params[args.size()];
             if (body.places[param].storage == Storage::Receiver) {
-                auto ptr = read(f, a, op.span).address();
-                auto obj = dereference(ptr, op.span);
+                auto ptr = pointer(f, a, op.span);
+                auto obj = dereference(*ptr, op.span);
                 if (!obj || d.stopped())
                     return;
-                args.push_back(Slot::through(obj, ptr));
+                args.push_back(Slot::through(obj, *ptr));
             } else if (!types[f.type(a)].relocatable) {
                 if (!valid(f, a, op.span, false) || !whole(f, a, op.span))
                     return;
                 args.push_back(std::exchange(f.slot(a), Slot{}));
                 args.back().active = true;
+            } else if (f.scalar(a)) {
+                auto value = fetch(f, a, op.span);
+                if (!value)
+                    return;
+                auto &slot = args.emplace_back();
+                slot.active = true;
+                slot.object_type = f.type(a);
+                if (body.scalars[param.index].local && !req.observe)
+                    slot.held = std::move(*value);
+                else {
+                    slot.owner = allocate(types[f.type(a)].size, op.span);
+                    if (!slot.owner)
+                        return;
+                    memory.store(slot, f.type(a), std::move(*value));
+                }
             } else {
                 auto v = read(f, a, op.span);
                 if (d.stopped() || !transfer(f, a, op.span, v))
@@ -582,7 +727,9 @@ class Machine {
         // destination is reserved from entry through the last cleanup.
         Slot dest;
         bool separate = false;
-        if (op.dest) {
+        bool in_slot =
+            op.dest && body.result && body.scalars[body.result.index].local && bare(f, op.dest);
+        if (op.dest && !in_slot) {
             if (!valid(f, op.dest, op.span, true))
                 return;
             auto &t = types[f.type(op.dest)];
@@ -596,6 +743,8 @@ class Machine {
         if (d.stopped())
             return;
         auto &callee = stack.back();
+        if (in_slot)
+            callee.caller_scalar = op.dest;
         if (separate) {
             callee.caller_result = op.dest;
             reservations.push_back({&f.slot(op.dest), types[f.type(op.dest)].size, body.symbol});
@@ -614,127 +763,140 @@ class Machine {
                 fail(D::err_eval_inactive, op.span, {"use", "self"});
         }
     }
-    void arithmetic(Frame &f, const Instruction &op) {
-        auto a = read(f, op.left, op.span);
-        auto out = f.type(op.dest);
-        auto left = f.type(op.left);
-        auto &t = types[out];
-        auto set = [&](uint64_t bits) { write(f, op.dest, Value::number(bits, t.size), op.span); };
-        if (d.stopped())
-            return;
-        TargetNumber x{a.bits(), format(left)};
-        if (op.code == Code::Convert) {
-            if (t.kind == Kind::Bool) {
-                set(a.truth());
-                return;
-            }
-            if (t.slot()) {
-                set(a.bits());
-                return;
-            }
-            if (t.pointer() || t.callable()) {
-                if (a.bits() && a.pointers.empty())
-                    unsupported(op.span, "integer to pointer conversion");
-                else
-                    write(f, op.dest, Value::pointer(a.address()), op.span);
-                return;
-            }
-            if (!a.pointers.empty()) {
-                fail(D::err_eval_address, op.span, {f.body.name(p, op.left)});
-                return;
-            }
-            if (auto bits = x.convert(format(out))) {
-                if (t.kind == Kind::Enum && !t.enumerators.contains(*bits))
-                    fail(D::err_eval_enum, op.span, {x.str(), t.name});
-                else
-                    set(*bits);
-            } else
-                fail(D::err_eval_overflow, op.span, {"conversion", t.name});
-            return;
-        }
+    // Numbers on all sides, which is nearly always the case.
+    bool calculate(Frame &f, const Instruction &op) {
+        auto &left = f.scalar(op.left).format;
+        auto &out = f.scalar(op.dest).format;
+        if (!left.width || !out.width ||
+            (op.code == Code::Binary && !f.scalar(op.right).format.width))
+            return false;
+        auto a = number(f, op.left, op.span);
+        if (!a)
+            return true;
+        TargetNumber x{*a, left};
         Calculation value{};
-        if (op.code == Code::Unary) {
-            if (op.text == "!") {
-                set(!a.truth());
-                return;
-            }
-            value = x.unary(op.text);
-        } else {
-            auto b = read(f, op.right, op.span);
-            if (d.stopped())
-                return;
-            auto right = f.type(op.right);
-            TargetNumber y{b.bits(), format(right)};
-            if (types[left].pointer() || types[left].callable() || types[right].pointer() ||
-                types[right].callable()) {
-                if (op.text == "==" || op.text == "!=") {
-                    bool equal = types[left].slot() || types[right].slot()
-                                     ? a.bits() == b.bits()
-                                     : a.address() == b.address();
-                    set(equal == (op.text == "=="));
-                    return;
-                }
-                if (t.pointer() && (op.text == "+" || op.text == "-")) {
-                    bool first = types[left].pointer();
-                    auto ptr = advance((first ? a : b).address(), first ? y : x, t.element,
-                                       op.text == "-", op.span);
-                    write(f, op.dest, Value::pointer(ptr), op.span);
-                    return;
-                }
-                if (types[left].pointer() && types[right].pointer()) {
-                    auto l = a.address(), r = b.address();
-                    auto storage = dereference(l, op.span);
-                    if (!storage)
-                        return;
-                    auto other = dereference(r, op.span);
-                    if (!other)
-                        return;
-                    if (storage != other) {
-                        fail(D::err_eval_address, op.span, {f.body.name(p, op.left)});
-                        return;
-                    }
-                    if (op.text == "-") {
-                        auto element = types[left].element;
-                        auto stride = types[element].size;
-                        if (!exact_stride(l, element, op.span) ||
-                            !exact_stride(r, element, op.span))
-                            return;
-                        auto bytes = std::max(l.offset, r.offset) - std::min(l.offset, r.offset);
-                        auto limit = storage->value.bytes.size();
-                        if (!stride || bytes % stride || l.begin != r.begin ||
-                            std::min<uint64_t>(l.end, limit) != std::min<uint64_t>(r.end, limit)) {
-                            fail(D::err_eval_address, op.span, {f.body.name(p, op.left)});
-                            return;
-                        }
-                        auto distance = bytes / stride;
-                        set(l.offset < r.offset ? uint64_t(0) - distance : distance);
-                    } else if (op.text == "<")
-                        set(l.offset < r.offset);
-                    else if (op.text == "<=")
-                        set(l.offset <= r.offset);
-                    else if (op.text == ">")
-                        set(l.offset > r.offset);
-                    else if (op.text == ">=")
-                        set(l.offset >= r.offset);
-                    else
-                        unsupported(op.span, "pointer comparison");
-                    return;
-                }
-                unsupported(op.span, "this pointer operation");
-                return;
-            }
+        if (op.code == Code::Convert) {
+            auto &t = types[f.type(op.dest)];
+            auto bits = t.kind == Kind::Bool ? std::optional(uint64_t(*a != 0)) : x.convert(out);
+            if (!bits)
+                fail(D::err_eval_overflow, op.span, {"conversion", t.name});
+            else if (t.kind == Kind::Enum && !t.enumerators.contains(*bits))
+                fail(D::err_eval_enum, op.span, {x.str(), t.name});
+            else
+                set(f, op.dest, *bits, op.span);
+            return true;
+        }
+        if (op.code == Code::Unary)
+            value = op.text == "!" ? Calculation{!*a} : x.unary(op.text);
+        else {
+            auto b = number(f, op.right, op.span);
+            if (!b)
+                return true;
+            TargetNumber y{*b, f.scalar(op.right).format};
             value = x.binary(op.text, y);
             if (value.error == "invalid shift count") {
-                fail(D::err_eval_shift, op.span, {y.str(), std::to_string(x.format.width)});
-                return;
+                fail(D::err_eval_shift, op.span, {y.str(), std::to_string(left.width)});
+                return true;
             }
         }
         if (value.error.empty())
-            set(value.bits);
+            set(f, op.dest, value.bits, op.span);
         else if (value.error == "zero integer divisor")
             fail(D::err_eval_zero_divisor, op.span, {op.text});
         else
-            fail(D::err_eval_overflow, op.span, {op.text, types[left].name});
+            fail(D::err_eval_overflow, op.span, {op.text, types[f.type(op.left)].name});
+        return true;
+    }
+    // Pointers and functions on at least one side.
+    void arithmetic(Frame &f, const Instruction &op) {
+        if (calculate(f, op))
+            return;
+        auto site = op.span;
+        auto &t = types[f.type(op.dest)];
+        auto &left = types[f.type(op.left)];
+        auto a = fetch(f, op.left, site);
+        if (!a)
+            return;
+        if (op.code == Code::Convert) {
+            if (t.kind == Kind::Bool)
+                set(f, op.dest, a->bits || a->pointer, site);
+            else if (t.pointer() || t.callable()) {
+                if (a->bits && !a->pointer)
+                    unsupported(site, "integer to pointer conversion");
+                else
+                    put(f, op.dest, {0, std::move(a->pointer)}, site);
+            } else if (a->pointer)
+                fail(D::err_eval_address, site, {f.body.name(p, op.left)});
+            else
+                set(f, op.dest, a->bits, site);
+            return;
+        }
+        if (op.code == Code::Unary) {
+            if (op.text == "!")
+                set(f, op.dest, !a->bits && !a->pointer, site);
+            else
+                unsupported(site, "this pointer operation");
+            return;
+        }
+        auto b = fetch(f, op.right, site);
+        if (!b)
+            return;
+        auto &right = types[f.type(op.right)];
+        static const Pointer null;
+        auto &l = a->pointer ? **a->pointer : null;
+        auto &r = b->pointer ? **b->pointer : null;
+        if (op.text == "==" || op.text == "!=") {
+            set(f, op.dest, (l == r) == (op.text == "=="), site);
+            return;
+        }
+        if (t.pointer() && (op.text == "+" || op.text == "-")) {
+            bool first = left.pointer();
+            auto number = first ? op.right : op.left;
+            point(f, op.dest,
+                  advance(first ? l : r, {(first ? b : a)->bits, format(f.type(number))}, t.element,
+                          op.text == "-", site),
+                  site);
+            return;
+        }
+        if (!left.pointer() || !right.pointer()) {
+            unsupported(site, "this pointer operation");
+            return;
+        }
+        auto storage = dereference(l, site);
+        if (!storage)
+            return;
+        auto other = dereference(r, site);
+        if (!other)
+            return;
+        if (storage != other) {
+            fail(D::err_eval_address, site, {f.body.name(p, op.left)});
+            return;
+        }
+        if (op.text == "-") {
+            auto element = left.element;
+            auto stride = types[element].size;
+            if (!exact_stride(l, element, site) || !exact_stride(r, element, site))
+                return;
+            auto bytes = std::max(l.offset, r.offset) - std::min(l.offset, r.offset);
+            auto limit = storage->value.bytes.size();
+            if (!stride || bytes % stride || l.begin != r.begin ||
+                std::min<uint64_t>(l.end, limit) != std::min<uint64_t>(r.end, limit)) {
+                fail(D::err_eval_address, site, {f.body.name(p, op.left)});
+                return;
+            }
+            auto distance = bytes / stride;
+            set(f, op.dest, l.offset < r.offset ? uint64_t(0) - distance : distance, site);
+        } else if (op.text.starts_with('<') || op.text.starts_with('>'))
+            set(f, op.dest, holds(op.text, l.offset < r.offset ? -1 : l.offset > r.offset), site);
+        else
+            unsupported(site, "pointer comparison");
+    }
+    // An owner has a flag, and so has each part that can leave it alone.
+    void mark(Frame &f, PlaceId id, bool active) {
+        f.slot(id).active = active;
+        if (auto parts = f.body.parts.find(id); parts != f.body.parts.end())
+            for (auto [_, child] : parts->second)
+                mark(f, child, active);
     }
     void handover(Frame &f, PlaceId id) {
         auto &owner = f.slot(id).owner;
@@ -755,11 +917,15 @@ class Machine {
         }
         switch (op.code) {
         case Code::BeginInit:
-            if (valid(f, dest, site, true) && select(f, dest, site))
+            if (auto held = bare(f, dest))
+                *held = {};
+            else if (valid(f, dest, site, true) && select(f, dest, site))
                 memory.begin(f.slot(dest), f.type(dest));
             break;
         case Code::Observe:
             if (op.text == "return") {
+                if (bare(f, dest))
+                    return;
                 if (!valid(f, dest, site, false) || !whole(f, dest, site, false, true))
                     return;
                 if (f.caller_result) {
@@ -776,32 +942,34 @@ class Machine {
                     memory.basic_copy(*f.pending_copy);
                 } else if (valid(f, dest, site, false))
                     whole(f, dest, site);
-            } else if (op.text == "read")
-                read(f, dest, site);
+            } else if (op.text == "read") {
+                if (f.scalar(dest))
+                    fetch(f, dest, site);
+                else
+                    read(f, dest, site);
+            }
             break;
-        case Code::Live:
         case Code::BeginStore:
         case Code::CheckOwner:
         case Code::Conflict:
-        case Code::EndParts:
         case Code::Use:
         case Code::Select:
             break;
         case Code::Activate: {
-            auto &s = f.slot(dest);
-            s.active = true;
-            if (op.flag_only)
-                break;
-            if (req.capture && f.body.symbol == req.function &&
+            mark(f, dest, true);
+            if (!op.flag_only && req.capture && f.body.symbol == req.function &&
                 f.body.places[dest].symbol == req.capture)
                 result.value = read(f, dest, site);
             break;
         }
+        case Code::Live:
+        case Code::EndParts:
         case Code::Deactivate:
-            f.slot(dest).active = false;
+            mark(f, dest, false);
             break;
         case Code::Dead: {
             auto &s = f.slot(dest);
+            s.held = {};
             if (s.owner && retains(f, dest)) {
                 result.retained = std::move(s.owner);
                 result.value = result.retained->value;
@@ -816,26 +984,31 @@ class Machine {
             break;
         }
         case Code::SetActive:
-            f.slot(dest).active = op.bits;
+            mark(f, dest, op.bits);
             break;
         case Code::Zero:
-            if (valid(f, dest, site, true))
+            if (f.scalar(dest))
+                put(f, dest, {}, site);
+            else if (valid(f, dest, site, true))
                 write(f, dest, Value(types[f.type(dest)].size, true), site);
             break;
         case Code::Value:
-            write(f, dest, Value::number(op.bits, types[f.type(dest)].size), site);
+            if (f.scalar(dest))
+                set(f, dest, op.bits, site);
+            else
+                write(f, dest, Value::number(op.bits, types[f.type(dest)].size), site);
             break;
         case Code::String:
-            write(f, dest, Value::pointer({Pointer::Kind::String, {}, 0, op.text}), site);
+            point(f, dest, Pointer{Pointer::Kind::String, {}, 0, op.text}, site);
             break;
         case Code::Function:
             if (types[f.type(dest)].slot())
-                write(f, dest, Value::number(op.bits, types[f.type(dest)].size), site);
+                set(f, dest, op.bits, site);
             else {
                 Pointer target{Pointer::Kind::Function, {}, 0, p.symbols[op.symbol].qualified};
                 target.function = op.symbol;
                 target.object_type = f.type(dest);
-                write(f, dest, Value::pointer(std::move(target)), site);
+                point(f, dest, std::move(target), site);
             }
             break;
         case Code::Unary:
@@ -851,6 +1024,15 @@ class Machine {
         case Code::Copy:
         case Code::Relocate: {
             bool move = op.code == Code::Relocate;
+            if (f.scalar(a) && f.scalar(dest) && (!move || (bare(f, a) && bare(f, dest)))) {
+                if (auto value = fetch(f, a, site))
+                    put(f, dest, std::move(*value), site);
+                if (move) {
+                    f.slot(a).held = {};
+                    f.slot(a).active = false;
+                }
+                break;
+            }
             if (move) {
                 if (!storage(f, a, site) || !storage(f, dest, site))
                     return;
@@ -876,7 +1058,7 @@ class Machine {
             write(f, dest, std::move(value), site);
             if (move && !d.stopped()) {
                 memory.end(f.slot(a), f.type(a));
-                f.slot(a).active = false;
+                mark(f, a, false);
             }
             break;
         }
@@ -890,12 +1072,12 @@ class Machine {
                 auto ptr = f.slot(a).address();
                 if (!ptr.object_type)
                     ptr.object_type = f.type(a);
-                write(f, dest, Value::pointer(ptr), site);
+                point(f, dest, std::move(ptr), site);
             }
             break;
         case Code::Deref: {
-            auto ptr = read(f, a, site).address();
-            f.slot(dest) = Slot::through(dereference(ptr, site), ptr);
+            auto ptr = pointer(f, a, site);
+            f.slot(dest) = Slot::through(dereference(*ptr, site), *ptr);
             break;
         }
         case Code::Field:
@@ -911,17 +1093,17 @@ class Machine {
         case Code::Index: {
             Pointer ptr;
             if (op.bits)
-                ptr = read(f, a, site).address();
+                ptr = *pointer(f, a, site);
             else if (storage(f, a, site)) {
                 ptr = f.slot(a).address();
                 ptr.begin = ptr.offset;
                 ptr.end = std::min(ptr.end, ptr.offset + types[f.type(a)].size);
                 ptr.object_type = f.type(dest);
             }
-            auto n = read(f, op.right, site);
-            if (d.stopped())
+            auto n = number(f, op.right, site);
+            if (!n)
                 return;
-            ptr = advance(ptr, {n.bits(), format(f.type(op.right))}, f.type(dest), false, site);
+            ptr = advance(ptr, {*n, f.scalar(op.right).format}, f.type(dest), false, site);
             if (!d.stopped())
                 f.slot(dest) = Slot::through(dereference(ptr, site), ptr);
             break;
@@ -956,7 +1138,7 @@ class Machine {
                 unsupported(site, "destructor");
                 return;
             }
-            f.slot(dest).active = false;
+            mark(f, dest, false);
             push(*body, site, {}, {f.slot(dest)});
             break;
         }
@@ -967,12 +1149,10 @@ class Machine {
             auto &s = f.slot(dest);
             auto type = f.type(dest);
             if (op.code == Code::RestoreTable) {
-                auto table = read(f, a, site);
-                if (table.tables.empty()) {
-                    fail(D::err_eval_inactive, site, {"restore", "table"});
+                auto saved = number(f, a, site);
+                if (!saved)
                     return;
-                }
-                type = table.tables.begin()->second;
+                type = TypeId{uint32_t(*saved)};
             }
             s.owner->value.tables[s.offset] = type;
             std::fill_n(s.owner->value.written.begin() + s.offset, 8, 0xff);
@@ -987,13 +1167,152 @@ class Machine {
                 fail(D::err_eval_inactive, site, {"read", "table"});
                 return;
             }
-            Value v(8, true);
-            v.tables[0] = it->second;
-            write(f, dest, std::move(v), site);
+            // The saved table is the number of its type.
+            set(f, dest, it->second.index, site);
             break;
         }
         case Code::DropIfActive:
             throw CompilerError("interpreter", "unelaborated cleanup", site);
+        }
+    }
+
+    // Whether a scalar in storage passes every check of valid(), selected() and apart().
+    bool clear(Frame &f, PlaceId id, bool write) {
+        auto &s = f.slots[id.index];
+        auto owner = s.owner.get();
+        if (!owner || !owner->live || (owner->handover && !owner->handover->empty()) ||
+            (write && (!owner->writable || !owner->read_only_origin.empty())))
+            return false;
+        auto &place = f.body.places[id];
+        auto size = types[place.type].size;
+        auto &v = owner->value;
+        auto limit = std::min<uint64_t>(v.bytes.size(), s.end);
+        if (s.offset < s.begin || s.offset > limit || size > limit - s.offset ||
+            s.offset % place.align || (s.object_type && s.object_type != place.type))
+            return false;
+        for (auto &r : reservations)
+            if (s.overlaps(*r.destination, size, r.size))
+                return false;
+        return memory.intact(s) && (v.pointers.empty() || apart(f, id));
+    }
+
+    // Runs a frame until it calls or returns.
+    void proceed(Frame &f) {
+        auto held = [&](PlaceId id) {
+            auto &s = f.slots[id.index];
+            return s.owner ? nullptr : &s.held;
+        };
+        auto number = [&](PlaceId id) {
+            auto reg = held(id);
+            return reg && reg->written ? reg : nullptr;
+        };
+        for (;;) {
+            auto &step = f.routine->steps[f.at++];
+            if (execution.steps >= req.max_steps) {
+                fail(D::err_eval_limit, step.span(),
+                     {"instruction", std::to_string(req.max_steps)});
+                return;
+            }
+            ++result.steps;
+            ++execution.steps;
+            auto store = [&](uint64_t bits) {
+                auto to = held(step.dest);
+                if (to)
+                    *to = {bits, {}, true};
+                return to != nullptr;
+            };
+            switch (step.kind) {
+            case Step::General:
+                f.pc = BlockId{uint32_t(step.bits >> 32)};
+                f.next = uint32_t(step.bits);
+                break;
+            case Step::End:
+                break;
+            case Step::Copy:
+                if (auto from = number(step.left), to = held(step.dest); from && to) {
+                    *to = *from;
+                    continue;
+                }
+                break;
+            case Step::Load:
+                if (auto to = held(step.dest); to && clear(f, step.left, false)) {
+                    auto value = memory.load(f.slots[step.left.index], f.type(step.left));
+                    if (value.written) {
+                        *to = std::move(value);
+                        continue;
+                    }
+                }
+                break;
+            case Step::Store:
+                if (auto from = number(step.left); from && clear(f, step.dest, true)) {
+                    memory.store(f.slots[step.dest.index], f.type(step.dest), *from);
+                    continue;
+                }
+                break;
+            case Step::Field:
+                if (auto &s = f.slots[step.left.index]; s.owner) {
+                    auto type = f.type(step.dest);
+                    f.slots[step.dest.index] =
+                        s.field(types, f.type(step.left), f.body.places[step.dest].symbol, type,
+                                step.op->bits, types[type].size);
+                    continue;
+                }
+                break;
+            case Step::Value:
+                if (store(step.bits))
+                    continue;
+                break;
+            case Step::Clear:
+                if (auto to = held(step.dest)) {
+                    *to = {};
+                    continue;
+                }
+                break;
+            case Step::Binary:
+                if (auto a = number(step.left), b = number(step.right); a && b)
+                    if (auto bits = compute(step.sign, step.format, a->bits, b->bits);
+                        bits && store(*bits))
+                        continue;
+                break;
+            case Step::Not:
+                if (auto a = number(step.left); a && store(!a->bits))
+                    continue;
+                break;
+            case Step::Truth:
+                if (auto a = number(step.left); a && store(a->bits != 0))
+                    continue;
+                break;
+            case Step::Convert:
+                if (auto a = number(step.left)) {
+                    auto &from = step.format;
+                    auto bits = from.is_signed ? uint64_t(llvm::SignExtend64(a->bits, from.width))
+                                               : a->bits;
+                    if (store(bits & step.bits))
+                        continue;
+                }
+                break;
+            case Step::Jump:
+                poll(req.cancellation);
+                f.at = uint32_t(step.bits);
+                continue;
+            case Step::Branch:
+                if (auto on = number(step.left)) {
+                    f.at = uint32_t(on->bits || on->pointer ? step.bits : step.bits >> 32);
+                    continue;
+                }
+                break;
+            }
+            if (step.op) {
+                execute(f, *step.op);
+                if (d.stopped() || &stack.back() != &f)
+                    return;
+                continue;
+            }
+            bool leaves = step.end->kind == End::Return;
+            finish(f, *step.end);
+            if (leaves || d.stopped())
+                return;
+            f.at = f.routine->starts[f.pc.index];
         }
     }
 
@@ -1008,16 +1327,21 @@ class Machine {
             jump(term.yes);
             return;
         case End::Branch: {
-            auto v = read(f, term.condition, term.span);
+            bool taken;
+            if (f.scalar(term.condition)) {
+                auto value = fetch(f, term.condition, term.span);
+                taken = value && (value->bits || value->pointer);
+            } else
+                taken = read(f, term.condition, term.span).truth();
             if (!d.stopped())
-                jump(v.truth() ? term.yes : term.no);
+                jump(taken ? term.yes : term.no);
             return;
         }
         case End::Switch: {
-            auto n = read(f, term.condition, term.span);
-            if (d.stopped())
+            auto n = number(f, term.condition, term.span);
+            if (!n)
                 return;
-            auto target = term.selected(n.bits());
+            auto target = term.selected(*n);
             if (!target)
                 fail(D::err_eval_panic, term.span);
             else
@@ -1026,8 +1350,17 @@ class Machine {
         }
         case End::Return: {
             auto caller = f.caller_result;
-            if (f.body.result && !f.handed) {
-                auto id = f.body.result;
+            auto id = f.body.result;
+            auto target = f.caller_scalar;
+            Register held;
+            if (target) {
+                if (auto own = bare(f, id))
+                    held = std::move(*own);
+                else if (auto stored = fetch(f, id, term.span))
+                    held = std::move(*stored);
+                else
+                    return;
+            } else if (id && !f.handed) {
                 if (!valid(f, id, term.span, false))
                     return;
                 // A fieldwise copy builds directly into its result without
@@ -1055,15 +1388,16 @@ class Machine {
             notify(f, Stop::Kind::Leave, term.span);
             for (uint32_t i = 0; i < f.slots.size(); ++i) {
                 auto &slot = f.slots[i];
+                if (!slot.owner)
+                    continue;
                 auto &place = f.body.places[PlaceId{i}];
-                if (slot.owner && retains(f, PlaceId{i})) {
+                if (retains(f, PlaceId{i})) {
                     result.retained = std::move(slot.owner);
                     result.value = result.retained->value;
                     continue;
                 }
-                if (slot.owner &&
-                    (place.storage == Storage::Parameter || place.storage == Storage::Temporary ||
-                     place.storage == Storage::Argument || place.storage == Storage::Local)) {
+                if (place.storage == Storage::Parameter || place.storage == Storage::Temporary ||
+                    place.storage == Storage::Argument || place.storage == Storage::Local) {
                     slot.owner->live = false;
                     allocated -= slot.owner->value.bytes.size();
                 }
@@ -1079,6 +1413,8 @@ class Machine {
             stack.pop_back();
             if (caller)
                 write(stack.back(), caller, std::move(handed.value()), call);
+            if (target)
+                stack.back().slot(target).held = std::move(held);
             return;
         }
         case End::Unreachable:
@@ -1109,6 +1445,10 @@ class Machine {
         while (!stack.empty() && !d.stopped()) {
             poll(req.cancellation);
             auto &f = stack.back();
+            if (f.routine) {
+                proceed(f);
+                continue;
+            }
             auto &b = f.body.blocks[f.pc];
             auto op = f.next < b.instructions.size() ? &b.instructions[f.next++] : nullptr;
             auto site = op ? op->span : b.end.span;

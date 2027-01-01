@@ -84,6 +84,9 @@ std::vector<View> Session::expressions(View v, const Context &ctx) const {
     return split_by(v, [&](size_t i) { return opens_angles(v, i, ctx); }, ",");
 }
 size_t next_item(View v) {
+    // Only a condition or an arm goes on with an else, and a plain else ends it.
+    // After a compiler loop or an insertion, an else is an arm of the switch around.
+    bool open = !at(v, 0, "for1") && !at(v, 0, "while1") && !at(v, 0, "#");
     for (size_t i = 0; i < v.size(); ++i) {
         auto &t = v[i];
         if (t == ";" || t.kind == Kind::CBlock)
@@ -98,8 +101,12 @@ size_t next_item(View v) {
             i = matching(v, i);
             if (i == v.size())
                 return i;
-            if (literal || at(v, i + 1, "else"))
+            if (literal)
                 continue;
+            if (open && at(v, i + 1, "else")) {
+                open = at(v, i + 2, "if") || at(v, i + 2, "if1");
+                continue;
+            }
             if (at(v, i + 1, ";") && (at(v, 0, "struct") || at(v, 0, "enum") || at(v, 0, "union") ||
                                       at(v, 1, "struct") || at(v, 1, "enum") || at(v, 1, "union")))
                 return i + 2;
@@ -167,6 +174,10 @@ bool Session::opens_angles(View v, size_t i, const Context &ctx) const {
         }
         return true;
     }
+    // Behind a type stands a method, and nobody compares one.
+    if (i > 2 && v[i - 2] == "::" && method_names.contains(word.text) &&
+        ends_type(v.first(i - 2), ctx))
+        return true;
     if (first && v[first - 1] == "#")
         return true;
     if (v[first] == "meta" && first + 1 < i)
@@ -179,9 +190,13 @@ bool Session::opens_angles(View v, size_t i, const Context &ctx) const {
            found->second.definitions.front().generic;
 }
 
+// Tell an array type from an access to an element.
 bool Session::array_suffix(View v, size_t i, const Context &ctx) const {
-    if (!i || !at(v, i, "["))
-        return false;
+    return at(v, i, "[") && ends_type(v.first(i), ctx);
+}
+
+bool Session::ends_type(View v, const Context &ctx) const {
+    auto i = v.size();
     while (i && v[i - 1] == "]")
         i = before_group(v, i, "[", "]");
     if (!i)
@@ -190,7 +205,13 @@ bool Session::array_suffix(View v, size_t i, const Context &ctx) const {
         return true;
     if (v[i - 1] == ")") {
         auto open = before_group(v, i, "(", ")");
-        return (open && v[open - 1] == "type_of") || (i > 1 && v[i - 2] == "*");
+        if (open && v[open - 1] == "type_of")
+            return true;
+        // Behind a name or a value the parentheses hold arguments.
+        if (open && (v[open - 1].kind == Kind::Name || v[open - 1] == ">" || v[open - 1] == ")" ||
+                     v[open - 1] == "]"))
+            return false;
+        return ends_type(v.first(i - 1).subspan(open + 1), ctx);
     }
     if (v[i - 1] == ">")
         i = before_group(v, i, "<", ">");
@@ -202,7 +223,7 @@ bool Session::array_suffix(View v, size_t i, const Context &ctx) const {
     if (word.kind != Kind::Name)
         return false;
     auto start = path_start(v, i);
-    if (start && (v[start - 1] == "." || v[start - 1] == "->"))
+    if (access(v, start))
         return false;
     if (start + 1 == i) {
         if (ctx.names.runtime(word.text))
@@ -210,6 +231,8 @@ bool Session::array_suffix(View v, size_t i, const Context &ctx) const {
         if (auto b = ctx.names.binding(word.text))
             return b->form == Binding::Form::Type;
     }
+    if (v[start] == "c" && start + 1 < i)
+        return workspace->foreign_type(ctx, word);
     auto ref = reference(ctx, v.subspan(start, i - start));
     if (auto g = groups.find(ref.key); g != groups.end() && !g->second.definitions.empty())
         return g->second.definitions.front().kind == "struct";

@@ -73,9 +73,10 @@ std::string Huc1ExpandResult::State::present(std::string text) const {
             continue;
         }
         auto value = it->second;
-        auto ns = value.rfind("::");
-        if (ns != value.npos && i >= ns + 2 &&
-            text.compare(i - ns - 2, ns + 2, value, 0, ns + 2) == 0)
+        // Arguments in angles can have paths of their own.
+        auto ns = value.rfind("::", value.find('<'));
+        // A module or type in front already says where the name belongs.
+        if (ns != value.npos && i >= 2 && text.compare(i - 2, 2, "::") == 0)
             value.erase(0, ns + 2);
         text.replace(i, end - i, value);
         i += value.size();

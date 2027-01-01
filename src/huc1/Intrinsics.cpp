@@ -156,7 +156,7 @@ size_t Session::operation(View v, Context &ctx, Tokens &out) {
                                 heap.emplace(object->allocation, object);
                                 allocated += n * size;
                                 return Value::pointer(
-                                    {Pointer::Kind::Object, object, 0, {}, 0, n * size, id});
+                                    Pointer{Pointer::Kind::Object, object, 0, {}, 0, n * size, id});
                             });
             else
                 intrinsic_names[key] = builtin(

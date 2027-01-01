@@ -139,3 +139,19 @@ fn main()->i32{return c::value-42;})";
     for (auto &file : std::filesystem::directory_iterator(dir.path))
         CHECK(file.path().filename().string().find(".tmp-") == std::string::npos);
 }
+
+// The word means the processor of this computer, for HUC code and for C code.
+TEST(driver_native_processor) {
+    test::Directory dir;
+    auto source = dir.path / "app.huc0";
+    std::ofstream(source) << R"(module app;
+extern "C" {static int twice(int n){return n*2;}}
+fn main()->i32{return c::twice(3)-6;}
+)";
+    auto out = dir.path / "out";
+    Invocation({"lower", source.string(), "--cpu", "native", "--out-dir", out.string()}).ok();
+    auto text = test::read(out / "app.ll");
+    CHECK(text.find("\"target-cpu\"=\"native\"") == text.npos);
+    Invocation wrong({"lower", source.string(), "--cpu", "abacus", "--out-dir", out.string()});
+    CHECK(wrong.status == 1 && wrong.err.str().find("abacus") != std::string::npos);
+}

@@ -21,6 +21,9 @@ Tokens material(Session &session, const Binding &b, const Token &where) {
         out.push_back(generated(where, "("));
         append(out, b.tokens);
         out.push_back(generated(where, ")"));
+        // The parentheses belong to the argument.
+        if (!b.tokens.empty())
+            out.front().origin = out.back().origin = b.tokens.front().origin;
         break;
     case Form::Family:
         session.diag.report(D::err_materialize, where.site, {b.type});
@@ -174,9 +177,11 @@ Binding Session::substitute(View v, Context &ctx) {
             if (!part.empty())
                 part[0].adjacent = false;
             for (auto &token : part) {
-                token.origin =
-                    sources.origins.add({t.site, token.origin ? token.origin : ctx.origin,
-                                         "substitution of " + n.text});
+                Origin from{t.site, token.origin ? token.origin : ctx.origin,
+                            "substitution of " + n.text};
+                if (b->form == Form::Capture && !token.origin)
+                    from.written = ctx.enclosing_request;
+                token.origin = sources.origins.add(std::move(from));
                 out.push_back(std::move(token));
             }
             code.needs_block |= b->form == Form::Block || b->needs_block;
@@ -229,11 +234,25 @@ Binding Session::fragment(View v, Context &ctx) {
         Binding result;
         Tokens ignored;
         auto consumed = resolve(v, ctx, ignored, &result);
-        if (!diag.stopped() && consumed != v.size())
-            diag.report(
-                D::err_builder_call, v[0].site,
-                {spelling(v.first(reference(ctx, v).offset + 1)),
-                 consumed ? "unexpected tokens follow the call" : "no such builder is visible"});
+        if (!diag.stopped() && consumed != v.size()) {
+            auto target = reference(ctx, v);
+            auto &registry = workspace->program.registry;
+            if (!consumed && !target.offset && at(v, 1, "::") && !groups.contains(target.key) &&
+                !registry.contains(target.key)) {
+                diag.report(D::err_module_hidden, v[0].site, {v[0].text});
+                return result;
+            }
+            auto known =
+                registry.find(inputs.modules[target.module].name + "::" + v[target.offset].text);
+            bool function =
+                known != registry.end() &&
+                workspace->program.symbols[known->second].kind == front::SymbolKind::Function;
+            diag.report(D::err_builder_call, v[0].site,
+                        {spelling(v.first(target.offset + 1)),
+                         consumed   ? "unexpected tokens follow the call"
+                         : function ? "it is a function, which takes no '#'"
+                                    : "no such builder is visible"});
+        }
         return result;
     }
     diag.report(D::err_insertion_type, v[0].site, {spelling(v)});

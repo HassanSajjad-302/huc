@@ -59,6 +59,7 @@ void complete_structure(front::Program &, syntax::DeclId, front::TypeId);
 
 std::string literal(const Binding &);
 std::string value_text(const Binding &);
+std::string value_word(const Binding &);
 
 struct Parameter {
     Token name;
@@ -93,7 +94,8 @@ struct Group {
 struct Operand {
     Tokens words;
     std::string type;
-    bool literal = false;
+    bool literal = false; // One literal without a suffix.
+    Tokens untyped;       // Only literals decide its type, so a context still can.
     Bound supplied;
     front::TypeId identity;
     bool code_input = false;
@@ -117,6 +119,7 @@ struct Reference {
     size_t offset = 0;
     std::string key;
     bool writable = false;
+    bool supplied = false; // The family came in as an argument.
 };
 std::string compact(View);
 std::string canonical(std::string);
@@ -146,7 +149,10 @@ class Session {
     Bound fallback(Module &, const Token &);
     std::vector<CompilerFrame> frames;
     uint32_t next_frame = 0;
-    uint64_t sequence = 0, evaluations = 0;
+    uint64_t sequence = 0;
+    // A prepared body can serve the next call too, unless it used a
+    // compile-time variable. That can have another value by then.
+    uint64_t variable_uses = 0;
     ModuleId state_owner;
     std::map<front::TypeId, std::shared_ptr<const ValueLayout>> layouts;
     std::shared_ptr<const ValueLayout> layout(front::TypeId);
@@ -194,7 +200,12 @@ class Session {
         Tokens header;
         Context context;
         Token request;
+        const std::string *key = nullptr;
+        bool printed = false; // A retained call asked for the program's own version.
     };
+    std::string program_name(const Pending &) const;
+    std::string program_function(front::SymbolId, const Token &site, std::string reason);
+    Tokens described(View) const;
     Tokens function_header(const Definition &, const Instance &, Context &, View receiver);
     void rebind(Pending &, const Definition &, const Definition &);
     struct SelectedRecord {
@@ -222,6 +233,9 @@ class Session {
     std::deque<std::variant<Pending, uint32_t>> queue;
     std::map<front::SymbolId, Pending> deferred;
     std::map<front::SymbolId, const mir::Body *> pure;
+    // A prepared body serves many calls. These are the requests that led
+    // to its preparation, and so belong only to the first call.
+    std::set<OriginId> first_requests;
     const mir::Body *prepare_call(front::SymbolId, Span);
     unsigned compiler_depth = 0;
     unsigned activation = 0;
@@ -248,6 +262,7 @@ class Session {
     bool publishing = false;
     void publish_after();
     void drain();
+    void locate(Tokens &, OriginId request, bool compiler);
     std::map<std::string, std::string> &display_names = state.display_names;
     std::map<front::SymbolId, Bound> compiler_storage;
     std::map<front::SymbolId, std::pair<ModuleId, std::vector<Bound>>> cleanups;
@@ -257,9 +272,11 @@ class Session {
     void cleanup_state(Module &);
     Heap heap;
     uint64_t next_allocation = 0, allocated = 0;
+    uint64_t inherited = 0; // Up to this number, another state can hold the allocation.
     uint64_t next_object = 0;
     std::map<uint64_t, std::weak_ptr<Binding>> roots;
     void merge(const Bindings &, const Heap &);
+    void discard(std::span<const std::shared_ptr<interp::Object>> replaced);
     void check_heap(Span, const interp::Value *held = nullptr, bool complete = false);
     std::map<front::SymbolId, interp::Intrinsic> operations;
     std::map<std::string, std::string> intrinsic_names;
@@ -277,6 +294,8 @@ class Session {
     void enter(CompilerFrame::Kind, std::string, Span, Span definition = {}, OriginId origin = {},
                const std::vector<Bound> &bindings = {});
     std::vector<Bound> visible_values(const Context &) const;
+    void explain_origin(Diagnostic &, OriginId) const;
+    void unclosed(std::string construct, Span site, View, size_t open);
     void leave(Span);
     StageSymbolId declare(StageSymbol::Kind, const Token &, std::string type = {});
     Bound find(Context &, View, size_t &count);
@@ -294,6 +313,7 @@ class Session {
     void block(View, Context &, Tokens &, bool outer = false);
     void record(View, Context &, Tokens &, size_t);
     void rewrite(View, Context &, Tokens &);
+    void name_values(Binding &);
     Binding evaluate(View, Context &, std::string type = {}, bool statement = false,
                      bool retain = false, View pattern = {});
     Tokens infer_pattern(View pattern, View words, Context &);
@@ -302,10 +322,13 @@ class Session {
     void index(Module &);
     bool define(View, Context &, size_t head, Tokens &);
     void specialize_item(View, Context &, Tokens &);
-    bool owns(const Definition &);
+    void settle_pattern(Definition &, const Definition &primary, const Context &);
+    bool owns(const Definition &) const;
     Reference reference(const Context &, View) const;
+    bool visible(const Definition &, const Context &, const Token &name);
     bool opens_angles(View, size_t, const Context &) const;
     bool array_suffix(View, size_t, const Context &) const;
+    bool ends_type(View, const Context &) const;
     Token integer_argument(View, Context &, std::string attribute = {});
     std::vector<View> expressions(View, const Context &) const;
     size_t end_unary(View, const Context &) const;
@@ -313,10 +336,11 @@ class Session {
                    const Reference *member = nullptr, BuilderCall *nested = nullptr);
     size_t method(View, Context &, Tokens &);
     front::TypeId local_type(Context &, const std::string &, Span);
-    front::TypeId infer(View, Context &);
-    front::TypeId probe(View, Context &);
+    front::TypeId infer(View, Context &, bool *writable = nullptr);
+    front::TypeId probe(View, Context &, bool *writable = nullptr);
     std::string type(View, Context &);
     Binding argument(View, Context &, std::string expected = {});
+    std::string binder_type(const Parameter &, Context &);
     std::vector<Operand> operands(View, Context &, const Definition *builder, bool delayed);
     Tokens nested_call(View, Context &);
     std::vector<Binding> arguments(View, Context &, const Definition &);

@@ -119,9 +119,13 @@ pub struct Vector<T: auto> {
     }
 
     fn clear(&mut self) -> void {
-        while (self.length != 0) {
-            self.length -= 1;
-            drop_at(self.slots + self.length);
+        if1 (is_basic<T>()) {
+            self.length = 0;
+        } else {
+            while (self.length != 0) {
+                self.length -= 1;
+                drop_at(self.slots + self.length);
+            }
         }
     }
 

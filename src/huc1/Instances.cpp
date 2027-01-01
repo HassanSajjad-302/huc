@@ -22,7 +22,7 @@ std::string describe(const Binding &b) {
         repr += hex[byte & 15];
     }
     for (auto &[at, pointer] : b.read().pointers)
-        repr += "," + std::to_string(at) + "=" + pointer.text;
+        repr += "," + std::to_string(at) + "=" + pointer->text;
     return repr + "}";
 }
 std::string list_text(const std::vector<Binding> &args) {
@@ -63,6 +63,10 @@ Tokens forward_signature(View header) {
     }
     return out;
 }
+constexpr std::string_view compiler_key = "#compiler";
+std::string instance_name(const Definition &def, std::string_view key) {
+    return "__huc_" + def.name.text + "_" + foreign::Session::digest(key).substr(0, 16);
+}
 std::vector<std::string> destination_types(std::string_view s) {
     auto end = s.rfind(")->");
     if (end == s.npos || !s.starts_with("fn("))
@@ -76,10 +80,60 @@ std::string pointer(std::string t, bool writable) {
 }
 } // namespace
 
+// A function has one semantic target but the printed program and an
+// evaluation need different bodies. Naming a specialization in the
+// compiler alone must not enqueue its program body.
+std::string Session::program_function(front::SymbolId id, const Token &site, std::string reason) {
+    auto &task = deferred.at(id);
+    if (!task.printed) {
+        auto &def = *task.source;
+        auto &selected = instances.at(workspace->program.symbols[id].name);
+        Context printed = task.context;
+        printed.compiler_body = false;
+        printed.destination = selected.signature();
+        printed.origin = sources.origins.add({site.site, site.origin, reason + def.name.text});
+        if (auto it = state.specializations.find(task.context.origin);
+            it != state.specializations.end())
+            state.specializations[printed.origin] = it->second;
+        std::vector<Operand> no_args;
+        Tokens name;
+        instantiate(def, printed, selected.arguments, no_args, false, name, site);
+        task.printed = true;
+    }
+    return program_name(task);
+}
+
+std::string Session::program_name(const Pending &task) const {
+    std::string_view key = *task.key;
+    return instance_name(*task.source, key.substr(0, key.size() - compiler_key.size()));
+}
+
+// A description shows the names of the program, but asks for no body.
+Tokens Session::described(View v) const {
+    Tokens out(v.begin(), v.end());
+    for (auto &t : out)
+        if (t.callee)
+            t.rename(program_name(deferred.at(t.callee)));
+    return out;
+}
+
+// A family of another module must be imported and public. A method has the
+// access of its type, and then the name is the one of the type.
+bool Session::visible(const Definition &family, const Context &ctx, const Token &name) {
+    auto &owner = inputs.modules[family.module];
+    if (owner.id == ctx.source())
+        return true;
+    if (!inputs.modules[ctx.source()].visible.contains(owner.name))
+        diag.report(D::err_module_hidden, name.site, {owner.name});
+    else if (!(family.owner.empty() ? family.published : owner.declarations.at(family.owner)))
+        diag.report(D::err_private_name, name.site, {name.text, owner.name});
+    return !diag.stopped();
+}
+
 size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
                         const Reference *member, BuilderCall *nested) {
     bool builder = fragment || nested;
-    if (v.empty() || (!member && ctx.names.runtime(v[0].text)))
+    if (v.empty() || (!member && ctx.local_at(v)))
         return 0;
     auto &caller = inputs.modules[ctx.source()];
     if (!member && v.front() == "std" && at(v, 1, "::") && caller.name != "std" &&
@@ -97,16 +151,12 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
     auto token = v[ref.offset];
     if (!token.origin)
         token.origin = ctx.origin;
-    if (!member && ref.module != ctx.source()) {
-        if (!caller.visible.contains(m.name)) {
-            diag.report(D::err_module_hidden, token.site, {m.name});
+    // The requester of a family has already found it by name.
+    if (!member && !ref.supplied && ref.module != ctx.source()) {
+        if (!visible(primary, ctx, primary.owner.empty() ? token : v[ref.offset - 2]))
             return 1;
-        }
-        if (!primary.published) {
-            diag.report(D::err_private_name, token.site, {token.text, m.name});
-            return 1;
-        }
-        if (!builder && !caller.visible.at(m.name) && !ctx.evaluating && !ctx.compiler_body) {
+        if (!builder && !caller.visible.at(m.name) && !ctx.evaluating && !ctx.compiler_body &&
+            !ctx.operand) {
             diag.report(D::err_phase_import, token.site, {m.name, "program code"});
             return 1;
         }
@@ -213,7 +263,9 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         body.origin =
             sources.origins.add({token.site, token.origin, "request for " + primary.name.text});
         body.names = LocalScope(primary.enclosing);
-        body.compiler_body = ctx.compiler_body || ctx.evaluating || ctx.type_query;
+        // The checked signature is enough to capture a call.
+        bool waits = ctx.operand && !ctx.evaluating && !ctx.type_query && primary.kind == "fn";
+        body.compiler_body = ctx.compiler_body || ctx.evaluating || ctx.type_query || waits;
         body.destination = ctx.destination;
         if (!deduce(primary, written, actual, call, body, token.site) || diag.stopped())
             return i;
@@ -228,7 +280,7 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
             body.allow_modules = false;
         }
         if (selected->forward && body.compiler_body && selected->kind != "struct" &&
-            !ctx.type_query) {
+            !ctx.type_query && !waits) {
             diag.report(D::err_generic_definition, token.site,
                         {primary.name.text, primary.name.text + list_text(written)});
             return i;
@@ -270,6 +322,8 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
         instantiate(*selected, body, written, actual, call, out, token);
         if (diag.stopped() || out.size() == pos)
             return i;
+        if (waits)
+            out[pos].callee = workspace->program.registry.at(m.name + "::" + out[pos].text);
         if (!member && !primary.owner.empty())
             out[pos].text = primary.owner + "::" + out[pos].text;
         if (!member && ctx.module != ref.module)
@@ -287,6 +341,25 @@ size_t Session::resolve(View v, Context &ctx, Tokens &out, Binding *fragment,
     return i;
 }
 
+// A body inside another request or insertion already has the path from
+// there. It decides which C types are complete, so it stays the parent.
+// This request comes first in a message, and its own path last. A compiler
+// body can serve many calls, and the request is only the first of them.
+void Session::locate(Tokens &tokens, OriginId request, bool compiler) {
+    std::map<OriginId, OriginId> paths;
+    for (auto &t : tokens) {
+        auto &path = paths[t.origin];
+        if (!path) {
+            auto own = sources.origins[request];
+            own.alternatives.push_back(std::exchange(own.parent, t.origin));
+            path = t.origin ? sources.origins.add(std::move(own)) : request;
+            if (compiler)
+                first_requests.insert(path);
+        }
+        t.origin = path;
+    }
+}
+
 void Session::instantiate(const Definition &def, Context &ctx, const std::vector<Binding> &args,
                           std::vector<Operand> &actual, bool call, Tokens &out, const Token &site) {
     auto &m = inputs.modules[def.module];
@@ -297,9 +370,9 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
                       (def.concrete.empty() ? def.name.text : def.concrete) + list_text(args);
     for (auto &arg : args)
         for (auto &[offset, ptr] : arg.read().pointers) {
-            if (ptr.kind != interp::Pointer::Kind::Function || !ptr.function)
+            if (ptr->kind != interp::Pointer::Kind::Function || !ptr->function)
                 continue;
-            auto c = workspace->program.symbols[ptr.function].foreign;
+            auto c = workspace->program.symbols[ptr->function].foreign;
             if (c)
                 key += "/" + workspace->foreign_identity(c);
         }
@@ -384,8 +457,8 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
     inst.family = m.name + "::" + def.name.text;
     inst.arguments = args;
     if (compiler)
-        key += "#compiler";
-    inst.name = "__huc_" + def.name.text + "_" + foreign::Session::digest(key).substr(0, 16);
+        key += compiler_key;
+    inst.name = instance_name(def, key);
     ctx.definition = def.position;
     workspace->request_view(ctx, inst.name, args, site.site);
     if (diag.stopped())
@@ -451,7 +524,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
     auto shown = def.generic ? describe_arguments(m.id, args) : "";
     display_names[inst.name] = m.name + "::" + def.name.text + shown;
     instances[inst.name] = inst;
-    instance_keys[key] = inst.name;
+    auto &saved = *instance_keys.emplace(key, inst.name).first;
     if (def.kind == "struct") {
         select_record(def, inst, ctx);
         return;
@@ -470,7 +543,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
     if (compiler && def.kind == "fn") {
         // A compiler call needs a checked signature now, but the body is
         // prepared only when control actually reaches it in the interpreter.
-        Pending task{&def, concrete, body, site};
+        Pending task{&def, concrete, body, site, &saved.first};
         concrete.push_back(generated(concrete.back(), ";"));
         auto id = workspace->compiler(def.module, forward_signature(concrete), true);
         if (id)
@@ -488,9 +561,7 @@ void Session::instantiate(const Definition &def, Context &ctx, const std::vector
         return;
     }
     append(concrete, def.body);
-    for (auto &t : concrete)
-        if (!t.origin)
-            t.origin = ctx.origin;
+    locate(concrete, ctx.origin, compiler);
     in_definition(def.author, [&] {
         Tokens prepared;
         body.defer_methods = true;
@@ -560,7 +631,7 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
     }
     ++compiler_depth;
     auto unwind = llvm::scope_exit([&] { --compiler_depth; });
-    auto prepared_at = evaluations;
+    auto used = variable_uses;
     auto finish = [&](front::SymbolId fn, Context &ctx, View recipe) -> const mir::Body * {
         if (!fn || diag.stopped())
             return nullptr;
@@ -569,15 +640,18 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
             for (auto &b : *ctx.on_return)
                 arguments_of[fn].push_back(b);
         }
-        if (!ctx.on_return->empty())
+        bool once = !ctx.on_return->empty();
+        if (once)
             cleanups[fn] = {ctx.module, std::move(*ctx.on_return)};
         auto body = workspace->function(fn);
+        // New compile-time variables belong to one call. Inserted code is the
+        // same for every call, unless a builder has used such a variable.
+        bool own = once || std::any_of(recipe.begin(), recipe.end(), [&](auto &t) {
+                       return t == "$" || t == "let1" || (request.observe && t == "#");
+                   });
         // A compiler object belongs to the active module view. A body
         // that names one must bind it again on the next invocation.
-        auto phase = std::any_of(recipe.begin(), recipe.end(), [](auto &t) {
-            return t.kind == Kind::Phase || t == "@" || t == "#" || t == "$";
-        });
-        if (body && !phase && evaluations == prepared_at &&
+        if (body && !own && variable_uses == used &&
             std::none_of(body->bindings.begin(), body->bindings.end(),
                          [&](auto &entry) { return compiler_storage.contains(entry.first); }))
             pure[id] = body;
@@ -590,6 +664,7 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
         ctx.on_return = std::make_shared<std::vector<Bound>>();
         ctx.origin =
             sources.origins.add({workspace->location(call).source, ctx.origin, "compiler call"});
+        first_requests.insert(ctx.origin);
         auto &site = recipe.source[recipe.head];
         Tokens words;
         if (!ctx.owner.empty())
@@ -606,6 +681,7 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
     auto &task = f->second;
     auto &decl = *task.source;
     Context ctx = task.context;
+    first_requests.insert(ctx.origin);
     ctx.on_return = std::make_shared<std::vector<Bound>>();
     auto tokens = task.header;
     auto &signature = workspace->program.symbols[id];
@@ -649,9 +725,7 @@ void Session::drain() {
         }
         Tokens tokens = std::move(task.header);
         append(tokens, def.body);
-        for (auto &t : tokens)
-            if (!t.origin)
-                t.origin = task.context.origin;
+        locate(tokens, task.context.origin, false);
         task.context.visibility = def.order;
         in_definition(def.author, [&] {
             Tokens body;

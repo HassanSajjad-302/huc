@@ -32,6 +32,9 @@ struct Origin {
     std::string description;
     std::vector<OriginId> alternatives; // Additional paths from an insertion or shared declaration.
     std::optional<uint32_t> iteration;  // Zero-based round of a source loop.
+    // A builder argument was written by the caller. It keeps the C context
+    // there, which is empty outside generated code.
+    std::optional<OriginId> written;
 };
 
 struct LineColumn {

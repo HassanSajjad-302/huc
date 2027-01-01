@@ -22,9 +22,12 @@ void absorb(State &state, const Diagnostics &from) {
         if (result.id != D::err_user)
             for (auto &a : result.arguments)
                 a.value = state.present(a.value);
-        for (auto &note : result.notes)
+        result.detail = state.present(std::move(result.detail));
+        for (auto &note : result.notes) {
             for (auto &a : note.arguments)
                 a.value = state.present(a.value);
+            note.detail = state.present(std::move(note.detail));
+        }
         transfer(diag, std::move(result));
         if (diag.stopped())
             break;

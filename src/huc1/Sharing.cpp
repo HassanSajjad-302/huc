@@ -85,16 +85,16 @@ bool Session::shared(View v, const Context &ctx) {
         }
         key += signature + ")";
     }
-    if (word == "fn" || word == "fn1" || word == "struct" || word == "union") {
+    if (word == "fn" || word == "fn1" || word == "struct" || word == "union")
         if (v.back() == ";" && !at(v, v.size() - 2, "}"))
             key += "#forward";
-        if (at(v, head + 1, "<")) {
-            auto end = matching(v, head + 1);
-            if (at(v, end + 1, "<")) {
-                auto stop = matching(v, end + 1);
-                if (stop < v.size())
-                    key += compact(v.subspan(end + 1, stop - end));
-            }
+    // Each specialization of a family is a declaration of its own.
+    if (at(v, head + 1, "<")) {
+        auto end = matching(v, head + 1);
+        if (at(v, end + 1, "<")) {
+            auto stop = matching(v, end + 1);
+            if (stop < v.size())
+                key += compact(v.subspan(end + 1, stop - end));
         }
     }
     auto [it, fresh] = generated_items.try_emplace(key);
@@ -154,7 +154,7 @@ bool Session::shared(View v, const Context &ctx) {
 }
 
 bool Session::pending_name(View v, const Context &ctx) {
-    if (v.empty() || ctx.names.runtime(v.front().text))
+    if (v.empty() || ctx.local_at(v))
         return false;
     auto ref = reference(ctx, v);
     auto &name = v[ref.offset];

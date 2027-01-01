@@ -11,11 +11,113 @@ bool unsized(View v) {
     return v.size() == 1 && (v[0].kind == Kind::Integer || v[0].kind == Kind::Float) &&
            syntax::parse_number(v[0].text).suffix.empty();
 }
+// The part of an expression that decides its type, if that part is made of
+// literals only. Conditions and shift counts have types of their own, so a
+// literal stands for a variable one.
+Tokens typeless(View v) {
+    auto join = [](Tokens left, View op, const Tokens &right) {
+        if (left.empty() || right.empty())
+            return Tokens{};
+        append(left, op);
+        append(left, right);
+        return left;
+    };
+    auto group = [](const Token &site, const Tokens &inner) {
+        if (inner.empty())
+            return Tokens{};
+        Tokens out{generated(site, "(")};
+        append(out, inner);
+        out.push_back(generated(site, ")"));
+        return out;
+    };
+    if (v.empty())
+        return {};
+    if (v.size() == 1)
+        return unsized(v) ? Tokens{v[0]} : Tokens{};
+    // The operator that runs last splits the expression. Equal ones group to
+    // the left, and ?: to the right.
+    size_t split = v.size(), colon = v.size();
+    int lowest = 100, shift = syntax::precedence("<<");
+    for (size_t i = 0, open = 0; i < v.size(); ++i) {
+        auto &t = v[i];
+        if (t == "(" || t == "[") {
+            i = matching(v, i);
+            if (i >= v.size())
+                return {};
+            continue;
+        }
+        if (t == "?") {
+            if (!open++ && colon == v.size())
+                split = i;
+            continue;
+        }
+        if (t == ":" && open) {
+            if (!--open && colon == v.size())
+                colon = i;
+            continue;
+        }
+        bool prefix = !i || syntax::precedence(v[i - 1].text) || v[i - 1] == "~" ||
+                      v[i - 1] == "!" || v[i - 1] == "old";
+        auto level = prefix ? 0 : syntax::precedence(t.text);
+        // Two angle brackets without a space are a shift.
+        bool pair = (t == "<" || t == ">") && at(v, i + 1, t.text) && v[i + 1].adjacent;
+        if (pair)
+            level = shift;
+        if (level && colon == v.size() && !open && level <= lowest) {
+            lowest = level;
+            split = i;
+        }
+        i += pair;
+    }
+    if (colon < v.size()) {
+        auto yes = typeless(v.subspan(split + 1, colon - split - 1));
+        auto arms = join(std::move(yes), v.subspan(colon, 1), typeless(v.subspan(colon + 1)));
+        Tokens always{generated(v[0], "true", Kind::Keyword)};
+        return group(v[0], join(std::move(always), v.subspan(split, 1), arms));
+    }
+    if (split < v.size()) {
+        auto &op = v[split];
+        auto left = typeless(v.first(split));
+        if (lowest == shift) {
+            auto count = typeless(v.subspan(split + 2));
+            if (count.empty())
+                count.push_back(generated(op, "0", Kind::Integer));
+            return group(op, join(std::move(left), v.subspan(split, 2), count));
+        }
+        // Comparisons and logical operators give a bool.
+        if (lowest < 5 || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" ||
+            op == ">=")
+            return {};
+        return group(op,
+                     join(std::move(left), v.subspan(split, 1), typeless(v.subspan(split + 1))));
+    }
+    if (v[0] == "old")
+        return typeless(v.subspan(1));
+    if (v[0] == "-" || v[0] == "+" || v[0] == "~") {
+        auto inner = typeless(v.subspan(1));
+        if (!inner.empty())
+            inner.insert(inner.begin(), v[0]);
+        return inner;
+    }
+    return v[0] == "(" && matching(v, 0) + 1 == v.size() ? typeless(v.subspan(1, v.size() - 2))
+                                                         : Tokens{};
+}
+// Such an expression can be ranked against any parameter, and takes the type
+// that the other operands give: `yes ? 0.0 : 0.2` beside an f32. Empty for an
+// expression with a type of its own.
+Tokens untyped(View v) {
+    bool literal = false, choice = false;
+    for (size_t i = 0; i < v.size(); ++i) {
+        literal |= unsized(v.subspan(i, 1));
+        choice |= v[i] == "?";
+    }
+    return literal && (choice || v[0].kind != Kind::Name) ? typeless(v) : Tokens{};
+}
 } // namespace
 // A type question is answered by the shared checker. Give it a private
 // scope with the current concrete parameter types. Nothing runs and an
 // inspected expression can never consume one of the caller's objects.
-front::TypeId Session::probe(View words, Context &ctx) {
+front::TypeId Session::probe(View words, Context &ctx, bool *writable) {
     if (words.empty() || diag.stopped())
         return {};
     Text text;
@@ -26,22 +128,30 @@ front::TypeId Session::probe(View words, Context &ctx) {
     auto site = span(words);
     text.append("(", site);
     bool first = true;
+    std::string self = "__huc_self";
     std::set<std::string> used;
-    for (auto &word : words) {
-        auto &n = word.text;
-        auto local = ctx.names.runtime(n);
+    for (size_t i = 0; i < words.size(); ++i) {
+        auto &n = words[i].text;
+        auto local = ctx.local_at(words, i);
         if (!local || !used.insert(n).second)
             continue;
         auto id = local_type(ctx, n, site);
         auto t = id ? workspace->spell(ctx.module, id, site) : local->written;
         if (t.empty() || t.find("auto") != t.npos)
             continue;
-        auto name = n == "self" ? "__huc_self" : n;
+        auto name = n == "self" ? self : n;
         auto source = local->site ? local->site : site;
         if (!first)
             text.append(",", source);
-        text.append((local->writable ? "mut " + name : name) + ": " + t, source);
         first = false;
+        std::string access = local->writable ? "mut " : "";
+        if (id && workspace->program.types[id].abstract) {
+            // Nobody can pass an abstract structure. Its methods borrow it,
+            // and so does this function.
+            text.append(name + ": " + access + t + "*", source);
+            self = "(*" + name + ")";
+        } else
+            text.append(access + name + ": " + t, source);
     }
     text.append(") -> void { let [noinit] mut __huc_type: type_of(", site);
     // A sole call operand may begin with old. The operand of type_of
@@ -50,7 +160,7 @@ front::TypeId Session::probe(View words, Context &ctx) {
     if (old)
         text.append("(", site);
     for (auto &token : words) {
-        auto t = token == "self" ? token.spell("__huc_self") : token;
+        auto t = token == "self" ? token.spell(self) : token;
         text.append(View(&t, 1));
     }
     if (old)
@@ -62,8 +172,9 @@ front::TypeId Session::probe(View words, Context &ctx) {
     auto &p = workspace->program;
     auto &decl = p.definition(id);
     auto &last = p.tree.statements[p.tree.statements[decl.body].statements.back()];
-    auto t = p.symbols[p.bindings.at(last.binding.index)].type;
-    return t;
+    if (writable)
+        *writable = p.expr(p.tree.types[p.tree.decls[last.binding].type].queried).writable;
+    return p.symbols[p.bindings.at(last.binding.index)].type;
 }
 
 front::TypeId Session::local_type(Context &ctx, const std::string &name, Span site) {
@@ -79,8 +190,9 @@ front::TypeId Session::local_type(Context &ctx, const std::string &name, Span si
 }
 
 // Keep the checked identity across operand capture, deduction and type_of.
-// A printable name belongs to a particular destination module.
-front::TypeId Session::infer(View v, Context &ctx) {
+// A printable name belongs to a particular destination module. On request
+// also tell whether the operand is a place that the program may write.
+front::TypeId Session::infer(View v, Context &ctx, bool *writable) {
     using front::bool_type;
     using front::Builtin;
     using front::char_type;
@@ -102,8 +214,11 @@ front::TypeId Session::infer(View v, Context &ctx) {
             return p.types.pointer(char_type, false);
         if (first.kind == Kind::Character)
             return char_type;
-        if (ctx.names.runtime(first.text))
+        if (auto local = ctx.names.runtime(first.text)) {
+            if (writable)
+                *writable = local->writable;
             return local_type(ctx, first.text, first.site);
+        }
         if (auto bound = ctx.names.binding(first.text)) {
             auto &b = *bound;
             if (b.identity)
@@ -145,7 +260,7 @@ front::TypeId Session::infer(View v, Context &ctx) {
         if (id)
             return p.types.pointer(id, ctx.names.runtime(v[1].text)->writable);
     }
-    return probe(v, ctx);
+    return probe(v, ctx, writable);
 }
 
 void Session::remember(View v, Context &ctx) {
@@ -206,31 +321,35 @@ Binding Session::argument(View v, Context &ctx, std::string expected) {
             bound && (expected.empty() || expected == "auto" || bound->form == Binding::Form::Type))
             return *bound;
     }
-    auto &first = v.front();
+    // A type can begin with parentheses, as in (mut T*)*.
+    auto head = v;
+    while (head.size() > 1 && head[0] == "(")
+        head = head.subspan(1);
+    auto &first = head.front();
     if (at(v, 0, "meta") && at(v, 1, "::") && v.size() > 2) {
         diag.report(D::err_builder_storage, first.site,
                     {"meta::" + v[2].text, "an angle argument"});
         return {};
     }
-    auto ref = reference(ctx, v);
+    auto ref = reference(ctx, head);
     bool auto_kind = expected.empty() || expected == "auto";
     auto group = groups.find(ref.key);
-    bool function = group != groups.end() && !group->second.definitions.empty() &&
-                    (group->second.definitions.front().kind == "fn" ||
-                     group->second.definitions.front().kind == "method");
     auto &p = workspace->program;
-    bool value = function || (first != "c" && at(v, ref.offset + 1, "::"));
-    if (first == "c" && at(v, 1, "::") && v.size() > 2)
-        value = !workspace->foreign_type(ctx, v[2]);
+    bool value = first != "c" && at(head, ref.offset + 1, "::");
+    if (group != groups.end() && !group->second.definitions.empty() &&
+        group->second.definitions.front().kind != "struct")
+        value = true;
+    if (first == "c" && at(head, 1, "::") && head.size() > 2)
+        value = !workspace->foreign_type(ctx, head[2]);
     if (auto it = p.registry.find(ref.key);
         it != p.registry.end() && !p.symbols[it->second].is_type())
         value = true;
     if (auto_kind && !value &&
         (first.kind == Kind::Builtin || first == "type_of" || first == "mut" || first == "fn" ||
-         (first.kind == Kind::Name && !at(v, ref.offset + 1, "(") &&
+         (first.kind == Kind::Name && !at(head, ref.offset + 1, "(") &&
           (v.back() == "*" || v.back() == "]" || v.back() == ">" ||
-           inputs.modules[ref.module].declarations.contains(v[ref.offset].text) || at(v, 1, "::") ||
-           instances.contains(first.text))))) {
+           inputs.modules[ref.module].declarations.contains(head[ref.offset].text) ||
+           at(head, 1, "::") || instances.contains(first.text))))) {
         auto t = type(v, ctx);
         Binding value{Binding::Form::Type};
         value.site = span(v);
@@ -249,6 +368,14 @@ Binding Session::argument(View v, Context &ctx, std::string expected) {
     return result;
 }
 
+// The type that a binder gives to a value, or 'auto'.
+std::string Session::binder_type(const Parameter &binder, Context &ctx) {
+    auto declared =
+        View(binder.type.begin(), std::find(binder.type.begin(), binder.type.end(), "="));
+    auto text = compact(declared);
+    return text == "auto" || text == "meta::Args" ? "auto" : type(declared, ctx);
+}
+
 std::vector<Binding> Session::arguments(View v, Context &ctx, const Definition &def) {
     std::vector<Binding> out;
     Context hints{def.module};
@@ -265,15 +392,8 @@ std::vector<Binding> Session::arguments(View v, Context &ctx, const Definition &
             }
         }
         std::string hint;
-        if (out.size() < def.binders.size()) {
-            auto &binder = def.binders[out.size()];
-            auto pos = std::find(binder.type.begin(), binder.type.end(), "=");
-            hint = compact(View(binder.type.begin(), pos));
-            if (hint == "meta::Args")
-                hint.clear();
-            else if (hint != "auto")
-                hint = type(View(binder.type.begin(), pos), hints);
-        }
+        if (out.size() < def.binders.size())
+            hint = binder_type(def.binders[out.size()], hints);
         out.push_back(argument(entry, ctx, hint));
         if (out.size() <= def.binders.size()) {
             auto b = std::make_shared<Binding>(out.back());
@@ -301,7 +421,7 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                         diag.report(D::err_list_use, part[0].site, {part[0].text, "a value list"});
                         break;
                     }
-                    out.push_back({item.tokens, item.type, false, {}, item.identity});
+                    out.push_back({item.tokens, item.type, false, {}, {}, item.identity});
                 }
                 continue;
             }
@@ -376,6 +496,7 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
             sub.compiler_body = false;
             sub.ports = nullptr;
             sub.evaluating = false;
+            sub.operand = true;
         }
         rewrite(part, sub, a.words);
         if (diag.stopped())
@@ -386,10 +507,12 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                 if (i &&
                     (a.words[i - 1] == "." || a.words[i - 1] == "->" || a.words[i - 1] == "::"))
                     continue;
-                if (auto local = ctx.names.runtime(t.text))
+                if (auto local = ctx.local_at(a.words, i))
                     t.bound = local->site;
             }
         a.literal = unsized(a.words);
+        if (!builder)
+            a.untyped = untyped(a.words);
         a.identity = infer(a.words, ctx);
         if (a.identity)
             a.type = workspace->spell(ctx.module, a.identity, span(a.words));

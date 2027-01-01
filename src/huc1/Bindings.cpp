@@ -36,9 +36,6 @@ Binding Session::select(const Binding &list, View index, Context &ctx) {
     return list.entries[i];
 }
 
-// A function value has one semantic target but the printed program
-// and an evaluation need different bodies. Naming a specialization in
-// the compiler alone must not enqueue its program body.
 std::string Session::materialize(const Binding &b, Context &ctx, const Token &site) {
     auto pointer = b.read().address();
     auto &p = workspace->program;
@@ -75,20 +72,11 @@ std::string Session::materialize(const Binding &b, Context &ctx, const Token &si
     auto pending = deferred.find(ref->second);
     if (pending == deferred.end())
         return callback(literal(b));
-    auto &task = pending->second;
-    auto &def = *task.source;
-    auto &selected = instances.at(p.symbols[ref->second].name);
-    Context printed = task.context;
-    printed.compiler_body = false;
-    printed.destination = selected.signature();
-    printed.origin =
-        sources.origins.add({site.site, site.origin, "function value of " + def.name.text});
-    std::vector<Operand> no_args;
-    Tokens name;
-    instantiate(def, printed, selected.arguments, no_args, false, name, site);
-    if (diag.stopped() || name.empty())
+    auto name = program_function(ref->second, site, "function value of ");
+    if (diag.stopped())
         return {};
-    return callback(qualifier(inputs.modules[def.module].name) + "::" + name.front().text);
+    auto &owner = inputs.modules[pending->second.source->module];
+    return callback(qualifier(owner.name) + "::" + name);
 }
 
 size_t Session::expand_binding(View v, Context &ctx, Tokens &out, Bound value, size_t count) {

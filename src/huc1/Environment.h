@@ -115,14 +115,23 @@ struct Context {
     bool saved_body = false;
     bool selecting_variable = false;
     bool type_query = false;
+    bool arms = false; // Directly inside a switch.
     std::string integer_context;
     std::set<StageSymbolId> forbidden_captures;
     bool capturing = false;
     bool capture_values = false;
+    bool operand = false; // Of a builder. The receiving body decides who runs it.
     bool allow_modules = true;
     std::shared_ptr<std::vector<Bound>> on_return;
     OriginId origin;
     unsigned depth = 0;
+
+    // In front of :: stands a module or a type, also beside a local with
+    // the same name.
+    const Local *local_at(View v, size_t i = 0) const {
+        bool path = i + 1 < v.size() && v[i + 1] == "::";
+        return path ? nullptr : names.runtime(v[i].text);
+    }
 };
 
 } // namespace huc::stage

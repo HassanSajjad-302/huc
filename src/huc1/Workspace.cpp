@@ -125,7 +125,7 @@ void Workspace::report(const Diagnostics &reported) {
             args = {builder->name, "control can reach the end without returning meta::Code"};
         }
         auto &out = session.diag.report(code, site.source, std::move(args));
-        out.detail = diag.detail;
+        out.detail = session.state.present(diag.detail);
         out.notes = diag.notes;
         for (auto &note : out.notes) {
             note.span = location(note.span).source;
@@ -140,7 +140,21 @@ void Workspace::report(const Diagnostics &reported) {
         }
         if (builder)
             out.note(D::note_insertion, builder->call, {builder->name});
-        for (auto id : session.sources.trace(site.origin)) {
+        auto path = session.sources.trace(site.origin);
+        // The notes of a compiler call already name the calls that led to
+        // the error. The path of a body that serves many calls goes back to
+        // the first one. Go on from the outermost call instead.
+        auto outer = std::find_if(diag.notes.rbegin(), diag.notes.rend(),
+                                  [](auto &note) { return note.id == D::note_evaluation; });
+        if (outer != diag.notes.rend()) {
+            path.erase(std::find_if(path.begin(), path.end(),
+                                    [&](auto id) { return session.first_requests.contains(id); }),
+                       path.end());
+            for (auto id : session.sources.trace(location(outer->span).origin))
+                if (std::find(path.begin(), path.end(), id) == path.end())
+                    path.push_back(id);
+        }
+        for (auto id : path) {
             auto &o = session.sources.origins[id];
             if (o.site != site.source) {
                 out.note(D::note_source, o.site);

@@ -43,9 +43,9 @@ Bound Session::fallback(Module &m, const Token &name) {
             if (copy->read_only_origin.empty())
                 continue;
             for (auto &[offset, pointer] : copy->value.pointers) {
-                auto object = pointer.object.lock();
+                auto object = pointer->object.lock();
                 if (object && targets.contains(object.get()))
-                    pointer.object = targets.at(object.get());
+                    pointer = pointer->to(targets.at(object.get()));
             }
         }
     }
@@ -142,10 +142,52 @@ void Session::cleanup_modules() {
     globals = std::move(prior);
     heap = std::move(memory);
 }
+
+// Live objects behind the pointers of some values.
+static std::set<const interp::Object *> reach(std::vector<const interp::Value *> work) {
+    std::set<const interp::Object *> found;
+    while (!work.empty()) {
+        auto value = work.back();
+        work.pop_back();
+        for (auto &[offset, ptr] : value->pointers) {
+            auto target = ptr->object.lock();
+            if (target && target->live && found.insert(target.get()).second)
+                work.push_back(&target->value);
+        }
+    }
+    return found;
+}
+
+// A later import replaces whole objects. Storage that only the earlier version owned
+// goes with it. Another object can still point there, so keep that part, but do not
+// expect anybody to release it.
+void Session::discard(std::span<const std::shared_ptr<interp::Object>> replaced) {
+    if (heap.empty() || replaced.empty())
+        return;
+    std::vector<const interp::Value *> before, now;
+    for (auto &obj : replaced)
+        before.push_back(&obj->value);
+    auto behind = reach(std::move(before));
+    std::erase_if(behind, [&](const interp::Object *obj) {
+        auto entry = heap.find(obj->allocation);
+        return entry == heap.end() || entry->second.get() != obj;
+    });
+    if (behind.empty())
+        return;
+    for (auto &[key, b] : globals)
+        now.push_back(&b->read());
+    auto needed = reach(std::move(now));
+    for (auto obj : behind) {
+        if (needed.contains(obj))
+            heap.at(obj->allocation)->discarded = true;
+        else
+            heap.erase(obj->allocation);
+    }
+}
+
 void Session::check_heap(Span boundary, const interp::Value *held, bool complete) {
     if (heap.empty())
         return;
-    std::set<const interp::Object *> reachable;
     std::vector<const interp::Value *> work;
     if (!complete) {
         if (held)
@@ -160,17 +202,9 @@ void Session::check_heap(Span boundary, const interp::Value *held, bool complete
             if (auto b = ref.lock())
                 root(b);
     }
-    while (!work.empty()) {
-        auto value = work.back();
-        work.pop_back();
-        for (auto &[offset, ptr] : value->pointers) {
-            auto target = ptr.object.lock();
-            if (target && target->live && reachable.insert(target.get()).second)
-                work.push_back(&target->value);
-        }
-    }
+    auto reachable = reach(std::move(work));
     for (auto &[id, obj] : heap)
-        if (obj->live && !reachable.contains(obj.get())) {
+        if (obj->live && !obj->discarded && !reachable.contains(obj.get())) {
             auto t = workspace->spelling(obj->element);
             auto n = std::to_string(obj->count);
             diag.report(D::err_eval_leak, boundary,
@@ -178,5 +212,9 @@ void Session::check_heap(Span boundary, const interp::Value *held, bool complete
                 .note(D::note_allocation, obj->site, {n, t});
             return;
         }
+    // Released storage stays in the state, so that an import cannot bring it back to life.
+    // No import knows what began in this module.
+    std::erase_if(heap,
+                  [&](auto &entry) { return !entry.second->live && entry.first > inherited; });
 }
 } // namespace huc::stage

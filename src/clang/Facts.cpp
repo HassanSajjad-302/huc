@@ -4,6 +4,7 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Internal.h"
 #include "clang/Lex/Preprocessor.h"
+#include <algorithm>
 
 namespace huc::foreign {
 using namespace clang;
@@ -97,6 +98,28 @@ void UnitState::record(clang::Decl *d, bool final) {
     history.push_back({nd, type, k});
 }
 
+// A unit can use the record of an import without declaring it again. Such
+// a record has the identity that it got in the unit that declared it.
+const std::string *Session::Impl::identity(const UnitState &u, const RecordDecl *record) const {
+    auto *tag = record->getCanonicalDecl();
+    if (auto known = u.identities.find(tag); known != u.identities.end())
+        return &known->second;
+    auto *module = tag->getOwningModule();
+    if (!module || !tag->getIdentifier())
+        return nullptr;
+    auto owner = std::find_if(units.begin(), units.end(), [&](auto &unit) {
+        return unit->module == module->getTopLevelModuleName();
+    });
+    if (owner == units.end() || owner->get() == &u)
+        return nullptr;
+    auto declared = (*owner)->facts.find(key(tag));
+    if (declared == (*owner)->facts.end())
+        return nullptr;
+    auto *original = llvm::cast<TagDecl>(declared->second.back().decl)->getCanonicalDecl();
+    auto found = (*owner)->identities.find(original);
+    return found == (*owner)->identities.end() ? nullptr : &found->second;
+}
+
 TypeId Session::Impl::convert(UnitState &u, QualType q) {
     if (q.isNull())
         return {};
@@ -109,9 +132,8 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
     if (auto entry = u.types.find(spelling); entry != u.types.end())
         return entry->second;
     if (auto *record = t->getAsRecordDecl(); record && !record->getDefinition()) {
-        auto found = u.identities.find(record->getCanonicalDecl());
-        if (found != u.identities.end()) {
-            auto def = record_definitions.find(found->second);
+        if (auto *found = identity(u, record)) {
+            auto def = record_definitions.find(*found);
             if (def != record_definitions.end()) {
                 auto id = convert(*def->second.unit, def->second.type);
                 u.types.emplace(spelling, id);
@@ -165,8 +187,8 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
                 ty.spelling = alias->getNameAsString();
         auto &sm = ctx.getSourceManager();
         auto pos = sm.getExpansionLoc(decl->getLocation());
-        if (auto it = u.identities.find(decl->getCanonicalDecl()); it != u.identities.end())
-            ty.identity = it->second;
+        if (auto *known = identity(u, decl))
+            ty.identity = *known;
         else if (pos.isValid())
             ty.identity = sm.getFilename(pos).str() + "#" + std::to_string(sm.getFileOffset(pos)) +
                           "#" + ty.spelling;

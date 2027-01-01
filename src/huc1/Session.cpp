@@ -71,6 +71,56 @@ void Session::enter(CompilerFrame::Kind k, std::string name, Span s, Span defini
         frame.variables.push_back(inspect(*b));
     stop(StageStop::Kind::Enter, s, origin);
 }
+// A bracket has no partner. The indentation often shows which one it really is: a closing
+// bracket that begins its line stands where the line of its opener begins.
+void Session::unclosed(std::string construct, Span site, View v, size_t open) {
+    auto &e = diag.report(D::err_deferred_delimiter, site, {std::move(construct)});
+    auto note = [&](const Token &t, std::string detail) {
+        e.note(D::note_source, t.site);
+        e.notes.back().detail = "'" + t.text + "' " + detail;
+    };
+    // The blanks in front of a line, and whether the token comes right after them.
+    auto indent = [&](const Token &t) {
+        auto &file = sources[t.site.file];
+        auto place = file.locate(t.site.begin);
+        auto blanks = file.line(place.line).find_first_not_of(" \t");
+        return std::pair{blanks, blanks + 1 == place.column};
+    };
+    std::vector<size_t> openers;
+    for (size_t i = open; i < v.size(); ++i) {
+        auto &t = v[i];
+        if (t == "(" || t == "[" || t == "{") {
+            openers.push_back(i);
+            continue;
+        }
+        if (t != ")" && t != "]" && t != "}")
+            continue;
+        if (openers.empty())
+            break;
+        auto &opener = v[openers.back()];
+        openers.pop_back();
+        bool fits = t == (opener == "(" ? ")" : opener == "[" ? "]" : "}");
+        if (fits && t.site && opener.site) {
+            auto [column, first] = indent(t);
+            fits = !first || column == indent(opener).first;
+        }
+        if (!fits) {
+            note(opener, "is still open");
+            note(t, "comes before its end");
+            return;
+        }
+    }
+    note(v[open], "has no end");
+}
+
+// Leads from a message in a generic body back to everyone who asked for it.
+void Session::explain_origin(Diagnostic &e, OriginId origin) const {
+    for (auto id : sources.trace(origin)) {
+        auto &o = sources.origins[id];
+        e.note(D::note_source, o.site);
+        e.notes.back().detail = o.description;
+    }
+}
 void Session::leave(Span s) {
     if (!diag.stopped())
         stop(StageStop::Kind::Leave, s);
@@ -137,22 +187,23 @@ void Session::merge(const Bindings &saved, const Heap &allocations) {
     }
     auto rebind = [&](interp::Value &value) {
         for (auto &[offset, ptr] : value.pointers) {
-            auto target = ptr.object.lock();
+            auto target = ptr->object.lock();
             if (target && copies.contains(target.get()))
-                ptr.object = copies.at(target.get());
+                ptr = ptr->to(copies.at(target.get()));
         }
     };
-    allocated = 0;
-    for (auto &[id, obj] : heap) {
+    for (auto &[id, obj] : heap)
         rebind(obj->value);
-        allocated += obj->value.bytes.size();
-    }
     for (auto &[key, b] : globals) {
         rebind(b->storage()->value);
         for (auto &[id, prior] : compiler_storage)
             if (prior->id == b->id)
                 prior = b;
     }
+    discard(replaced);
+    allocated = 0;
+    for (auto &[id, obj] : heap)
+        allocated += obj->value.bytes.size();
 }
 
 void Session::run() {
@@ -173,6 +224,7 @@ void Session::run() {
         globals.clear();
         heap.clear();
         allocated = 0;
+        inherited = next_allocation;
         borrowed.clear();
         foreign::Dependency dep{m.name, sources[m.file].path.parent_path()};
         for (auto &edge : m.imports) {

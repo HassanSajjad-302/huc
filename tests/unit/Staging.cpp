@@ -386,6 +386,50 @@ fn main()->i32{
     program.compile();
     CHECK(program.run().empty());
 }
+// A later import replaces the whole value. What only the earlier version owned is gone
+// with it, and a leak inside of one module still counts.
+TEST(stage_replaced_owners) {
+    Huc1ExpandRequest r;
+    r.root = "main.huc1";
+    r.overlays["shared.huc1"] = R"(module shared;
+import std;
+pub let1 mut title:std::String=std::String();
+pub let1 mut rows:std::Vector<std::String>=std::Vector<std::String>();
+pub let1 mut raw:mut i32* =null;
+pub fn fresh<>()->mut i32*{return meta::allocate<i32>(2);}
+pub fn add<>(text:c8*)->void{rows.push(std::String(text));}
+pub fn change<>(text:c8*)->void{rows.slots[0]=std::String(text);}
+pub fn1 name(n:meta::Name){title=n.str();return meta::local{};}
+@add("one");@add("two");)";
+    r.overlays["first.huc1"] = R"(module first;
+import shared;
+#shared::name(.storm);
+@shared::change("a longer first row");
+pub let1 kept:c8* =shared::title.data();
+pub fn value()->i32{return 1;})";
+    auto second = std::string(R"(module second;
+import first;
+import shared;
+#shared::name(.calm);
+@shared::change("second");
+pub fn value()->i32{return first::value()+1;})");
+    r.overlays["second.huc1"] = second;
+    r.overlays[r.root] = R"(module app;
+import first;
+import second;
+fn size<>()->usize{return shared::title.size()+shared::rows.view().get(0)->size();}
+fn letter<>()->i32{return as<i32>(first::kept[0]);}
+fn main()->i32{return @size()==10&&@letter()==115&&second::value()==2?0:1;})";
+    r.overlays[r.root].insert(r.overlays[r.root].find("import first;"), "import shared;");
+    auto text = success(huc1_expand(r));
+    test::Program program(OptimizationLevel::O0);
+    program.source(text);
+    program.compile();
+    CHECK(program.run().empty());
+    r.overlays["second.huc1"] = second + "shared::raw=shared::fresh();";
+    auto fail = huc1_expand(r);
+    CHECK(!fail.succeeded() && fail.diagnostics().front().id == D::err_eval_leak);
+}
 TEST(stage_method_permissions) {
     auto text = success(expand(R"(
 struct Box<T:auto>{
@@ -633,6 +677,59 @@ extern "C" {struct node{int x;};}
     error(R"(extern "C" {struct {struct {int n;} nested;} g;}
 fn main()->i32{let v:auto=c::g.nested;return v.n;})",
           D::err_foreign_spelling);
+}
+// The builder knows nothing about the record. Only the caller reads it.
+TEST(stage_argument_c_context) {
+    const std::string lib = R"(module lib;
+extern "C" {struct Pair;}
+pub fn1 up<T:auto>(body:meta::Block,i:meta::Name,end:T){
+    return meta::local{for(let mut $i:$T=0;$i<$end;$i+=1){$body}};
+}
+pub fn1 twice<T:auto>(body:meta::Block,i:meta::Name,end:T){
+    return meta::local{#lib::up(.$i,$end+$end):{$body}};
+}
+pub fn1 sum<Types:meta::Args>(to:meta::Name,args:Types){
+    let mut all:meta::Code=meta::local{0};
+    for1(let1 mut i:usize=0;i<Types.size();i+=1){{all=meta::local{$all+$args[i]};}}
+    return meta::local{let $to:i32=$all;};
+}
+pub fn1 bytes(to:meta::Name,p:mut c::struct_Pair*){
+    return meta::local{let $to:bool=$p==null&&size_of<c::struct_Pair>()==8;};
+}
+)";
+    const std::string app = R"(module app;
+import lib;
+extern "C" {
+    struct Pair {int a;int b;};
+    struct Outer {struct Pair in;struct Pair *at;};
+}
+fn1 here(n:i32){return meta::local{let mut __q:c::struct_Pair;__q.a=$n;__q.b=0;
+    #lib::up(.k,__q.a):{total+=10;}};}
+fn main()->i32{
+    let mut p:c::struct_Pair;p.a=3;p.b=2;
+    let mut o:c::struct_Outer;o.in=p;o.at=&p;
+    let mut total:i32=0;
+    #lib::up(.i,p.a):{total+=i;}
+    #lib::up(.i,o.in.b):{total+=i;}
+    #lib::up(.i,o.at->a):{#lib::up(.k,p.b):{total+=k;}}
+    #lib::twice(.i,(&p)->b):{total+=i;}
+    #here(2);
+)";
+    auto request = [&](std::string_view last) {
+        Huc1ExpandRequest r;
+        r.root = "app.huc1";
+        r.overlays["lib.huc1"] = lib;
+        r.overlays[r.root] = app + std::string(last);
+        return huc1_expand(r);
+    };
+    test::Program program(OptimizationLevel::O0);
+    program.source(success(request("#lib::sum(.more,p.a,o.at->b);return total+more-38;}")));
+    program.compile();
+    CHECK(program.run().empty());
+    // Code of the builder itself still uses the headers of its own file.
+    auto own = request("#lib::bytes(.same,&p);return same?1:0;}");
+    CHECK(!own.succeeded());
+    CHECK(own.diagnostics().back().id == D::err_c_incomplete);
 }
 TEST(stage_c_typedef) {
     Huc1ExpandRequest r;

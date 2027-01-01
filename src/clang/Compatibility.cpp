@@ -21,7 +21,6 @@ namespace {
 struct Binding {
     UnitState *owner;
     const Fact *fact;
-    Span import;
     Span location() const { return owner->location(fact->decl->getLocation()); }
 };
 
@@ -151,13 +150,36 @@ bool compatible(const Binding &a, const Binding &b) {
 // A tag spelling in HUC (struct_file) can also be an ordinary C name.
 // Keep C's two namespaces distinct until a HUC user actually asks for it.
 using Key = std::pair<bool, std::string>;
-std::map<Key, Binding> declarations(UnitState &unit) {
-    std::map<Key, Binding> out;
+using Names = std::map<Key, Binding>;
+Names declarations(UnitState &unit) {
+    Names out;
     for (auto &[key, history] : unit.facts)
         for (auto &fact : history) {
             auto *nd = fact.decl;
-            out[{llvm::isa<TagDecl>(nd), nd->getNameAsString()}] = {&unit, &fact, {}};
+            out[{llvm::isa<TagDecl>(nd), nd->getNameAsString()}] = {&unit, &fact};
         }
+    return out;
+}
+
+std::string family(const RecordDecl &record) {
+    return record.getKindName().str() + "_" + record.getNameAsString();
+}
+
+// The names that two units declare differently, in order.
+std::vector<Key> conflicts(const Names &left, const Names &right) {
+    std::vector<Key> out;
+    auto l = left.begin(), r = right.begin();
+    while (l != left.end() && r != right.end()) {
+        if (l->first < r->first)
+            ++l;
+        else if (r->first < l->first)
+            ++r;
+        else {
+            if (!compatible(l->second, r->second))
+                out.push_back(l->first);
+            ++l, ++r;
+        }
+    }
     return out;
 }
 } // namespace
@@ -186,14 +208,14 @@ void Session::Impl::record_linkage(UnitState &unit) {
 
 void Session::check_imports() {
     auto &s = *impl_;
-    std::vector<std::map<Key, Binding>> names(s.units.size());
+    std::vector<Names> names(s.units.size());
     std::map<std::string, std::vector<Binding>> families;
     for (auto &u : s.units)
         if (u->loaded) {
             auto &local = names[u->id.index] = declarations(*u);
             for (auto &[key, b] : local)
                 if (auto *record = llvm::dyn_cast<RecordDecl>(b.fact->decl))
-                    families[record->getKindName().str() + "_" + key.second].push_back(b);
+                    families[family(*record)].push_back(b);
         }
     // A forward declaration cannot bridge two incompatible complete
     // definitions, even if the definitions live behind private imports.
@@ -223,25 +245,61 @@ void Session::check_imports() {
         }
     }
 
+    // A record without a body conflicts with a complete one when the program has several
+    // definitions. Then another definition is the place to look at.
+    auto place = [&](const Binding &b, const Binding &other) {
+        auto *record = llvm::dyn_cast<RecordDecl>(b.fact->decl);
+        if (record && !record->getDefinition()) {
+            auto *whole = llvm::cast<RecordDecl>(other.fact->decl);
+            auto &known = other.owner->identities.at(whole->getCanonicalDecl());
+            for (auto &candidate : families.at(family(*record))) {
+                auto *decl = llvm::cast<RecordDecl>(candidate.fact->decl);
+                if (decl->getDefinition() &&
+                    candidate.owner->identities.at(decl->getCanonicalDecl()) != known)
+                    return candidate.location();
+            }
+        }
+        return b.location();
+    };
+
+    // Most importers see the same few units. Compare each pair once.
+    std::map<std::pair<UnitId, UnitId>, std::vector<Key>> compared;
     for (auto &current : s.units) {
         if (!current->loaded || current->input.imports.empty())
             continue;
-        std::map<Key, Binding> visible;
+        std::vector<std::pair<UnitId, Span>> visible;
         std::set<UnitId> seen;
-        auto include = [&](UnitState &unit, Span site) {
-            for (auto &[key, b] : names[unit.id.index]) {
-                if (s.diagnostics.stopped())
-                    return;
-                auto [prev, added] = visible.try_emplace(key, Binding{b.owner, b.fact, site});
-                if (added || compatible(prev->second, b))
-                    continue;
-                auto &msg = s.diagnostics.report(D::err_c_conflict, site ? site : b.location(),
-                                                 {key.second, current->input.name});
-                msg.note(D::note_declaration, prev->second.location(), {key.second});
-                msg.note(D::note_declaration, b.location(), {key.second});
-                if (prev->second.import)
-                    msg.note(D::note_import, prev->second.import, {prev->second.owner->input.name});
+        auto include = [&](UnitId id, Span site) {
+            auto &own = names[id.index];
+            if (s.diagnostics.stopped() || own.empty())
+                return;
+            // The first unit that declares a name speaks for it.
+            const Key *name = nullptr;
+            std::pair<UnitId, Span> prior;
+            for (auto it = visible.begin(); it != visible.end(); ++it) {
+                auto [pair, added] = compared.try_emplace({it->first, id});
+                if (added)
+                    pair->second = conflicts(names[it->first.index], own);
+                for (auto &key : pair->second)
+                    if ((!name || key < *name) &&
+                        std::none_of(visible.begin(), it, [&](auto &earlier) {
+                            return names[earlier.first.index].contains(key);
+                        })) {
+                        name = &key;
+                        prior = *it;
+                    }
             }
+            visible.emplace_back(id, site);
+            if (!name)
+                return;
+            auto &a = names[prior.first.index].at(*name), &b = own.at(*name);
+            auto first = place(a, b), second = place(b, a);
+            auto &msg = s.diagnostics.report(D::err_c_conflict, site ? site : second,
+                                             {name->second, current->input.name});
+            msg.note(D::note_declaration, first, {name->second});
+            msg.note(D::note_declaration, second, {name->second});
+            if (prior.second)
+                msg.note(D::note_import, prior.second, {s.unit(prior.first).input.name});
         };
         auto visit = [&](auto &&visit, UnitId id, Span site) -> void {
             if (!seen.insert(id).second)
@@ -250,14 +308,14 @@ void Session::check_imports() {
             for (auto &edge : unit.input.imports)
                 if (edge.reexport)
                     visit(visit, edge.unit, site);
-            include(unit, site);
+            include(id, site);
             for (auto &[tag, identity] : unit.identities)
                 if (unit.definitions.contains(tag))
                     current->complete_tags[identity] = 0;
         };
         for (auto &edge : current->input.imports)
             visit(visit, edge.unit, edge.source);
-        include(*current, {});
+        include(current->id, {});
     }
 }
 

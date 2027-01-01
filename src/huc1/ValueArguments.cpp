@@ -71,13 +71,13 @@ bool Session::value_argument(Binding &b, const std::string &name, Span request_s
             if (!bits)
                 return reject("an unwritten part has no specialization key");
             if (auto ref = v.pointers.find(offset / 8); ref != v.pointers.end()) {
-                if (!type.callable() || ref->second.kind != interp::Pointer::Kind::Function)
+                if (!type.callable() || ref->second->kind != interp::Pointer::Kind::Function)
                     return reject("a data pointer has no specialization key");
-                auto target = ref->second.function;
+                auto target = ref->second->function;
                 if (target && p.symbols[target].foreign)
                     key += workspace->foreign_identity(p.symbols[target].foreign);
                 else
-                    key += ref->second.text;
+                    key += ref->second->text;
             } else
                 key += std::to_string(*bits);
             key += ";";

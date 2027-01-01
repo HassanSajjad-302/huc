@@ -174,8 +174,42 @@ void Checker::check_default(TypeId id, Span site, bool base) {
         d.report(D::err_missing_init, site, {t.name, "default initialization without a named zero"})
             .note(D::note_declaration, symbols[t.declaration].span, {t.name});
     if (t.kind == Kind::Record && !t.foreign && !t.is_union && !p.default_init(id))
-        d.report(D::err_missing_init, site,
-                 {t.name, base ? "the base part" : "default initialization"});
+        explain_default(d.report(D::err_missing_init, site,
+                                 {t.name, base ? "the base part" : "default initialization"}),
+                        id);
+}
+
+// Names the first part that keeps a structure from having a default.
+void Checker::explain_default(Diagnostic &message, TypeId id) {
+    auto &t = types[id];
+    auto note = [&](Span at, std::string reason) {
+        message.note(D::note_member_unavailable, at, {t.name, "init", std::move(reason)});
+    };
+    for (auto init : t.constructors)
+        if (!symbols[init].attrs.fieldwise)
+            return note(symbols[init].span, "its own inits take arguments");
+    if (t.base && !p.default_init(t.base))
+        return note(symbols[t.declaration].span,
+                    "its base '" + types[t.base].name + "' has no default");
+    for (auto field : t.fields) {
+        auto &s = symbols[field];
+        auto &decl = tree.decls[s.declaration];
+        if (s.name == "_" || s.attrs.noinit || decl.value)
+            continue;
+        auto type = s.type;
+        while (types[type].kind == Kind::Array)
+            type = types[type].element;
+        auto &e = types[type];
+        bool record = e.kind == Kind::Record && !e.is_union && !e.foreign;
+        auto reason = !decl.mut ? "is fixed and has no initializer"
+                      : e.kind == Kind::Enum && !e.enumerators.contains(0) ? "has no name for zero"
+                      : record && !p.default_init(type)                    ? "has no default"
+                      : record && s.under_aligned ? "is under-aligned, so no init can run on it"
+                                                  : nullptr;
+        if (reason)
+            return note(s.span,
+                        "field '" + s.name + "' of type '" + types[s.type].name + "' " + reason);
+    }
 }
 
 TypeId Checker::array_type(TypeId element, uint64_t count, Span site) {

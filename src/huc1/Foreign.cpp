@@ -110,9 +110,12 @@ foreign::Position Workspace::position(ModuleId module) const {
     return pos;
 }
 Workspace::CContext *Workspace::context(OriginId origin) {
-    for (auto id = origin; id; id = session.sources.origins[id].parent)
+    for (auto id = origin; id;) {
         if (auto it = views.find(id); it != views.end())
             return &it->second;
+        auto &item = session.sources.origins[id];
+        id = item.written ? *item.written : item.parent;
+    }
     return nullptr;
 }
 

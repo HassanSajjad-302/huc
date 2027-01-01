@@ -1,5 +1,6 @@
 #include "huc1/Workspace.h"
 #include <algorithm>
+#include <utility>
 
 namespace huc::stage {
 Bound Session::find(Context &ctx, View v, size_t &count) {
@@ -7,15 +8,22 @@ Bound Session::find(Context &ctx, View v, size_t &count) {
     auto &m = inputs.modules[ctx.source()];
     if (v.empty())
         return {};
+    auto use = [&](Bound b) {
+        // What a builder got from its caller is no variable.
+        variable_uses += b && !b->binder && !b->parameter;
+        return b;
+    };
     auto local = ctx.names.binding(v[0].text);
     if (at(v, 1, "::")) {
         if (local && local->form == Binding::Form::Type)
-            return local;
+            return use(local);
+        if (v[0] == "c")
+            return {};
     } else {
         if (ctx.names.runtime(v[0].text))
             return {};
         if (local)
-            return local;
+            return use(local);
     }
     auto module = inputs.modules[ctx.module].name;
     if (v.size() >= 3 && at(v, 1, "::")) {
@@ -44,7 +52,7 @@ Bound Session::find(Context &ctx, View v, size_t &count) {
             return {};
         }
     }
-    return it == globals.end() ? fallback(owner, n) : it->second;
+    return use(it == globals.end() ? fallback(owner, n) : it->second);
 }
 
 void Session::rewrite(View v, Context &ctx, Tokens &out) {
@@ -72,6 +80,24 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                          : materialize(b, ctx, t);
             if (!diag.stopped())
                 out.push_back(std::move(t));
+            ++i;
+            continue;
+        }
+        if (t.callee) {
+            if (!ctx.operand && !ctx.compiler_body && !ctx.evaluating && !ctx.type_query) {
+                auto &owner = inputs.modules[deferred.at(t.callee).source->module];
+                if (auto seen = m.visible.find(owner.name);
+                    seen != m.visible.end() && !seen->second) {
+                    diag.report(D::err_phase_import, t.site, {owner.name, "program code"});
+                    return;
+                }
+                auto name = program_function(t.callee, t, "request for ");
+                if (diag.stopped())
+                    return;
+                t.rename(name);
+                t.callee = {};
+            }
+            out.push_back(std::move(t));
             ++i;
             continue;
         }
@@ -142,6 +168,10 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
             auto end = matching(v, i + 1);
             if (end == v.size()) {
                 expected(t.site, "')'");
+                return;
+            }
+            if (end == i + 2) {
+                diag.report(D::err_expected, v[end].site, {"an expression", "')'"});
                 return;
             }
             if (ctx.evaluating) {
@@ -286,7 +316,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                         return;
                 }
             }
-            if (!ctx.names.runtime(t.text)) {
+            if (!ctx.local_at(v, i)) {
                 auto ref = reference(ctx, v.subspan(i));
                 if (!groups.contains(ref.key) && !workspace->program.registry.contains(ref.key) &&
                     groups.contains("#" + ref.key) &&
@@ -308,8 +338,8 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
             auto ref = reference(ctx, v.subspan(i));
             auto open = i + ref.offset + 1;
             if (at(v, open, "<") && !opens_angles(v, open, ctx) && t != "meta" && t != "c" &&
-                !ctx.names.runtime(t.text) && !ctx.names.binding(t.text) &&
-                !groups.contains(ref.key) && !workspace->program.registry.contains(ref.key) &&
+                !ctx.local_at(v, i) && !ctx.names.binding(t.text) && !groups.contains(ref.key) &&
+                !workspace->program.registry.contains(ref.key) &&
                 !inputs.modules[ref.module].declarations.contains(v[open - 1].text)) {
                 auto end = matching(v, open);
                 if (end < v.size() &&
@@ -343,7 +373,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                         diag.report(D::err_module_hidden, t.site, {owner.name});
                         return;
                     }
-                    if (!vis->second && !ctx.evaluating && !ctx.compiler_body) {
+                    if (!vis->second && !ctx.evaluating && !ctx.compiler_body && !ctx.operand) {
                         diag.report(D::err_phase_import, t.site, {owner.name, "program code"});
                         return;
                     }
@@ -358,7 +388,7 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                     continue;
                 }
             }
-            if (ctx.evaluating && ctx.names.runtime(t.text)) {
+            if (ctx.evaluating && ctx.local_at(v, i)) {
                 if (ctx.integer_context == "[]")
                     diag.report(D::err_array_length, t.site, {t.text});
                 else if (!ctx.integer_context.empty())
@@ -502,6 +532,10 @@ void Session::item(View v, Context &ctx, Tokens &out) {
     }
     if (t == "goto" || t == "break" || t == "continue") {
         append(out, v);
+        return;
+    }
+    if (t == "else" && !ctx.arms) {
+        expected(v, start, "a statement");
         return;
     }
     Tokens attributed;
@@ -684,6 +718,7 @@ void Session::item(View v, Context &ctx, Tokens &out) {
     }
 
     // Prepare each block separately. A runtime branch retains both arms.
+    bool arms = std::exchange(ctx.arms, t == "switch");
     size_t i = 0;
     while (i < v.size() && !diag.stopped()) {
         auto brace = std::find(v.begin() + i, v.end(), "{") - v.begin();
@@ -692,12 +727,13 @@ void Session::item(View v, Context &ctx, Tokens &out) {
             break;
         auto end = matching(v, brace);
         if (end == v.size()) {
-            diag.report(D::err_deferred_delimiter, v[brace].site, {"body"});
+            unclosed("body", v[brace].site, v, brace);
             return;
         }
         block(v.subspan(brace, end - brace + 1), ctx, prepared);
         i = end + 1;
     }
+    ctx.arms = arms;
     append(out, prepared);
 }
 } // namespace huc::stage

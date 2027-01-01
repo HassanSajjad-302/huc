@@ -144,12 +144,17 @@ Reference Session::reference(const Context &ctx, View v) const {
     auto &file = inputs.modules[ctx.source()];
     if (v.empty())
         return ref;
-    if (auto b = ctx.names.binding(v.front().text);
-        b && b->form == Binding::Form::Family && at(v, 1, "<")) {
-        auto &key = b->type;
-        return {inputs.names.at(key.substr(0, key.rfind("::"))), 0, key};
+    auto bound = ctx.names.binding(v.front().text);
+    const Binding *family = bound.get();
+    if (auto id = v.front().substitution)
+        family = &substitutions[id];
+    if (family && family->form == Binding::Form::Family && at(v, 1, "<")) {
+        auto &key = family->type;
+        return {inputs.names.at(key.substr(0, key.rfind("::"))), 0, key, false, true};
     }
     if (v.size() > 2 && v[1] == "::") {
+        if (v[0] == "c") // Always C, also beside a family with that name.
+            return {m.id, 2, "c::" + v[2].text};
         if (auto a = file.aliases.find(v.front().text); a != file.aliases.end()) {
             ref.module = a->second;
             ref.offset = 2;
@@ -283,7 +288,7 @@ bool Session::define(View v, Context &ctx, size_t head, Tokens &out) {
         }
         auto last = matching(v, i);
         if (last >= v.size()) {
-            diag.report(D::err_deferred_delimiter, name.site, {"header"});
+            unclosed("header", name.site, v, i);
             return View{};
         }
         auto body = v.subspan(i + 1, last - i - 1);
@@ -323,7 +328,7 @@ bool Session::define(View v, Context &ctx, size_t head, Tokens &out) {
     if (v[i] == "{") {
         auto last = matching(v, i);
         if (last == v.size()) {
-            diag.report(D::err_deferred_delimiter, name.site, {"body"});
+            unclosed("body", name.site, v, i);
             return true;
         }
         append(f.body, v.subspan(i, last - i + 1));
@@ -346,6 +351,11 @@ bool Session::define(View v, Context &ctx, size_t head, Tokens &out) {
             f.local_output = groups.at(key).definitions.front().local_output;
     }
     auto &set = groups[key];
+    if (f.pattern && !set.definitions.empty()) {
+        settle_pattern(f, set.definitions.front(), ctx);
+        if (diag.stopped())
+            return true;
+    }
     if (ctx.author && ctx.scope == Context::Scope::Module) {
         if (!f.pattern || set.definitions.empty() || !set.definitions.front().generic) {
             diag.report(D::err_specialization_header, name.site,
@@ -479,36 +489,21 @@ void Session::specialize_item(View v, Context &ctx, Tokens &out) {
     define(decl, target, head, out);
 }
 
-bool Session::owns(const Definition &spec) {
-    const auto &file = inputs.modules[spec.author];
+bool Session::owns(const Definition &spec) const {
     auto &p = workspace->program;
-    View v = spec.angles;
     // The first pattern variable closes the ownership prefix, even if
     // it is nested or a list that could ultimately contain no elements.
-    for (size_t i = 0; i < v.size(); ++i) {
-        if (v[i].kind != Kind::Name)
-            continue;
-        if (std::any_of(spec.binders.begin(), spec.binders.end(),
-                        [&](auto &arg) { return arg.name == v[i].text; }))
+    for (auto &word : spec.angles) {
+        if (word.kind == Kind::Name)
             return false;
-        std::string name = v[i].text;
-        std::string prefix;
-        while (at(v, i + 1, "::") && i + 2 < v.size()) {
-            if (!prefix.empty())
-                prefix += ".";
-            prefix += name;
-            name = v[i + 2].text;
-            i += 2;
-        }
-        if (prefix != file.name)
+        if (!word.substitution)
             continue;
-        auto key = file.name + "::" + name;
-        if (auto it = p.registry.find(key);
-            it != p.registry.end() && p.symbols[it->second].kind == front::SymbolKind::Type)
-            return true;
-        auto f = groups.find(key);
-        if (f != groups.end() && !f->second.definitions.empty() &&
-            f->second.definitions.front().kind == "struct")
+        auto &b = substitutions[word.substitution];
+        std::string name = b.form == Binding::Form::Family ? b.type : "";
+        if (b.form == Binding::Form::Type)
+            if (auto &t = p.types[b.identity]; t.declaration && !t.foreign)
+                name = p.symbols[t.declaration].qualified;
+        if (name.substr(0, name.rfind("::")) == inputs.modules[spec.author].name)
             return true;
     }
     return false;

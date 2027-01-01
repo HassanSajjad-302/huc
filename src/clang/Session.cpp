@@ -11,9 +11,9 @@
 #include "clang/Lex/PreprocessorOptions.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/BLAKE3.h"
 #include "llvm/Support/CrashRecoveryContext.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/SHA256.h"
 #include "llvm/Support/SmallVectorMemoryBuffer.h"
 #include "llvm/Support/TargetSelect.h"
 #include <mutex>
@@ -274,9 +274,7 @@ class UnitState::Action final : public GenerateModuleFromModuleMapAction {
 };
 
 std::string Session::digest(std::string_view bytes) {
-    llvm::SHA256 hash;
-    hash.update(llvm::StringRef(bytes));
-    return llvm::toHex(hash.final(), true);
+    return llvm::toHex(llvm::BLAKE3::hash(llvm::arrayRefFromStringRef(bytes)), true);
 }
 
 Session::Impl::Impl(Sources &s, Diagnostics &d, Options o)

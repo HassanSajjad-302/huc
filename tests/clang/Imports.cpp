@@ -112,7 +112,12 @@ TEST(c_import_indirect_conflict) {
     Fixture(r).valid();
     r.overlays["forward.huc0"] = R"(module forward; extern "C" {struct A;})";
     r.overlays[r.root] = "module app; import first; import forward; import second;";
-    Fixture(r).expect(D::err_c_conflict);
+    Fixture hidden(r);
+    hidden.expect(D::err_c_conflict);
+    // The declaration without a body agrees with both. Show the definitions that do not.
+    auto &notes = hidden.diags.all().front().notes;
+    CHECK(hidden.sources[notes.at(0).span.file].path.filename() == "a.huc0");
+    CHECK(hidden.sources[notes.at(1).span.file].path.filename() == "b.huc0");
 }
 
 TEST(c_qualified_alias_layout) {
@@ -241,6 +246,58 @@ pub fn read(n:c::struct_Node*)->i32{return n->id;})";
     }
 }
 } // namespace
+
+// A later C block can use a record of an import without declaring it again.
+TEST(c_import_record_identity) {
+    const std::string one = R"(module one;
+extern "C" {
+    struct Pair {int a;};
+    struct Opaque;
+    union Mix {int i; float f;};
+    typedef struct Box {struct Pair in; struct Pair *at;} Box;
+    typedef struct {int n;} Named;
+    static inline struct Pair make(void){return (struct Pair){1};}
+    static inline struct Opaque *none(void){return 0;}
+    static inline union Mix mix(void){return (union Mix){.i=5};}
+    static inline Box box(void){return (Box){{2},0};}
+    static inline Named named(void){return (Named){4};}
+}
+pub fn pair()->c::struct_Pair{return c::make();}
+pub fn opaque()->mut c::struct_Opaque*{return c::none();}
+pub fn mixed()->c::union_Mix{return c::mix();}
+pub fn boxed()->c::Box{return c::box();}
+pub fn called()->c::Named{return c::named();}
+)";
+    const std::string uses = R"(
+extern "C" {
+    struct Outer {struct Pair p;};
+    static inline int value(struct Pair p){return p.a;}
+    static inline int total(const struct Pair *p,int n){
+        int sum=0; for(int i=0;i<n;++i) sum+=p[i].a; return sum;
+    }
+    static inline int empty(struct Opaque *p){return p==0;}
+    static inline int whole(union Mix m){return m.i;}
+    static inline int inner(Box b){return b.in.a+(b.at==0);}
+    static inline int count(Named n){return n.n;}
+    static inline struct Outer wrap(struct Pair p){return (struct Outer){p};}
+}
+fn main()->i32{
+    let p:c::struct_Pair=one::pair();
+    let all:c::struct_Pair[2]=[p,one::pair()];
+    let o:c::struct_Outer=c::wrap(p);
+    return c::value(p)+c::total(&all[0],2)+c::empty(one::opaque())+c::whole(one::mixed())+
+           c::inner(one::boxed())+c::count(one::called())+o.p.a-17;
+}
+)";
+    for (auto through : {"import one;", "import two;"}) {
+        test::Program app(OptimizationLevel::O0);
+        app.request.overlays[app.tmp.path / "one.huc0"] = one;
+        app.request.overlays[app.tmp.path / "two.huc0"] = "module two;pub import one;";
+        app.source(std::string("module app;") + through + uses);
+        app.compile();
+        CHECK(app.run().empty());
+    }
+}
 
 TEST(c_block_boundary) {
     test::Fixture(R"(extern "C" {int variable} extern "C" {;})").expect(huc::D::err_c_block);

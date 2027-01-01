@@ -79,6 +79,7 @@ struct Session::Impl {
 
     Impl(Sources &, Diagnostics &, Options);
     UnitState &unit(UnitId id) const { return *units.at(id.index); }
+    const std::string *identity(const UnitState &, const clang::RecordDecl *) const;
     TypeId convert(UnitState &u, clang::QualType type);
     bool build(UnitState &u);
     void record_linkage(UnitState &);

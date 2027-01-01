@@ -50,7 +50,7 @@ Binding Session::expression_text(View v, Context &ctx) {
         diag.report(D::err_expr_text, site);
         return {};
     }
-    return text_value("std::StringView", "(" + spelling(value->tokens) + ")", site);
+    return text_value("std::StringView", "(" + spelling(described(value->tokens)) + ")", site);
 }
 
 using interp::Value;
@@ -204,7 +204,7 @@ size_t Session::builder_expression(View v, Context &ctx, Tokens &out) {
             builtin(ctx.module, at, {"meta::Code"}, "std::StringView",
                     [this, t](auto args, Span, Diagnostics &) {
                         auto code = read_handle(args[0], Form::Code, t.site);
-                        auto bytes = render_tokens(flatten(code));
+                        auto bytes = render_tokens(described(flatten(code)));
                         Value view(16, true);
                         view.pointers.emplace(
                             0, interp::Pointer{interp::Pointer::Kind::String, {}, 0, bytes});
@@ -251,7 +251,7 @@ size_t Session::builder_expression(View v, Context &ctx, Tokens &out) {
             return n + 4;
         }
         if (b && b->form == Form::Code && v[n + 1] == "render") {
-            string_expression(t, render_tokens(flatten(*b)), true, ctx, out);
+            string_expression(t, render_tokens(described(flatten(*b))), true, ctx, out);
             return n + 4;
         }
         if (local && local->written == "meta::Code" && v[n + 1] == "render") {

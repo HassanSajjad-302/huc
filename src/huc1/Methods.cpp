@@ -39,6 +39,7 @@ size_t Session::method(View v, Context &ctx, Tokens &out) {
         return 0;
     auto &p = workspace->program;
     front::TypeId id;
+    bool writable = false;
     if (out.back() == "::") {
         workspace->sync();
         auto name = compact(object);
@@ -57,15 +58,15 @@ size_t Session::method(View v, Context &ctx, Tokens &out) {
             return 0;
         id = p.symbols[found->second].type;
     } else {
-        id = infer(object, ctx);
+        id = infer(object, ctx, &writable);
     }
     if (!id || diag.stopped())
         return 0;
-    auto &t = p.types[id];
-    auto local = ctx.names.runtime(object.front().text);
-    bool writable = pointer ? t.writable : local && local->writable;
-    if (pointer && t.pointer())
-        id = t.element;
+    if (auto &t = p.types[id]; pointer) {
+        writable = t.writable;
+        if (t.pointer())
+            id = t.element;
+    }
     while (id && p.types[id].declaration) {
         prepare_record(id, v.front().site);
         if (diag.stopped())

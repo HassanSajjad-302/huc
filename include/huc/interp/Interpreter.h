@@ -14,10 +14,14 @@ struct Subobject {
     front::TypeId type;
     auto operator<=>(const Subobject &) const = default;
 };
+// The way from an object down to a part of it, the last step first. All parts
+// behind one step share it.
 struct Projection {
     Subobject parent;
     front::SymbolId member;
+    std::shared_ptr<const Projection> outer;
 };
+using Path = std::shared_ptr<const Projection>;
 enum class Lifetime { Live, Ended, ReplacedBase };
 struct Pointer {
     enum class Kind { Null, Object, String, Function } kind = Kind::Null;
@@ -29,15 +33,31 @@ struct Pointer {
     front::TypeId object_type;
     front::SymbolId function; // Original target, also for a method or a cast callback.
     // Member selection and handover govern access, never pointer equality.
-    std::vector<Projection> path;
+    Path path;
     std::shared_ptr<const std::string> handover;
     bool operator==(const Pointer &) const;
+    // The same place in a copy of the object.
+    Pointer to(std::weak_ptr<Object> copy) const {
+        auto moved = *this;
+        moved.object = std::move(copy);
+        return moved;
+    }
+};
+// A pointer never changes after it was made, so copies of the value share it.
+class PointerValue {
+    std::shared_ptr<const Pointer> target_;
+
+  public:
+    PointerValue(Pointer p) : target_(std::make_shared<const Pointer>(std::move(p))) {}
+    const Pointer &operator*() const { return *target_; }
+    const Pointer *operator->() const { return target_.get(); }
+    bool operator==(const PointerValue &other) const { return *target_ == *other.target_; }
 };
 struct Value {
     std::vector<uint8_t> bytes;
     // Per-byte masks keep neighboring bit-fields independent.
     std::vector<uint8_t> written;
-    std::map<uint64_t, Pointer> pointers;
+    std::map<uint64_t, PointerValue> pointers;
     std::map<uint64_t, front::TypeId> tables;
     // These describe the value in storage. A MIR active flag describes
     // only which cleanup its frame owes.
@@ -46,8 +66,8 @@ struct Value {
     Value() = default;
     explicit Value(uint64_t size, bool initialized = false);
     static Value number(uint64_t bits, unsigned width);
-    static Value pointer(Pointer);
-    Pointer address() const;
+    static Value pointer(PointerValue);
+    const Pointer &address() const;
     uint64_t bits() const;
     std::optional<uint64_t> field(uint64_t bit_offset, unsigned width, bool sign) const;
     void set_field(uint64_t bit_offset, unsigned width, uint64_t bits);
@@ -64,6 +84,7 @@ struct Object {
     // particular frame do not determine the lifetime of these payloads.
     uint64_t allocation = 0;
     front::TypeId element;
+    bool discarded = false; // An import replaced its owner. Nobody has to release it.
     uint64_t count = 0;
     std::shared_ptr<std::string> handover;
     std::string read_only_origin;

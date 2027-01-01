@@ -51,6 +51,8 @@ class Diagnostics {
     bool failed() const { return stopped_ || promoted_; }
     std::vector<Diagnostic> take() { return std::move(entries_); }
     const std::vector<Diagnostic> &all() const { return entries_; }
+    // The error that stopped the translation. An outer pass can add notes.
+    Diagnostic &error() { return entries_.back(); }
     bool enabled(D code) const { return options_.enabled(code); }
 
   private:

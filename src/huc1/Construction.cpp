@@ -126,6 +126,7 @@ void Session::constructor(const Token &site, View raw, Context &ctx, Tokens &out
                 } else {
                     b.data = arg;
                     b.identity = input.identity;
+                    name_values(b);
                 }
                 b.type = type;
                 b.name = word.text;
