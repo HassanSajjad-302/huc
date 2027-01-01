@@ -1,6 +1,7 @@
 #pragma once
 #include "common/SpanIndex.h"
 #include "huc/analysis/Analysis.h"
+#include "huc/front/Check.h"
 #include "huc/front/Mir.h"
 #include <mutex>
 
@@ -46,7 +47,7 @@ struct Session {
     std::shared_ptr<Analysis::State> state;
     foreign::Session foreign;
     Session(const AnalysisRequest &, bool emit, bool debug);
-    void run(const AnalysisRequest &);
+    void run(const AnalysisRequest &, front::CheckOptions = {});
     void describe(CompilerError &) const;
 };
 } // namespace analysis

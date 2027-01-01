@@ -163,14 +163,25 @@ class Parser {
             list(")", [&] { fn.params.push_back(type()); });
             require("->");
             fn.element = type();
+            fn.inferred = tree.types[fn.element].inferred;
+            for (auto p : fn.params)
+                fn.inferred |= tree.types[p].inferred;
             fn.span = range(start);
             base = tree.types.add(std::move(fn));
+        } else if (language == Language::Huc1 && eat("type_of")) {
+            Type t{Type::Named};
+            require("(");
+            t.queried = expression();
+            require(")");
+            t.span = range(start);
+            base = tree.types.add(std::move(t));
         } else if (eat("(")) {
             base = type();
             require(")");
         } else {
             Type t{Type::Named};
-            if (peek().kind == K::Builtin)
+            t.inferred = language == Language::Huc1 && at("auto");
+            if (peek().kind == K::Builtin || t.inferred)
                 t.name.parts.push_back(name(advance()));
             else
                 t.name = path();
@@ -186,13 +197,15 @@ class Parser {
             Type t{at("*") ? Type::Pointer : Type::Array};
             t.element = base;
             if (eat("[")) {
-                if (peek().kind != K::Integer)
+                t.inferred = language == Language::Huc1 && at("auto");
+                if (peek().kind != K::Integer && !t.inferred)
                     fail(D::err_array_count, {std::string(peek().text)});
                 t.count = name(advance());
                 require("]");
             } else
                 advance();
             t.span = range(start);
+            t.inferred |= tree.types[base].inferred;
             base = tree.types.add(std::move(t));
             if (tree.types[base].kind == Type::Pointer)
                 last_pointer = base;
@@ -248,7 +261,10 @@ class Parser {
         if (eat("[")) {
             e.kind = Expr::Array;
             list("]", [&] { e.args.push_back(expression()); }, false);
-        } else if (at("as") || at("ptr_as") || at("size_of") || at("align_of") ||
+        } else if ((language == Language::Huc1 &&
+                    (at("is_basic") || at("is_copyable") || at("is_relocatable") ||
+                     at("is_default_initializable"))) ||
+                   at("as") || at("ptr_as") || at("size_of") || at("align_of") ||
                    ((at("enum_as") || at("bit_as") || at("offset_of")) && peek(1).text == "<")) {
             e.kind = Expr::Intrinsic;
             e.op = name(advance());

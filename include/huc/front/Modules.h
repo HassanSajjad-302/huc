@@ -34,5 +34,6 @@ struct Graph {
     std::string root_name;
 };
 
-Graph load_modules(syntax::Tree &, Sources &, Diagnostics &, const AnalysisRequest &);
+Graph load_modules(syntax::Tree &, Sources &, Diagnostics &, const AnalysisRequest &,
+                   syntax::Language = syntax::Language::Huc0);
 } // namespace huc::front

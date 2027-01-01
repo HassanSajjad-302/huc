@@ -30,6 +30,8 @@ struct Origin {
     Span site;
     OriginId parent;
     std::string description;
+    std::vector<OriginId> alternatives; // Additional paths from an insertion or shared declaration.
+    std::optional<uint32_t> iteration;  // Zero-based round of a source loop.
 };
 
 struct LineColumn {
@@ -58,13 +60,17 @@ class Sources {
     bool exists(const std::filesystem::path &) const;
     FileId load(const std::filesystem::path &, std::string &error);
     FileId add(std::filesystem::path, std::string bytes, OriginId origin = {});
+    // A compiler-created buffer has no disk identity. Reusing a display
+    // name neither aliases another buffer nor hides an input file.
+    FileId add_buffer(std::string name, std::string bytes, OriginId origin = {});
     std::optional<FileId> find(const std::filesystem::path &) const;
-    void set_module(FileId id, std::string name);
+    void set_module(FileId id, std::string name, std::string_view extension = ".huc0");
     const SourceFile &operator[](FileId id) const { return files_[id]; }
     const auto &files() const { return files_; }
     const auto &overlays() const { return overlays_; }
     std::string_view text(Span span) const;
     Table<OriginId, Origin> origins;
+    std::vector<OriginId> trace(OriginId) const;
 
   private:
     Overlays overlays_;

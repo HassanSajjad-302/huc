@@ -8,7 +8,23 @@ using syntax::Stmt;
 
 void Checker::check_variable(DeclId key, bool global) {
     auto &decl = tree.decls[key];
+    auto &written = tree.types[decl.type];
+    if (written.inferred && decl.value) {
+        auto &value = tree.exprs[decl.value];
+        TypeId hint;
+        if (written.kind == syntax::Type::Array && value.kind == Expr::Array &&
+            written.count.text == "auto" && !tree.types[written.element].inferred)
+            hint = array_type(type(written.element), value.args.size(), written.span);
+        auto actual = expression(decl.value, hint);
+        if (d.stopped())
+            return;
+        infer(decl.type, actual);
+        if (d.stopped())
+            return;
+    }
     auto t = type(decl.type);
+    if (d.stopped())
+        return;
     auto a = attributes(decl.attributes, global ? On::Global : On::Local);
     if (a.noinit && (decl.value || (global && !decl.mut)))
         d.report(D::err_noinit, decl.name.span, {global ? "this global" : "an initialized local"});

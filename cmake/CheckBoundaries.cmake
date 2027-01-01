@@ -17,10 +17,16 @@ endfunction()
 
 # Public and private headers may use LLVM. Keep Clang and HUC implementation
 # headers behind their respective library interfaces.
-check_includes(include/huc "clang/|front/|analysis/|huc0/|driver/")
+check_includes(include/huc "clang/|front/|analysis/|huc0/|huc1/|interp/|driver/")
+foreach(layer common clang front analysis huc0)
+    check_includes(src/${layer} "(huc/)?(interp|huc1)/")
+    check_includes(include/huc/${layer} "huc/(interp|huc1)/")
+endforeach()
+check_includes(src/interp "clang/|huc/(analysis|huc0|huc1)/|analysis/|huc0/|huc1/|driver/")
+check_includes(src/huc1 "clang/|huc/huc0/|huc0/|driver/")
 check_includes(src/common "clang/|huc/(clang|front|huc0|analysis)/|front/|huc0/|analysis/|driver/")
 check_includes(src/clang "huc/(front|analysis|huc0)/|front/|analysis/|huc0/|driver/")
 check_includes(src/front "clang/|huc/(analysis|huc0)/|analysis/|huc0/|driver/")
 check_includes(src/analysis "clang/|huc/huc0/|huc0/|driver/")
 check_includes(src/huc0 "clang/|driver/")
-check_includes(src/driver "clang/|front/|analysis/|huc0/")
+check_includes(src/driver "clang/|front/|analysis/|huc0/|huc1/|interp/")

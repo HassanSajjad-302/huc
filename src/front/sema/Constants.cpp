@@ -88,7 +88,7 @@ void Evaluator::check_self(ExprId id, SymbolId global, bool read_pointee) {
     }
 }
 
-void Evaluator::global(Program &program, SymbolId id) {
+void Evaluator::global(Program &program, SymbolId id, bool entry_pending) {
     poll(cancel);
     auto &g = program.symbols[id];
     auto expr = p.definition(id).value;
@@ -116,7 +116,7 @@ void Evaluator::global(Program &program, SymbolId id) {
     g.constant = result.known();
     if (g.constant)
         program.initializers.emplace(id, std::move(result.data));
-    if (!p.entry && (!g.constant || types[g.type].advanced)) {
+    if (!entry_pending && !p.entry && (!g.constant || types[g.type].advanced)) {
         auto &message = d.report(D::err_global_startup, first_runtime ? first_runtime : g.span,
                                  {g.name, g.constant ? "shutdown" : "startup"});
         if (first_runtime)

@@ -57,6 +57,8 @@ struct Type {
     Name count;
     Attributes attributes;
     std::vector<TypeId> params;
+    ExprId queried; // Operand of type_of in a selected HUC1 body.
+    bool inferred = false;
 };
 struct Expr {
     enum Kind {
@@ -160,6 +162,9 @@ struct Decl {
     Path path;
     Name alias;
     Span c_text;
+    bool implicit = false;
+    bool defined_in_record = false;
+    bool deferred = false; // A checked staging signature with an on-demand body.
 };
 struct File {
     FileId id;
@@ -186,7 +191,8 @@ struct Number {
 Number parse_number(std::string_view);
 std::optional<std::string> unescape(std::string_view);
 int precedence(std::string_view op);
-void lex(File &, const Sources &, Diagnostics &, std::stop_token cancel = {});
+void lex(File &, const Sources &, Diagnostics &, std::stop_token cancel = {},
+         Language = Language::Huc0);
 File parse(Tree &, FileId, Sources &, Diagnostics &, Language = Language::Huc0,
            std::stop_token cancel = {});
 std::string dump(const Tree &, const File &);

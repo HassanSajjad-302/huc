@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace huc::stage {
+inline constexpr std::string_view standard_library = R"__huc_std__(@STANDARD_LIBRARY@)__huc_std__";
+}

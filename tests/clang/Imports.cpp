@@ -5,6 +5,37 @@ namespace {
 using namespace huc;
 using test::Fixture;
 
+TEST(c_through_huc_only_modules) {
+    test::Program app(OptimizationLevel::O0);
+    auto &r = app.request;
+    r.overlays[app.tmp.path / "native.huc0"] = R"(module native;
+extern "C" {
+#define BASE 40
+int load(void){ return BASE; }
+})";
+    r.overlays[app.tmp.path / "middle.huc0"] = "module middle; pub import native;";
+    r.overlays[app.tmp.path / "wrapper.huc0"] = "module wrapper; pub import middle;";
+    app.source(R"(module app;import wrapper;
+extern "C" {int answer(void){return load()+2;}}
+fn main()->i32{return c::answer()-42;}
+)");
+    r.write_dependency_record = app.tmp.path / "settings.json";
+    app.compile();
+    CHECK(app.run().empty());
+    r.dependency_record = r.write_dependency_record;
+    r.write_dependency_record.reset();
+    r.debug_info = true;
+    auto second = app.compile();
+    CHECK(app.run().empty());
+    CHECK(second.analysis.dependencies().modules.size() == 4);
+    r.dependency_record.reset();
+    r.overlays[r.root] = "module app;import wrapper;fn main()->i32{return c::load()-40;}";
+    app.compile();
+    CHECK(app.run().empty());
+    r.overlays[app.tmp.path / "wrapper.huc0"] = "module wrapper; import middle;";
+    Fixture(r).expect(D::err_c_name);
+}
+
 TEST(c_conflicting_link_names) {
     for (auto declaration : {"int hook(void);", "extern _Thread_local int hook;"}) {
         auto source = std::string("extern \"C\" { ") + declaration +
@@ -55,6 +86,45 @@ TEST(c_import_indirect_conflict) {
     r.overlays["forward.huc0"] = R"(module forward; extern "C" {struct A;})";
     r.overlays[r.root] = "module app; import first; import forward; import second;";
     Fixture(r).expect(D::err_c_conflict);
+}
+
+TEST(c_qualified_alias_layout) {
+    std::string first = R"(
+extern "C" {
+    struct pair { int a; struct node *next; };
+    struct node { int v; };
+    union field { int value; unsigned int other; };
+    int local_only(void);
+}
+type Pair=c::struct_pair;
+type Field=c::union_field;
+module lib;
+extern "C" {struct pair;}
+type Alias=test::Pair*;
+fn sum(p:test::Pair*)->i32{return p->a+p->next->v;}
+fn bytes()->usize{return size_of<test::Pair>();}
+fn step(p:test::Pair*)->test::Pair*{return p+1;}
+fn copy_pair(p:test::Pair)->test::Pair{return p;}
+fn value(f:test::Field*)->i32{return f->value;}
+)";
+    Fixture(first + R"(module third;
+fn indirect(p:lib::Alias)->i32{return p->next->v;})")
+        .valid();
+    Fixture(first + "fn same_tag()->usize{return size_of<c::struct_pair>();}")
+        .expect(D::err_c_incomplete);
+    Fixture(first + "fn unknown()->i32{return c::local_only();}").expect(D::err_c_name);
+    Fixture(first + "module third;fn unknown()->usize{return size_of<c::struct_pair>();}")
+        .expect(D::err_c_name);
+    std::string forward = R"(
+extern "C" {struct S;}
+type Alias=c::struct_S;
+module receiver;
+fn opaque(p:test::Alias*)->bool{return p==null;}
+)";
+    std::string definition = R"(module test;extern "C" {struct S{int n;};}module receiver;)";
+    std::string read = "fn read(p:test::Alias*)->i32{return p->n;}";
+    Fixture(forward + read + definition).expect(D::err_c_incomplete);
+    Fixture(forward + definition + read).valid();
 }
 
 TEST(c_import_incomplete_view) {

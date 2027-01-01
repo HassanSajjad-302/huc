@@ -71,6 +71,7 @@ class Lexer {
     File &file;
     std::string_view source;
     Diagnostics &diags;
+    Language language;
     uint32_t pos = 0;
     char peek(unsigned offset = 0) const {
         return pos + offset < source.size() ? source[pos + offset] : '\0';
@@ -161,7 +162,9 @@ class Lexer {
         }
         auto raw = source.substr(start, pos - start);
         auto parsed = parse_number(raw);
-        if (!parsed.valid) {
+        // A deferred token may never be selected. Its spelling is checked
+        // when the concrete preparation is lexed by the shared parser.
+        if (!parsed.valid && language == Language::Huc0) {
             auto base = parsed.base == 16  ? "hexadecimal"
                         : parsed.base == 8 ? "octal"
                         : parsed.base == 2 ? "binary"
@@ -175,8 +178,8 @@ class Lexer {
     }
 
   public:
-    Lexer(File &f, const Sources &sources, Diagnostics &d)
-        : file(f), source(*sources[f.id].buffer), diags(d) {}
+    Lexer(File &f, const Sources &sources, Diagnostics &d, Language l)
+        : file(f), source(*sources[f.id].buffer), diags(d), language(l) {}
     void run(std::stop_token cancel) {
         uint32_t bad = 0;
         if (!utf8(source, bad))
@@ -216,7 +219,12 @@ class Lexer {
             }
             ++pos;
             if ("()[]{}:@#,;.=<>+-*/%&|^!~?"sv.find(c) == std::string_view::npos) {
-                diags.report(D::err_token, span(start), {std::string(1, c)});
+                if (language == Language::Huc1 && c == '$') {
+                    emit(K::Punctuation, start);
+                    continue;
+                }
+                if (language == Language::Huc0)
+                    diags.report(D::err_token, span(start), {std::string(1, c)});
                 emit(K::Invalid, start);
                 continue;
             }
@@ -362,8 +370,8 @@ std::optional<std::string> unescape(std::string_view s) {
     }
     return result;
 }
-void lex(File &f, const Sources &s, Diagnostics &d, std::stop_token c) {
-    Lexer(f, s, d).run(c);
+void lex(File &f, const Sources &s, Diagnostics &d, std::stop_token c, Language language) {
+    Lexer(f, s, d, language).run(c);
 }
 std::string Path::str(std::string_view sep) const {
     std::string result;

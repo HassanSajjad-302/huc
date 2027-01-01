@@ -299,10 +299,12 @@ struct Program {
     std::set<Span> incomplete_uses;
     SymbolId entry;
     std::vector<Reference> references;
-    std::vector<HirExpr> exprs;
-    std::vector<HirStmt> statements;
-    std::vector<SymbolId> bindings;
-    std::vector<TypeId> type_refs;
+    // A type request during expression checking may append declarations.
+    // References into the outer expression must survive those additions.
+    std::deque<HirExpr> exprs;
+    std::deque<HirStmt> statements;
+    std::deque<SymbolId> bindings;
+    std::deque<TypeId> type_refs;
     std::map<foreign::TypeId, TypeId> foreign_types;
     void allocate_hir();
     HirExpr &expr(ExprId id) { return exprs.at(id.index); }

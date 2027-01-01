@@ -11,6 +11,7 @@ struct Loader {
     Sources &sources;
     Diagnostics &diagnostics;
     const AnalysisRequest &request;
+    syntax::Language language;
     Graph graph;
     std::vector<fs::path> roots;
     std::map<FileId, ModuleId> providers;
@@ -76,8 +77,7 @@ struct Loader {
             }
             return it->second;
         }
-        auto f = syntax::parse(tree, file, sources, diagnostics, syntax::Language::Huc0,
-                               request.cancellation);
+        auto f = syntax::parse(tree, file, sources, diagnostics, language, request.cancellation);
         if (diagnostics.stopped())
             return {};
         auto name = f.module;
@@ -145,15 +145,15 @@ struct Loader {
 };
 } // namespace
 
-Graph load_modules(syntax::Tree &tree, Sources &sources, Diagnostics &d,
-                   const AnalysisRequest &req) {
+Graph load_modules(syntax::Tree &tree, Sources &sources, Diagnostics &d, const AnalysisRequest &req,
+                   syntax::Language language) {
     std::string error;
     auto root = sources.load(req.root, error);
     if (!root) {
         d.report(D::err_input, {}, {req.root.string(), error});
         return {};
     }
-    Loader loader{tree, sources, d, req};
+    Loader loader{tree, sources, d, req, language};
     loader.roots = req.import_roots;
     if (loader.roots.empty())
         loader.roots.push_back(sources[root].path.parent_path());

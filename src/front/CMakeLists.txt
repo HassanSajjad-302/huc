@@ -3,6 +3,7 @@ huc_library(huc_front
     syntax/Parser.cpp
     Modules.cpp
     sema/Types.cpp
+    sema/Inference.cpp
     sema/Enums.cpp
     sema/Control.cpp
     sema/Constants.cpp

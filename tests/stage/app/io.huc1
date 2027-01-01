@@ -1,0 +1,8 @@
+module app.io;
+extern "C" {
+#include <stdio.h>
+}
+pub fn println(x:i32)->void{c::printf("%d\n",x);}
+pub fn println(x:usize)->void{c::printf("%zu\n",x);}
+pub fn println(x:c8*)->void{c::puts(x);}
+pub fn println(x:i32,y:i32,z:i32)->void{c::printf("%d %d %d\n",x,y,z);}

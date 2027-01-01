@@ -1,15 +1,204 @@
 #include "front/sema/Checker.h"
+#include "front/sema/Constants.h"
+#include "llvm/ADT/ScopeExit.h"
 
 namespace huc::front {
 using syntax::Decl;
 
 void check(Program &p, Sources &src, Diagnostics &d, foreign::Session &c,
-           const AnalysisRequest &req) {
-    p.graph = load_modules(p.tree, src, d, req);
+           const AnalysisRequest &req, CheckOptions options) {
+    p.graph = load_modules(p.tree, src, d, req, options.language);
     p.allocate_hir();
     if (d.stopped())
         return;
-    Checker(p, src, d, c, req).run();
+    Checker(p, src, d, c, req, options).run();
+}
+
+Preparation::Preparation(Program &p, Sources &sources, Diagnostics &d, foreign::Session &c,
+                         const AnalysisRequest &request, CheckOptions opts)
+    : checker_(std::make_unique<Checker>(p, sources, d, c, request, opts)) {
+}
+Preparation::~Preparation() = default;
+
+void Preparation::begin(ModuleId module, std::string_view space, foreign::Position boundary) {
+    auto &c = *checker_;
+    auto &p = c.p;
+    if (c.d.stopped())
+        return;
+    poll(c.req.cancellation);
+    p.allocate_hir();
+    c.old_checked.resize(p.exprs.size());
+    c.literals.resize(p.exprs.size());
+    c.alias_targets.resize(c.tree.types.size());
+    c.requirements.resize(p.exprs.size());
+    c.held.clear();
+    c.allow_wait = false;
+    c.module = module;
+    c.space = space;
+    c.boundary = boundary;
+    c.section_positions[boundary.unit] = boundary;
+}
+
+int Preparation::rank(ExprId expr, TypeId expected, ModuleId module, std::string_view space,
+                      foreign::Position pos) {
+    begin(module, space, pos);
+    auto &c = *checker_;
+    if (c.d.stopped())
+        return -1;
+    c.hint(expr);
+    return c.argument_rank(expr, expected);
+}
+
+std::span<const TypeId> Preparation::waiting_for(DeclId id) const {
+    auto it = checker_->waiting.find(id);
+    if (it == checker_->waiting.end())
+        return {};
+    return it->second;
+}
+
+// An open record advertises only its explicit early promises. Once
+// the fields have been prepared, a property can follow them through
+// unfinished layouts. Record an obligation only for the requested type.
+bool Checker::early_property(TypeId type, bool copy) const {
+    std::set<TypeId> active;
+    auto property = [&](auto &self, TypeId id) -> bool {
+        auto &t = types[id];
+        if (t.complete)
+            return copy ? t.copyable && !t.abstract : t.relocatable;
+        if (t.kind == Kind::Array)
+            return self(self, t.element);
+        if (!t.declaration || t.native_union())
+            return true;
+        auto &decl = symbols[t.declaration];
+        if (copy ? decl.attrs.nocopy : decl.attrs.norelocate)
+            return false;
+        if (!waiting.contains(decl.definition) || !active.insert(id).second)
+            return true;
+        auto pop = llvm::scope_exit([&] { active.erase(id); });
+        if (copy) {
+            if (t.copy && !symbols[t.copy].attrs.fieldwise)
+                return true;
+            if (!t.copy && (t.drop || decl.attrs.norelocate))
+                return false;
+        }
+        if (t.base && !self(self, t.base))
+            return false;
+        for (auto field : t.fields)
+            if (!self(self, symbols[field].type))
+                return false;
+        return true;
+    };
+    return property(property, type);
+}
+
+// Follow the failed property through the resolved layout, so the
+// diagnostic points at the field that prevents a copy or relocation.
+void Checker::explain_property(Diagnostic &error, TypeId type, bool copy) const {
+    auto fails = [&](TypeId id) { return copy ? !types[id].copyable : !types[id].relocatable; };
+    auto property = copy ? "is_copyable" : "is_relocatable";
+    while (type && fails(type)) {
+        auto &t = types[type];
+        if (t.kind == Kind::Array) {
+            type = t.element;
+            continue;
+        }
+        if (!t.declaration || t.native_union())
+            return;
+        auto &decl = symbols[t.declaration];
+        if (decl.attrs.norelocate || (copy && decl.attrs.nocopy)) {
+            error.note(D::note_dependency, decl.span, {property, t.name});
+            return;
+        }
+        if (copy && t.drop && !t.copy) {
+            error.note(D::note_dependency, symbols[t.drop].span,
+                       {t.name, "a copy method alongside drop"});
+            return;
+        }
+        if (t.base && fails(t.base)) {
+            error.note(D::note_dependency, decl.span, {t.name, types[t.base].name});
+            type = t.base;
+            continue;
+        }
+        auto it = std::find_if(t.fields.begin(), t.fields.end(),
+                               [&](auto f) { return fails(symbols[f].type); });
+        if (it == t.fields.end())
+            return;
+        auto &field = symbols[*it];
+        error.note(D::note_dependency, field.span,
+                   {t.name + "." + field.name, types[field.type].name});
+        type = field.type;
+    }
+}
+
+void Checker::prepare_record(TypeId id, Span site) {
+    auto &type = types[id];
+    if (!options.prepare || type.complete || type.foreign || type.kind != Kind::Record ||
+        d.stopped())
+        return;
+    auto &active = static_cast<CheckingContext &>(*this);
+    auto prior = std::exchange(active, {});
+    auto restore = llvm::scope_exit([&] { active = std::move(prior); });
+    options.prepare(id, site);
+}
+
+void Preparation::check(DeclId id, ModuleId module, std::string_view space,
+                        foreign::Position boundary, bool external_storage, SymbolId activation,
+                        bool allow_wait) {
+    auto &c = *checker_;
+    auto &p = c.p;
+    begin(module, space, boundary);
+    if (c.d.stopped())
+        return;
+    auto &decl = p.tree.decls[id];
+    c.allow_wait = allow_wait;
+    if (activation) {
+        // Each execution owns its body and parameters. Its signature and
+        // the type's existing dispatch table stay unchanged.
+        c.owner = p.symbols[activation].owner;
+        c.add_function(id, bool(c.owner), activation);
+        c.owner = {};
+        return;
+    }
+    if (external_storage && decl.kind == Decl::Function) {
+        auto n = c.forwards.size();
+        c.check_next(id);
+        c.forwards.resize(n);
+        return;
+    }
+    if (external_storage) {
+        auto t = c.type(decl.type);
+        if (!c.d.stopped())
+            c.declare(id, SymbolKind::Global, t);
+        return;
+    }
+    c.check_next(id);
+    if (!c.d.stopped() && decl.kind == Decl::Variable) {
+        constant::Evaluator evaluator(p, c.d, c.sources, c.req.cancellation);
+        evaluator.global(p, p.binding(id), true);
+    }
+}
+
+TypeId Preparation::resolve(syntax::TypeId type, ModuleId owner, std::string_view space,
+                            foreign::Position pos) {
+    auto &c = *checker_;
+    begin(owner, space, pos);
+    return c.d.stopped() ? error_type : c.type(type);
+}
+
+void Preparation::finish() {
+    auto &c = *checker_;
+    if (!c.d.stopped())
+        c.finish_file();
+    if (!c.d.stopped() && !c.early.empty()) {
+        auto &[type, queries] = *c.early.begin();
+        auto &t = c.types[type];
+        auto &q = queries.front();
+        c.d.report(D::err_incomplete_type, q.site,
+                   {q.copyable ? "is_copyable" : "is_relocatable", t.name})
+            .note(D::note_declaration, c.symbols[t.declaration].span, {t.name});
+    }
+    if (!c.d.stopped())
+        c.check_exports();
 }
 
 void Checker::run() {
@@ -43,7 +232,7 @@ void Checker::run() {
                 units[space].blocks.push_back(item.c_text);
         }
         auto &positions = views[id];
-        const auto &record = c.options().record;
+        auto record = options.units ? options.units : c.options().record.get();
         const auto flat = id == p.graph.root && p.graph.order.size() == 1 && m.imports.empty();
         if (record) {
             // A flattened HUC0 file can put its root namespace first.
@@ -108,6 +297,8 @@ void Checker::run() {
         types[char_type].is_signed = c.char_is_signed();
     for (auto id : p.graph.order) {
         module = id;
+        section_positions.clear();
+        supplied_layouts.clear();
         auto &m = p.graph.modules[id];
         auto &positions = views.at(id);
         space = m.name;
@@ -120,11 +311,13 @@ void Checker::run() {
             if (item.kind == Decl::Foreign)
                 ++position.block;
             boundary = position;
+            section_positions[boundary.unit] = boundary;
             check_next(key);
             if (d.stopped())
                 return;
         }
-        finish_file();
+        if (!options.partial)
+            finish_file();
         if (d.stopped())
             return;
     }
@@ -138,9 +331,12 @@ void Checker::run() {
 void Checker::check_next(DeclId key) {
     auto &decl = tree.decls[key];
     switch (decl.kind) {
-    case Decl::Alias:
-        declare(key, SymbolKind::Alias, type(decl.type));
+    case Decl::Alias: {
+        auto alias = declare(key, SymbolKind::Alias, type(decl.type));
+        if (alias)
+            alias_sections[alias] = boundary.unit;
         break;
+    }
     case Decl::Enum:
         enumeration(key);
         break;
@@ -172,6 +368,16 @@ void Checker::finish_file() {
 
 void Checker::structure(DeclId key) {
     auto &decl = tree.decls[key];
+    if (waiting.erase(key)) {
+        owner = symbols[p.binding(key)].type;
+        for (auto field : types[owner].fields) {
+            auto &s = symbols[field];
+            if (!require_object(s.type, s.span, "field"))
+                return;
+        }
+        finish_structure(key);
+        return;
+    }
     auto qual = space + "::" + decl.name.text;
     auto found = p.registry.find(qual);
     auto id = found == p.registry.end() ? SymbolId{} : found->second;
@@ -203,8 +409,11 @@ void Checker::structure(DeclId key) {
     }
     const bool is_union = decl.kind == Decl::Union;
     auto attrs = attributes(decl.attributes, is_union ? On::Union : On::Structure);
-    if (decl.forward && !decl.attributes.empty())
-        d.report(D::err_forward_attribute, decl.attributes[0].span, {decl.attributes[0].name.text});
+    if (decl.forward)
+        for (auto &attr : decl.attributes)
+            if (options.language != syntax::Language::Huc1 || is_union ||
+                (attr.name.text != "nocopy" && attr.name.text != "norelocate"))
+                d.report(D::err_forward_attribute, attr.span, {attr.name.text});
     if (d.stopped())
         return;
     if (id) {
@@ -223,6 +432,13 @@ void Checker::structure(DeclId key) {
                 .note(D::note_declaration, symbols[id].span, {decl.name.text});
             return;
         }
+        if (options.language == syntax::Language::Huc1 &&
+            (symbols[id].attrs.nocopy != attrs.nocopy ||
+             symbols[id].attrs.norelocate != attrs.norelocate)) {
+            d.report(D::err_forward_mismatch, decl.name.span, {decl.name.text, "attributes"})
+                .note(D::note_declaration, symbols[id].span, {decl.name.text});
+            return;
+        }
         bind(key, id);
     } else {
         id = declare(key, SymbolKind::Type);
@@ -230,6 +446,7 @@ void Checker::structure(DeclId key) {
         types[symbols[id].type].is_union = is_union;
     }
     if (decl.forward) {
+        symbols[id].attrs = attrs;
         p.incomplete_uses.insert(decl.name.span);
         return;
     }
@@ -245,6 +462,7 @@ void Checker::structure(DeclId key) {
         if (!bsym)
             return;
         auto b = symbols[bsym].type;
+        prepare_record(b, decl.path.span());
         auto &base = types[b];
         if (!symbols[bsym].is_type() || !base.declaration || b == owner || !base.inheritable ||
             !base.complete) {
@@ -269,7 +487,31 @@ void Checker::structure(DeclId key) {
         else
             add_function(item);
     }
+    if (!held.empty()) {
+        waiting.emplace(key, std::move(held));
+        owner = {};
+        return;
+    }
+    if (!d.stopped())
+        finish_structure(key);
+}
+
+void Checker::finish_structure(DeclId key) {
+    auto &decl = tree.decls[key];
+    auto &t = types[owner];
     layout_record(owner);
+    if (!d.stopped() && options.complete_structure && !t.is_union) {
+        // The staging client can append declarations using resolved field
+        // types. Check them through the same paths as written declarations.
+        auto previous = decl.members.size();
+        options.complete_structure(p, key, owner);
+        p.allocate_hir();
+        alias_targets.resize(tree.types.size());
+        for (size_t i = previous; i < decl.members.size() && !d.stopped(); ++i)
+            add_function(decl.members[i]);
+        if (t.copy)
+            t.copyable = true;
+    }
     if (t.copy && symbols[t.copy].attrs.fieldwise) {
         auto check = [&](TypeId type, const std::string &name) {
             if (!types[type].copyable)
@@ -279,6 +521,21 @@ void Checker::structure(DeclId key) {
             check(t.base, types[t.base].name);
         for (auto field : t.fields)
             check(symbols[field].type, symbols[field].name);
+    }
+    if (auto answers = early.find(owner); answers != early.end()) {
+        for (auto query : answers->second) {
+            bool actual = query.copyable ? t.copyable && !t.abstract : t.relocatable;
+            if (query.answer != actual && !d.stopped()) {
+                auto property = query.copyable ? "is_copyable" : "is_relocatable";
+                auto &error = d.report(
+                    D::err_early_answer, query.site,
+                    {property, query.answer ? "true" : "false", t.name, actual ? "true" : "false"});
+                error.note(D::note_dependency, decl.name.span, {property, t.name});
+                if (!actual)
+                    explain_property(error, owner, query.copyable);
+            }
+        }
+        early.erase(answers);
     }
     check_field_defaults();
 
@@ -314,6 +571,18 @@ void Checker::add_field(DeclId key) {
     } else if (decl.value)
         d.report(D::err_bit_field, s.span, {s.name, "padding cannot have an initializer"});
     rec.fields.push_back(field);
+    if (allow_wait && !types[ft].complete && !s.attrs.bits) {
+        auto part = ft;
+        while (types[part].kind == Kind::Array)
+            part = types[part].element;
+        if (types[part].kind == Kind::Record && !types[part].foreign) {
+            prepare_record(part, s.span);
+            if (!types[part].complete) {
+                held.push_back(part);
+                return;
+            }
+        }
+    }
     if (!require_object(ft, s.span, "field"))
         return;
     if (s.attrs.bits) {

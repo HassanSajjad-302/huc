@@ -56,5 +56,6 @@ struct Program {
         return result.message;
     }
 };
+void printer_roundtrip(const huc::AnalysisRequest &);
 void discover();
 } // namespace test

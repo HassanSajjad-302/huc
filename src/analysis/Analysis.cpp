@@ -10,7 +10,7 @@ Session::Session(const AnalysisRequest &r, bool emit, bool debug)
       foreign(state->sources, state->diagnostics,
               foreign::configuration(r, state->diagnostics, emit, debug)) {
 }
-void Session::run(const AnalysisRequest &r) {
+void Session::run(const AnalysisRequest &r, front::CheckOptions options) {
     auto &d = state->diagnostics;
     auto &p = state->program;
     if (d.stopped())
@@ -21,7 +21,7 @@ void Session::run(const AnalysisRequest &r) {
     }
     try {
         poll(r.cancellation);
-        front::check(p, state->sources, d, foreign, r);
+        front::check(p, state->sources, d, foreign, r, options);
         state->collect_dependencies(r, foreign);
         if (!d.stopped())
             foreign.validate();

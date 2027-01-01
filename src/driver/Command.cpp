@@ -1,14 +1,16 @@
 #include "driver/Command.h"
 #include "driver/Link.h"
 #include "huc/huc0/Compiler.h"
+#include "huc/huc1/Compiler.h"
 #include <algorithm>
 #include <ostream>
 
 namespace huc::driver {
 namespace {
 namespace fs = std::filesystem;
-constexpr auto usage = R"(Usage: huc <command> <root.huc0> [options]
+constexpr auto usage = R"(Usage: huc <command> <root.huc0|root.huc1> [options]
 
+  stage                 Expand HUC1 to checked HUC0, a map and C input record
   check                 Analyze a program without emitting machine code
   lower                 Write .ll and .huc.map, optionally .bc and .o
   build                 Compile and link a native executable
@@ -42,7 +44,7 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
     }
     const auto &cmd = args.front();
     if (cmd == "--version") {
-        output << "huc " HUC_VERSION " (HUC0, LLVM/Clang " HUC_LLVM_VERSION
+        output << "huc " HUC_VERSION " (HUC0 and HUC1 staging, LLVM/Clang " HUC_LLVM_VERSION
                   ")\ntarget: x86_64-unknown-linux-gnu\n";
         return 0;
     }
@@ -54,9 +56,7 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
         errors << "huc: " << message << '\n';
         return 2;
     };
-    if (cmd == "stage")
-        return fail("error [err-unsupported] HUC1 staging is unavailable");
-    if (cmd != "build" && cmd != "lower" && cmd != "check")
+    if (cmd != "stage" && cmd != "build" && cmd != "lower" && cmd != "check")
         return fail("unknown command '" + cmd + "'");
     Huc0CompileRequest r;
     fs::path out = "build", exe;
@@ -155,9 +155,16 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
             return fail("expected one root file");
     }
     if (r.root.empty())
-        return fail("expected a .huc0 root");
-    if (r.root.extension() != ".huc0")
-        return fail("error [err-unsupported] expected a .huc0 file");
+        return fail("expected a root file");
+    bool staging = r.root.extension() == ".huc1";
+    if (cmd == "stage" && !staging)
+        return fail("stage expects a .huc1 file");
+    if (cmd == "lower" && staging)
+        return fail("lower expects a .huc0 file, use stage first");
+    if (!staging && r.root.extension() != ".huc0")
+        return fail("expected a .huc0 or .huc1 file");
+    if (cmd == "stage" && (r.emit_object || r.emit_bitcode || r.write_dependency_record))
+        return fail("stage writes the HUC0 source and its sidecars");
     if (cmd == "check" && (r.emit_bitcode || r.emit_object || r.write_dependency_record))
         return fail("emitting artifacts requires lower or build");
     r.require_entry = cmd == "build";
@@ -165,9 +172,11 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
     r.output_directory = r.require_entry ? out / "llvm" : out;
     if (!r.require_entry && (!exe.empty() || !options.libraries.empty()))
         return fail("link options require build");
+    std::optional<Huc1ExpandResult> expansion;
     auto show = [&](const Analysis &analysis) {
         for (auto &diag : analysis.diagnostics())
-            errors << render(diag, analysis.sources(), json) << (json ? "\n" : "");
+            if (!expansion || diag.is_error())
+                errors << render(diag, analysis.sources(), json) << (json ? "\n" : "");
         if (ast)
             output << analysis.syntax_dump();
         if (hir)
@@ -176,6 +185,25 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
             output << analysis.mir_dump();
         return analysis.succeeded();
     };
+    auto executable = exe.empty() ? out / "bin" / r.root.stem() : exe;
+    if (staging) {
+        Huc1ExpandRequest request;
+        static_cast<AnalysisRequest &>(request) = r;
+        request.write_source_maps = r.write_source_maps;
+        if (cmd != "check")
+            request.output_directory = cmd == "stage" ? out : out / "huc0";
+        expansion.emplace(huc1_expand(request));
+        for (auto &diag : expansion->diagnostics())
+            errors << render(diag, expansion->sources(), json) << (json ? "\n" : "");
+        if (!expansion->succeeded())
+            return 1;
+        if (cmd != "build")
+            return show(*expansion->generated()) ? 0 : 1;
+        r.root = expansion->find(ArtifactKind::Huc0Source).value();
+        r.dependency_record = expansion->find(ArtifactKind::DependencyRecord);
+        r.import_roots.clear();
+        r.overlays.clear();
+    }
     if (cmd == "check")
         return show(huc0_analyze(r)) ? 0 : 1;
     auto result = huc0_compile(r);
@@ -185,9 +213,14 @@ int command(std::span<const std::string> args, std::ostream &output, std::ostrea
         options.target = r.target;
         options.sysroot = result.c_settings.sysroot;
         options.object = *result.find(ArtifactKind::Object);
-        options.output = exe.empty() ? out / "bin" / r.root.stem() : exe;
+        options.output = executable;
         auto path = Sources::normalize(options.output);
-        if (result.analysis.is_input(path) ||
+        if ((expansion && (expansion->is_input(path) ||
+                           std::any_of(expansion->artifacts().begin(), expansion->artifacts().end(),
+                                       [&](const auto &artifact) {
+                                           return path == Sources::normalize(artifact.path);
+                                       }))) ||
+            result.analysis.is_input(path) ||
             std::any_of(result.artifacts.begin(), result.artifacts.end(), [&](auto &artifact) {
                 return path == Sources::normalize(artifact.path);
             })) {

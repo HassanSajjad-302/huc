@@ -310,6 +310,17 @@ bool Session::Impl::build(UnitState &u) {
     }
     for (auto &dep : u.input.imports)
         u.dependency.imports.push_back({unit(dep.unit).input.name, dep.reexport});
+    // The first unit supplies target layout, keywords and ABI information
+    // even in a program entirely written in HUC. Further HUC-only units
+    // need their identity and import edges, but have no C to parse, emit
+    // or export. The configuration is common to the entire session.
+    if (u.input.blocks.empty() && u.id.index != 0) {
+        auto &target = *units.front();
+        if (!target.loaded)
+            return false;
+        u.dependency.configuration = target.dependency.configuration;
+        return true;
+    }
     for (auto span : u.input.blocks) {
         auto &src = sources[span.file];
         auto index = static_cast<unsigned>(u.blocks.size() + 1);
@@ -356,6 +367,8 @@ bool Session::Impl::build(UnitState &u) {
     for (auto &prior : units) {
         if (prior.get() == &u)
             break;
+        if (prior->pcm.empty())
+            continue;
         args.push_back("-fmodule-file=" + prior->module + "=" + prior->stem + ".pcm");
         args.push_back("-fmodule-map-file=" + prior->stem + ".modulemap");
     }

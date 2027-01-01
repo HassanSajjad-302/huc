@@ -150,9 +150,22 @@ struct Body {
 struct Unit {
     // Growing the unit must not copy earlier bodies. Their tables can throw on move.
     std::deque<Body> bodies;
+    std::map<SymbolId, size_t> functions;
+    std::map<TypeId, size_t> destructors;
+    const Body *function(SymbolId id) const {
+        auto it = functions.find(id);
+        return it == functions.end() ? nullptr : &bodies.at(it->second);
+    }
+    const Body *destructor(TypeId type) const {
+        auto it = destructors.find(type);
+        return it == destructors.end() ? nullptr : &bodies.at(it->second);
+    }
     std::string dump(const Program &) const;
 };
 
+// Incremental preparation uses the identical verified path as whole-unit lowering.
+bool append_function(Unit &, Program &, SymbolId, const Sources &, Diagnostics &, std::stop_token);
+bool append_destructor(Unit &, Program &, TypeId, const Sources &, Diagnostics &, std::stop_token);
 Unit lower(Program &, const Sources &, Diagnostics &, std::stop_token cancel = {});
 bool check(Body &, const Program &, Diagnostics &);
 void elaborate(Body &, const Program &);

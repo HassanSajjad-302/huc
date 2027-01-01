@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace huc {
@@ -79,30 +80,48 @@ FileId Sources::load(const fs::path &p, std::string &error) {
 }
 
 FileId Sources::add(fs::path path, std::string data, OriginId origin) {
-    if (data.size() >= UINT32_MAX)
-        throw std::length_error("input exceeds 4 GiB");
     path = normalize(path);
-    auto file = SourceFile{path,
-                           path.filename().string(),
-                           std::make_shared<const std::string>(std::move(data)),
-                           {0},
-                           origin};
-    for (uint32_t i = 0; i < file.buffer->size(); ++i)
-        if ((*file.buffer)[i] == '\n')
-            file.lines.push_back(i + 1);
-    auto id = files_.add(std::move(file));
+    auto id = add_buffer(path.filename().string(), std::move(data), origin);
+    files_[id].path = path;
     ids_[path] = id;
     return id;
 }
 
-void Sources::set_module(FileId id, std::string name) {
+FileId Sources::add_buffer(std::string name, std::string data, OriginId origin) {
+    if (data.size() >= UINT32_MAX)
+        throw std::length_error("input exceeds 4 GiB");
+    auto file = SourceFile{
+        {}, std::move(name), std::make_shared<const std::string>(std::move(data)), {0}, origin};
+    for (uint32_t i = 0; i < file.buffer->size(); ++i)
+        if ((*file.buffer)[i] == '\n')
+            file.lines.push_back(i + 1);
+    return files_.add(std::move(file));
+}
+
+void Sources::set_module(FileId id, std::string name, std::string_view extension) {
     std::replace(name.begin(), name.end(), '.', '/');
-    files_[id].logical_name = name + ".huc0";
+    files_[id].logical_name = name + std::string(extension);
 }
 
 std::string_view Sources::text(Span span) const {
     if (!span)
         return {};
     return std::string_view(*files_[span.file].buffer).substr(span.begin, span.end - span.begin);
+}
+std::vector<OriginId> Sources::trace(OriginId origin) const {
+    std::vector<OriginId> result;
+    std::vector<OriginId> pending{origin};
+    std::set<OriginId> visited;
+    while (!pending.empty()) {
+        auto id = pending.back();
+        pending.pop_back();
+        if (!id || !visited.insert(id).second)
+            continue;
+        result.push_back(id);
+        auto &item = origins[id];
+        pending.insert(pending.end(), item.alternatives.rbegin(), item.alternatives.rend());
+        pending.push_back(item.parent);
+    }
+    return result;
 }
 } // namespace huc

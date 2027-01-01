@@ -278,7 +278,9 @@ bool Session::macro(Position pos, std::string_view name) const {
                 return i->second;
         return {};
     };
-    if (auto active = test(from, pos.block))
+    // An empty unit sees the same predefined macros, up to the first
+    // C block. Its imports are still those of the requesting module.
+    if (auto active = from.ci ? test(from, pos.block) : test(*s.units.front(), 0))
         return *active;
     for (auto id : s.imports(from))
         if (test(s.unit(id), UINT32_MAX).value_or(false))

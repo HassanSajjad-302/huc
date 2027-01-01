@@ -87,7 +87,7 @@ class Evaluator {
               std::stop_token token = {})
         : p(program), types(p.types), tree(p.tree), d(diags), sources(src), cancel(token) {}
     // Classify a global of the program, report its errors and store its data.
-    void global(Program &, SymbolId);
+    void global(Program &, SymbolId, bool entry_pending = false);
     // The value of any checked expression. It reports nothing.
     Value value(ExprId);
     // The same as a condition: a `bool` that is known before the link.

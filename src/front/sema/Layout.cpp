@@ -79,6 +79,54 @@ void Checker::resolve_offset(ExprId id, TypeId target) {
     p.expr(id).constant = true;
 }
 
+void Checker::use_alias(SymbolId alias, TypeId id) {
+    auto origin = alias_sections.find(alias);
+    if (origin == alias_sections.end() || origin->second == boundary.unit)
+        return;
+    std::vector<TypeId> work{id};
+    while (!work.empty()) {
+        auto type = work.back();
+        work.pop_back();
+        auto &t = types[type];
+        if (t.pointer() || t.kind == Kind::Array)
+            work.push_back(t.element);
+        else if (t.kind == Kind::Record && t.foreign) {
+            auto &from = supplied_layouts[{boundary.unit, type}];
+            if (!from.insert(origin->second).second)
+                continue;
+            for (auto field : t.fields)
+                work.push_back(symbols[field].type);
+        }
+    }
+}
+
+bool Checker::complete_here(TypeId type, Span use) const {
+    auto id = types[type].foreign;
+    if (c.complete(id, boundary))
+        return true;
+    // A written c:: name retains its own C context. A qualified HUC
+    // alias can carry only layout, even through fields and later aliases.
+    auto it = direct_c_types.lower_bound(Span{use.file, use.begin, use.begin});
+    for (; it != direct_c_types.end() && it->first.file == use.file && it->first.begin < use.end;
+         ++it)
+        if (it->second == type)
+            return false;
+    std::vector<foreign::UnitId> work{boundary.unit};
+    std::set<foreign::UnitId> seen;
+    while (!work.empty()) {
+        auto unit = work.back();
+        work.pop_back();
+        if (!seen.insert(unit).second)
+            continue;
+        auto view = section_positions.find(unit);
+        if (view != section_positions.end() && c.complete(id, view->second))
+            return true;
+        if (auto next = supplied_layouts.find({unit, type}); next != supplied_layouts.end())
+            work.insert(work.end(), next->second.begin(), next->second.end());
+    }
+    return false;
+}
+
 bool Checker::require_object(TypeId id, Span span, std::string_view use, bool allow_abstract) {
     auto &t = types[id];
     if (!t.object()) {
@@ -86,7 +134,8 @@ bool Checker::require_object(TypeId id, Span span, std::string_view use, bool al
         return false;
     }
     if (t.foreign) {
-        if (!c.complete(t.foreign, boundary))
+        auto known = options.complete ? options.complete(id, span) : std::nullopt;
+        if (!(known ? *known : complete_here(id, span)))
             d.report(D::err_c_incomplete, span, {t.name});
         else if (!t.size)
             d.report(D::err_c_type, span, {t.name, std::string(use)})
@@ -95,6 +144,13 @@ bool Checker::require_object(TypeId id, Span span, std::string_view use, bool al
             return true;
         return false;
     }
+    if (!t.complete && t.kind == Kind::Array) {
+        if (array_type(t.element, t.count, span) == error_type)
+            return false;
+    } else
+        prepare_record(id, span);
+    if (d.stopped())
+        return false;
     if (!t.complete) {
         auto &msg = d.report(D::err_incomplete_type, span, {std::string(use), t.name});
         if (t.declaration)

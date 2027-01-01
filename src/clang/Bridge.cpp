@@ -131,6 +131,8 @@ bool Bridge::link(llvm::Module &target) {
     std::vector<std::string> restore;
     for (auto &unit : s.units) {
         auto &u = *unit;
+        if (!u.ci)
+            continue;
         auto &gen = *u.generator;
         gen.HandleTranslationUnit(u.ci->getASTContext());
         auto m = gen.ReleaseModule();

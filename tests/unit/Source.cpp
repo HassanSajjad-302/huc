@@ -15,6 +15,16 @@ TEST(source_overlay) {
     s.set_module(id, "demo.main");
     CHECK(s[id].logical_name == "demo/main.huc0");
 }
+TEST(source_private_buffers) {
+    Sources sources;
+    auto input = sources.add("one.huc1", "original");
+    auto a = sources.add_buffer("one.huc1", "first\nline");
+    auto b = sources.add_buffer("one.huc1", "second");
+    CHECK(a != b && a != input && b != input);
+    CHECK(sources.find("one.huc1") == input);
+    CHECK(sources[a].path.empty() && sources[a].line(2) == "line");
+    CHECK(sources[b].logical_name == "one.huc1");
+}
 TEST(diagnostic_templates) {
     Diagnostics d;
     d.report(D::err_unknown_name, {}, {"{example}"}).note(D::note_source, {});

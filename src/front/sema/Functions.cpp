@@ -90,7 +90,7 @@ SymbolId Checker::register_function(DeclId key, TypeId signature, Attributes att
     s.attrs = attrs;
     if (complete)
         s.definition = key;
-    else
+    else if (!decl.deferred)
         forwards.push_back(id);
     p.functions.push_back(id);
     if (owner) {
@@ -218,7 +218,7 @@ void Checker::check_override(SymbolId id, SymbolId inherited) {
     }
 }
 
-void Checker::add_function(DeclId key, bool in_impl) {
+void Checker::add_function(DeclId key, bool in_impl, SymbolId activation) {
     auto &decl = tree.decls[key];
     auto a = attributes(decl.attributes, on(decl.kind));
     if (a.fieldwise && (!decl.forward || in_impl)) {
@@ -230,7 +230,7 @@ void Checker::add_function(DeclId key, bool in_impl) {
         d.report(D::err_impl_member, decl.name.span, {decl.name.text});
         return;
     }
-    bool forward = decl.forward && !a.abstract && !a.fieldwise;
+    bool forward = decl.forward && !decl.deferred && !a.abstract && !a.fieldwise;
     if (a.abstract && !decl.forward)
         d.report(D::err_abstract_body, decl.name.span, {decl.name.text});
     if (forward)
@@ -267,7 +267,23 @@ void Checker::add_function(DeclId key, bool in_impl) {
     }
     auto sig_id = types.function(sig);
     validate_signature(sig_id, decl.span);
-    auto id = register_function(key, sig_id, a, in_impl);
+    SymbolId id;
+    if (activation && !d.stopped()) {
+        auto fn = symbols[activation];
+        if (fn.type != sig_id || decl.receiver != fn.receiver) {
+            d.report(D::err_forward_mismatch, decl.name.span, {fn.name, "compiler signature"})
+                .note(D::note_declaration, fn.span, {fn.name});
+            return;
+        }
+        fn.declaration = fn.definition = key;
+        fn.span = decl.name.span;
+        fn.attrs = a;
+        fn.params.clear();
+        fn.initializers.clear();
+        id = symbols.add(std::move(fn));
+        bind(key, id);
+    } else
+        id = register_function(key, sig_id, a, in_impl);
     if (!id)
         return;
     auto &f = symbols[id];
@@ -287,8 +303,20 @@ void Checker::add_function(DeclId key, bool in_impl) {
         f.params.push_back(sym);
     }
     function = {};
-    if (!owner || in_impl)
-        check_function(key, owner ? types[owner].fields.size() : 0);
+    if (!owner || in_impl) {
+        auto preceding = owner ? types[owner].fields.size() : 0;
+        auto original = activation ? symbols[activation].declaration : f.declaration;
+        if (owner && decl.kind == Decl::Constructor && tree.decls[original].defined_in_record) {
+            // Delaying the body does not make later fields legal targets
+            // of entries in an inline constructor.
+            auto &fields = types[owner].fields;
+            auto where = tree.decls[original].name.span;
+            preceding = std::count_if(fields.begin(), fields.end(), [&](auto field) {
+                return symbols[field].span.begin < where.begin;
+            });
+        }
+        check_function(key, preceding);
+    }
 }
 
 void Checker::check_function(DeclId key, size_t preceding_fields) {

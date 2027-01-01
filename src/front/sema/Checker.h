@@ -32,16 +32,9 @@ struct Scope {
     SymbolId result;
 };
 
-class Checker {
-    Program &p;
-    syntax::Tree &tree;
-    Types &types;
-    Table<SymbolId, Symbol> &symbols;
-    Sources &sources;
-    Diagnostics &d;
-    foreign::Session &c;
-    const AnalysisRequest &req;
-
+// Only the current lexical context changes when a declaration requests
+// another definition. All identities and accumulated facts remain shared.
+struct CheckingContext {
     ModuleId module;
     std::string space;
     foreign::Position boundary;
@@ -50,11 +43,46 @@ class Checker {
     std::vector<StmtId> loops;
     unsigned nesting = 0;
     std::vector<Scope> scopes;
+    ExprId active_statement, base_entry, pointer_cast;
+    bool allow_wait = false;
+    std::vector<TypeId> held;
+};
+
+class Checker : private CheckingContext {
+    friend class Preparation;
+    Program &p;
+    syntax::Tree &tree;
+    Types &types;
+    Table<SymbolId, Symbol> &symbols;
+    Sources &sources;
+    Diagnostics &d;
+    foreign::Session &c;
+    const AnalysisRequest &req;
+    CheckOptions options;
+
+    // Only HUC aliases explicitly named across sections of this file
+    // can supply a layout. No C lookup consults these tables.
+    std::map<foreign::UnitId, foreign::Position> section_positions;
+    std::map<SymbolId, foreign::UnitId> alias_sections;
+    std::map<std::pair<foreign::UnitId, TypeId>, std::set<foreign::UnitId>> supplied_layouts;
+    std::map<Span, TypeId> direct_c_types;
+    void use_alias(SymbolId, TypeId);
+    bool complete_here(TypeId, Span) const;
     using ImportKey = std::tuple<foreign::UnitId, std::string, foreign::TypeId, unsigned>;
     std::map<ImportKey, SymbolId> imported;
     std::map<std::string, TypeId> c_records;
     std::map<std::string, SymbolId> exports;
     std::vector<SymbolId> forwards;
+    struct EarlyAnswer {
+        Span site;
+        bool copyable, answer;
+    };
+    std::map<TypeId, std::vector<EarlyAnswer>> early;
+    std::map<DeclId, std::vector<TypeId>> waiting;
+    void prepare_record(TypeId, Span);
+    bool early_property(TypeId, bool copyable) const;
+    void explain_property(Diagnostic &, TypeId, bool copyable) const;
+    void finish_structure(DeclId);
     struct NameBinding {
         SymbolId symbol;
         TypeId qualifier;
@@ -63,9 +91,6 @@ class Checker {
     // The written type reached by each alias use, resolved in its defining scope.
     std::vector<syntax::TypeId> alias_targets;
     std::vector<Span> requirements;
-    ExprId active_statement;
-    ExprId base_entry;
-    ExprId pointer_cast;
     struct Failure {
         D code;
         Span site;
@@ -78,9 +103,9 @@ class Checker {
 
   public:
     Checker(Program &program, Sources &s, Diagnostics &d, foreign::Session &c,
-            const AnalysisRequest &req)
+            const AnalysisRequest &req, CheckOptions options)
         : p(program), tree(p.tree), types(p.types), symbols(p.symbols), sources(s), d(d), c(c),
-          req(req), requirements(program.exprs.size()) {}
+          req(req), options(options), requirements(program.exprs.size()) {}
     void run();
     void check_next(DeclId id);
 
@@ -117,12 +142,13 @@ class Checker {
     void resolve_offset(ExprId, TypeId);
     void add_field(DeclId);
     void check_field_defaults();
-    void add_function(DeclId, bool in_impl = false);
+    void add_function(DeclId, bool in_impl = false, SymbolId activation = {});
     void check_override(SymbolId, SymbolId);
     void check_function(DeclId, size_t preceding_fields);
     void check_init(SymbolId, size_t preceding_fields);
     void finish_init(SymbolId);
     void check_variable(DeclId, bool global = false);
+    TypeId infer(syntax::TypeId pattern, TypeId actual);
     void statement(StmtId, bool scope = true);
     SymbolId result_local() const;
     void local(SymbolId);

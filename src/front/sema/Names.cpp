@@ -14,7 +14,7 @@ bool Checker::intrinsic_name(std::string_view name) const {
 
 void Checker::record_type_use(Span span, TypeId id) {
     auto &t = types[id];
-    if (t.kind == Kind::Record && (!t.complete || (t.foreign && !c.complete(t.foreign, boundary))))
+    if (t.kind == Kind::Record && (!t.complete || (t.foreign && !complete_here(id, span))))
         p.incomplete_uses.insert(span);
 }
 void Checker::bind(DeclId decl, SymbolId id) {
@@ -160,6 +160,7 @@ SymbolId Checker::lookup(const Path &path, TypeId *qualifier) {
             record_type_use(parts[parts.size() - 2].span, type);
             if (qualifier)
                 *qualifier = type;
+            prepare_record(type, path.span());
             auto sym = p.member(type, last.text);
             if (!sym && (types[type].kind != Kind::Record ||
                          require_object(type, path.span(), "member access", true)))
@@ -199,6 +200,25 @@ TypeId Checker::type(syntax::TypeId id, std::string_view inline_field) {
         return binding;
     auto &s = tree.types[id];
     binding = error_type;
+    if (s.inferred) {
+        if (!inline_field.empty())
+            d.report(D::err_auto_field, s.span, {std::string(inline_field)});
+        else
+            d.report(D::err_auto_context, s.span);
+        return binding;
+    }
+    if (s.queried) {
+        if (!function) {
+            d.report(D::err_type_of_context, s.span, {"a declaration header"});
+            return binding;
+        }
+        auto t = expression(s.queried);
+        if (t == null_type)
+            d.report(D::err_type_of_operand, s.span, {text(s.queried)});
+        else if (!d.stopped())
+            binding = t;
+        return binding;
+    }
     switch (s.kind) {
     case syntax::Type::Named: {
         if (s.name.parts.size() == 1)
@@ -217,7 +237,11 @@ TypeId Checker::type(syntax::TypeId id, std::string_view inline_field) {
             break;
         }
         binding = symbols[sym].type;
+        if (s.name.parts.size() == 2 && s.name.parts.front().text == "c")
+            direct_c_types.emplace(s.span, binding);
         if (symbols[sym].kind == SymbolKind::Alias && symbols[sym].declaration) {
+            if (s.name.parts.size() > 1 && symbols[sym].module == module)
+                use_alias(sym, binding);
             // Save the final spelling now. Looking up an imported alias again
             // during a diagnostic would use the caller's namespace.
             auto target = tree.decls[symbols[sym].declaration].type;
@@ -251,7 +275,14 @@ TypeId Checker::type(syntax::TypeId id, std::string_view inline_field) {
             d.report(D::err_array_count, s.count.span, {s.count.text});
             break;
         }
-        binding = array_type(elem, size.low_bits(), s.span);
+        // An array field can be named before its element has a layout.
+        // Its count is already fixed. Complete the dimensions inside-out
+        // when the enclosing record resumes.
+        if (allow_wait && !inline_field.empty() && !types[elem].complete && !types[elem].foreign &&
+            (types[elem].kind == Kind::Record || types[elem].kind == Kind::Array))
+            binding = types.array(elem, size.low_bits());
+        else
+            binding = array_type(elem, size.low_bits(), s.span);
         break;
     }
     case syntax::Type::Function: {

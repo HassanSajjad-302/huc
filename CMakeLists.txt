@@ -42,6 +42,7 @@ endfunction()
 
 huc_library(huc_common
     src/common/Source.cpp
+    src/common/Publish.cpp
     src/common/Numbers.cpp
     src/common/Diagnostics.cpp)
 # Public numeric values use APInt. Clients need the same headers and
@@ -50,6 +51,8 @@ target_link_libraries(huc_common PUBLIC huc_messages huc_llvm_options LLVMSuppor
 add_subdirectory(src/clang)
 add_subdirectory(src/front)
 add_subdirectory(src/analysis)
+add_subdirectory(src/interp)
+add_subdirectory(src/huc1)
 add_subdirectory(src/huc0)
 add_subdirectory(src/driver)
 if(BUILD_TESTING)

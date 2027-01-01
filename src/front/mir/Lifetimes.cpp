@@ -43,8 +43,8 @@ struct Slot {
 
 bool constructor(const Program &p, const Instruction &op) {
     return op.code == Code::Call && op.symbol && p.symbols[op.symbol].owner &&
-           p.symbols[op.symbol].definition &&
-           p.definition(op.symbol).kind == syntax::Decl::Constructor;
+           p.symbols[op.symbol].declaration &&
+           p.tree.decls[p.symbols[op.symbol].declaration].kind == syntax::Decl::Constructor;
 }
 // Whether this call needs a receiver that is there already.
 bool calls_method(const Program &p, const Instruction &op) {

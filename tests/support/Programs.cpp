@@ -226,6 +226,13 @@ void discover() {
                 name.starts_with("optional/")) {
                 cases().push_back({name, [path] { diagnostic(path); }});
             } else {
+                cases().push_back({"printer/" + name, [path] {
+                    Program test(huc::OptimizationLevel::O0);
+                    test.request.root = path;
+                    if (illustrative(path))
+                        fixture(test, path);
+                    printer_roundtrip(test.request);
+                }});
                 if (!illustrative(path))
                     cases().push_back({"misspelled/" + name, [path] { misspelled(path); }});
                 for (auto level : {huc::OptimizationLevel::O0, huc::OptimizationLevel::O1,

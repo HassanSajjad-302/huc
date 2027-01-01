@@ -17,8 +17,8 @@ add_library(check_messages OBJECT unit/diagnostics.cpp)
 target_link_libraries(check_messages PRIVATE huc_messages huc_options)
 
 # These tests build with the same includes as an external C++ client.
-add_library(huc_client_tests OBJECT unit/Client.cpp)
-target_link_libraries(huc_client_tests PRIVATE huc0)
+add_library(huc_client_tests OBJECT unit/Client.cpp unit/StageClient.cpp)
+target_link_libraries(huc_client_tests PRIVATE huc0 huc1)
 target_include_directories(huc_client_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_executable(huc_tests
@@ -28,6 +28,13 @@ add_executable(huc_tests
     clang/Imports.cpp
     unit/Source.cpp
     unit/Syntax.cpp
+    unit/Printer.cpp
+    unit/Interpreter.cpp
+    unit/Stage.cpp
+    unit/Staging.cpp
+    unit/StageExecution.cpp
+    unit/StageDeclarations.cpp
+    unit/StageLayouts.cpp
     unit/Modules.cpp
     unit/Check.cpp
     unit/Control.cpp

@@ -1,0 +1,21 @@
+module game.demo;
+
+extern "C" {
+#line 2 "game/demo.huc1"
+
+    #include <stdio.h>
+}
+
+fn adjust(x: i32) -> i32 {
+    if (x < 0) {
+        return -x;
+    }
+    return x * 2 + 1;
+}
+
+fn main() -> i32 {
+    let a: i32 = 9;
+    let b: i32 = adjust(-8);
+    c::printf("computed %d, dynamic %d\n", a, b);
+    return a == 9 && b == 8 ? 0 : 1;
+}

@@ -1,0 +1,17 @@
+module game.demo;
+extern "C" {
+    #include <stdio.h>
+}
+let1 Count: i32 = 4;
+fn adjust(x:i32)->i32 {
+    if (x<0) { return -x; }
+    return x * 2 + 1;
+}
+fn main()->i32 {
+    let a: auto = @adjust(Count);
+    let b: i32 = adjust(-8);
+    if1 (Count == 4) {
+        c::printf("computed %d, dynamic %d\n", a,b);
+    } else { skipped invalid syntax ! { @ = ??? } }
+    return a==9 && b==8 ? 0 : 1;
+}

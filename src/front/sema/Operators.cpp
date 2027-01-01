@@ -271,6 +271,48 @@ TypeId Checker::intrinsic(ExprId id, TypeId) {
         return error_type;
     auto &t = types[target];
     auto op = e.op.text;
+    if (op == "is_basic" || op == "is_copyable" || op == "is_relocatable" ||
+        op == "is_default_initializable") {
+        if (!e.args.empty()) {
+            d.report(D::err_intrinsic_arguments, e.span,
+                     {op, "no values", std::to_string(e.args.size())});
+            return error_type;
+        }
+        prepare_record(target, e.span);
+        if (options.language == syntax::Language::Huc1 && !t.complete && !t.foreign &&
+            t.kind == Kind::Record && (op == "is_copyable" || op == "is_relocatable")) {
+            bool copy = op == "is_copyable";
+            bool answer = early_property(target, copy);
+            early[target].push_back({e.span, copy, answer});
+            h.op = Op::Value;
+            h.constant = true;
+            h.bits = answer;
+            return bool_type;
+        }
+        if (!t.object() || !t.complete) {
+            d.report(D::err_type_query, e.span, {op, t.name});
+            return error_type;
+        }
+        h.op = Op::Value;
+        h.constant = true;
+        if (op == "is_basic")
+            h.bits = !t.advanced;
+        else if (op == "is_copyable")
+            h.bits = t.copyable && !t.abstract;
+        else if (op == "is_relocatable")
+            h.bits = t.relocatable;
+        else {
+            auto base = target;
+            while (types[base].kind == Kind::Array)
+                base = types[base].element;
+            auto &elem = types[base];
+            h.bits = elem.abstract             ? false
+                     : elem.kind == Kind::Enum ? elem.enumerators.contains(0)
+                                               : elem.kind != Kind::Record || elem.foreign ||
+                                                     elem.is_union || p.default_init(base);
+        }
+        return bool_type;
+    }
     bool layout_query = op == "size_of" || op == "align_of" || op == "offset_of";
     if (e.args.size() != (layout_query ? 0u : 1u)) {
         d.report(D::err_intrinsic_arguments, e.span,

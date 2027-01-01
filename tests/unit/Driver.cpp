@@ -17,7 +17,8 @@ TEST(driver_usage) {
     Invocation version({"--version"});
     version.ok();
     CHECK(version.out.str().find("23.1.5") != std::string::npos);
-    CHECK(Invocation({"stage", "demo.huc1"}).status == 2);
+    CHECK(Invocation({"stage", "demo.huc0"}).status == 2);
+    CHECK(Invocation({"stage", "missing.huc1"}).status == 1);
     CHECK(Invocation({"lower", "demo.huc0", "--out-dir"}).status == 2);
     CHECK(Invocation({"check", "a.huc0", "--emit-bc"}).status == 2);
     CHECK(Invocation({"build", "a.huc0", "-Wno-unknown-warning"}).status == 2);

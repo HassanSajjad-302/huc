@@ -158,6 +158,11 @@ TypeId Session::Impl::convert(UnitState &u, QualType q) {
         ty.kind = Kind::Record;
         ty.is_union = decl->isUnion();
         ty.spelling = key(decl);
+        // An anonymous record has no struct_ or union_ name in HUC.
+        // Keep a C typedef as its printable spelling when one exists.
+        if (!decl->getIdentifier())
+            if (auto *alias = decl->getTypedefNameForAnonDecl())
+                ty.spelling = alias->getNameAsString();
         auto &sm = ctx.getSourceManager();
         auto pos = sm.getExpansionLoc(decl->getLocation());
         if (auto it = u.identities.find(decl->getCanonicalDecl()); it != u.identities.end())

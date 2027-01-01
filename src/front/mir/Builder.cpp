@@ -381,42 +381,55 @@ Body Builder::startup(bool shutdown) {
     return std::move(body);
 }
 
+static bool append_body(Unit &result, Body body, Program &p, const Sources &sources,
+                        Diagnostics &diags, std::stop_token cancel) {
+    poll(cancel);
+    verify(body, p);
+    if (!check(body, p, diags))
+        return false;
+    verify(body, p);
+    elaborate(body, p);
+    verify(body, p);
+    if (!check_lifetimes(body, p, sources, diags, cancel))
+        return false;
+    if (body.role == Role::Function)
+        result.functions.emplace(body.symbol, result.bodies.size());
+    if (body.role == Role::Destructor)
+        result.destructors.emplace(body.destroyed, result.bodies.size());
+    result.bodies.push_back(std::move(body));
+    return true;
+}
+
+bool append_function(Unit &unit, Program &p, SymbolId id, const Sources &sources, Diagnostics &d,
+                     std::stop_token cancel) {
+    return append_body(unit, Builder(p, sources, d).function(id), p, sources, d, cancel);
+}
+bool append_destructor(Unit &unit, Program &p, TypeId id, const Sources &sources, Diagnostics &d,
+                       std::stop_token cancel) {
+    return append_body(unit, Builder(p, sources, d).destructor(id), p, sources, d, cancel);
+}
 Unit lower(Program &p, const Sources &sources, Diagnostics &diags, std::stop_token cancel) {
     Unit result;
     if (diags.stopped())
         return result;
-    // Returns false at the first error.
-    auto add = [&](Body body) {
-        poll(cancel);
-        verify(body, p);
-        if (!check(body, p, diags))
-            return false;
-        verify(body, p);
-        elaborate(body, p);
-        verify(body, p);
-        if (!check_lifetimes(body, p, sources, diags, cancel))
-            return false;
-        result.bodies.push_back(std::move(body));
-        return true;
-    };
     for (auto id : p.functions) {
         auto &f = p.symbols[id];
         if (f.attrs.abstract || !f.definition)
             continue;
-        if (!add(Builder(p, sources, diags).function(id)))
+        if (!append_function(result, p, id, sources, diags, cancel))
             return result;
     }
     for (uint32_t i = 0; i < p.types.size(); ++i) {
         auto &type = p.types[TypeId{i}];
         if (type.advanced && type.complete &&
-            !add(Builder(p, sources, diags).destructor(TypeId{i})))
+            !append_destructor(result, p, TypeId{i}, sources, diags, cancel))
             return result;
     }
     if (p.entry) {
         for (bool shutdown : {false, true}) {
             auto b = Builder(p, sources, diags).startup(shutdown);
             if ((!b.blocks[BlockId{0}].instructions.empty() || b.blocks.size() > 1) &&
-                !add(std::move(b)))
+                !append_body(result, std::move(b), p, sources, diags, cancel))
                 return result;
         }
     }
