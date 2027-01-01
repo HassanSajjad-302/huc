@@ -102,8 +102,9 @@ build/demo/bin/c-declaration-order
 
 The record tracks module imports, C settings, the target, header and
 embedded file digests, and file probes. Changing between `-O0` and an
-optimized level requires a fresh record. Clang module files live in the
-compilation session. There is no persistent module cache.
+optimized level requires a fresh record. Clang keeps its module files
+(`.pcm`) in memory for one compilation. [Reuse across builds is
+deferred](compiler-architecture.md#161-no-caching).
 
 ## Compiler libraries
 

@@ -48,8 +48,8 @@ In short:
 
 > Load once. Define once. Share by identity. Keep lookup scopes separate.
 
-Do not start with per-module PCM-like files. They can be added later if their
-benefit justifies the additional rules and implementation work (section 13.8).
+Keep module records in memory. [Saving individual modules between
+builds](#138-why-not-save-each-module-separately) is deferred.
 
 ## 2. Terms and scope
 
@@ -2126,8 +2126,10 @@ hash an "ODR hash".
 
 ### 13.8 Why not save each module separately?
 
-Packages are saved whole. Saving each module separately, like a C++ PCM file,
-would be a further step.
+The package design saves whole packages. Reconsider precompiled module
+(PCM) files for individual HUC modules only when slow compilation disrupts
+the edit-build cycle of a large HUC project and rebuilding unchanged
+modules accounts for a substantial part of the delay.
 
 A PCM-like artifact saves a compiler representation for later imports. It
 does not, by itself, decide variable ownership or prevent conflicting
@@ -2156,12 +2158,8 @@ changed by importers or siblings. Rules 1–3 and definition fingerprints answer
 more of these questions for whole packages. The rest still apply to packages
 too.
 
-Keep the first module records in memory. After 0.1, whole-build reuse is a
-smaller next step than serializing each module's live compiler heap.
-
-This does not rule out a future syntax/preparse cache or prepared module
-interface. Those provide different amounts of reuse and should not all be
-described as the same feature.
+Whole-build reuse (section 12) and a cache of parsed source files are
+separate decisions. Neither requires saving a module's live compiler heap.
 
 ## 14. HMake is optional coordination
 
@@ -2503,19 +2501,16 @@ is gone, not "valid but unspecified".
 C++ needs precompiled headers because every `.cpp` file parses the same large
 headers again.
 
-Within one build, HUC already avoids this. Each module is parsed once per
-program, however many files import it, much like a C++ unity build. C headers
-follow the same rule if each C library is wrapped in one HUC module. Under
-[C integration](../huc0/c-integration.md), all C blocks of one module form one C
-unit. So a header that twenty modules include is parsed twenty times, like
-twenty `.cpp` files, but a header in one wrapper module that the others import
-is parsed once.
+In one pass over a program, HUC parses each module once, however many
+files import it. Under [C integration](../huc0/c-integration.md), all C
+blocks of one module form one C unit. If twenty independent modules
+include the same header, Clang parses it twenty times. If they import
+one wrapper module that includes the header, Clang parses it once.
 
-Across builds, release 0.1 starts fresh every time. Later steps, from easiest
-to hardest, are whole-build reuse (section 12), package reuse (section 13),
-and perhaps a cache of parsed files. Caching parsed files is safe because
-parsing does not depend on other modules. Embedded Clang already supports
-precompiled headers, so C headers could get them sooner.
+Across builds, release 0.1 starts fresh every time. Clang's in-memory
+module files serve imports within a single compilation. Sharing a
+precompiled set of headers between modules or keeping it for later builds
+is [deferred](../compiler-architecture.md#161-no-caching).
 
 Rust has no precompiled headers either. It reuses compiled crates, and it has
 incremental compilation inside a crate.

@@ -1524,14 +1524,20 @@ Rebuild these units from the recorded inputs on each compilation; HUC 0.1 has
 no compiler or build-artifact caching. The toolchain version is pinned, because
 Clang's C++ interfaces are not stable across releases.
 
-In an informal test on Linux, 12 common headers took
-about 22 ms to parse, on top of starting Clang. After 0.1, a default system C
-package could save its parsed result and reuse it. Clang's precompiled and
-module files can do this: loading one added at most a few milliseconds, and
-inline function bodies were still emitted from it. Reuse must still check the
-dependency record. Clang itself rejected a changed header and a wrong target
-for a precompiled file, but it silently accepted a `-D_GNU_SOURCE` that was
-absent when the file was built.
+**Deferred reuse.** Clang module files (`.pcm`) stay in memory for the
+current compilation. Reconsider sharing a precompiled set of C headers
+across modules or saving it for later builds only when repeated header
+parsing substantially slows the edit-build cycle of a large HUC project.
+Until then, put a C library's headers in one wrapper module and import
+it wherever needed. Clang then parses those headers once per pass.
+
+In an informal Linux test, parsing 12 common headers took about 22 ms
+after Clang started. Loading a precompiled file added at most a few
+milliseconds and still allowed Clang to emit inline function bodies.
+
+Any future reuse must still check the dependency record. In a test, Clang
+rejected a changed header and a wrong target for a precompiled file, but
+silently accepted a `-D_GNU_SOURCE` that was absent when the file was built.
 
 ## 9. Linking and toolchain
 

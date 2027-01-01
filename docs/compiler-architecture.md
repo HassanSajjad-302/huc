@@ -1621,12 +1621,16 @@ code is generated, its LLVM module must hold no bodiless declaration that
 stands for a C function with internal linkage. Clang gives such a declaration
 external linkage, so the linker could bind it to an unrelated function.
 
-**One parse for each C unit.** The C integration layer has Clang parse each
-module's C unit once, as one ordinary translation unit, before the checker
-reads the first item of that module. The whole unit is known by then: C blocks
-stand only at module scope, and no code that runs later can add one. Parse the
-units in import order, because a unit starts from the module files of its
-imports.
+**One parse for each C unit.** Clang parses a module's C blocks as one
+translation unit before the checker reads the module's first item. C
+blocks stand only at module scope, and no code that runs later can add
+one. Process units in import order because Clang reads the precompiled
+module files (`.pcm`) of the C units they import. Clang keeps these files
+in memory for this session only.
+
+The first unit supplies target layout and ABI information even in a pure
+HUC program. Later modules without C blocks keep their identity and import
+edges without starting another Clang instance or producing a PCM.
 
 - *Each block is its own file.* Give Clang a small main file that includes the
   blocks in order, each as a file held in memory. Place each block file in the
@@ -4729,6 +4733,13 @@ the program never replays preparation.
 Source/dependency hashes may still support reproducibility, stable identities,
 and diagnostic records; they do not enable result reuse or become ambient-state
 inputs to name mangling. No record carries evaluation results between builds.
+
+**When to revisit module caching.** Defer saving individual HUC modules
+between builds and precompiling common C headers for reuse across modules
+or builds. Revisit either only when slow compilation disrupts the edit-build
+cycle of a large HUC project. For a typical edit, check how much work goes
+into rebuilding unchanged modules or reparsing the same headers before
+choosing what to reuse.
 
 ### 16.2 Interface files
 
