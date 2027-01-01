@@ -141,6 +141,8 @@ size_t before_group(View v, size_t end, std::string_view open, std::string_view 
 bool Session::opens_angles(View v, size_t i, const Context &ctx) const {
     if (!i || !at(v, i, "<"))
         return false;
+    if (i >= 3 && v[i - 3] == "c" && v[i - 2] == "::" && !access(v, i - 3))
+        return false;
     auto &word = v[i - 1];
     if (word == "as" || word == "ptr_as" || word == "enum_as" || word == "bit_as" ||
         word == "size_of" || word == "align_of" || word == "offset_of" || word == "mut" ||

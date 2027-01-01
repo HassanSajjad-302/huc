@@ -94,8 +94,8 @@ struct Group {
 struct Operand {
     Tokens words;
     std::string type;
-    bool literal = false; // One literal without a suffix.
-    Tokens untyped;       // Only literals decide its type, so a context still can.
+    bool literal = false;   // One literal without a suffix.
+    syntax::ExprId untyped; // A numeric expression awaiting a parameter type.
     Bound supplied;
     front::TypeId identity;
     bool code_input = false;
@@ -232,7 +232,12 @@ class Session {
     void prepare_method(uint32_t);
     std::deque<std::variant<Pending, uint32_t>> queue;
     std::map<front::SymbolId, Pending> deferred;
-    std::map<front::SymbolId, const mir::Body *> pure;
+    struct Prepared {
+        const mir::Body *body;
+        uint64_t steps;
+        unsigned nested_calls;
+    };
+    std::map<front::SymbolId, Prepared> pure;
     // A prepared body serves many calls. These are the requests that led
     // to its preparation, and so belong only to the first call.
     std::set<OriginId> first_requests;
@@ -337,7 +342,7 @@ class Session {
     size_t method(View, Context &, Tokens &);
     front::TypeId local_type(Context &, const std::string &, Span);
     front::TypeId infer(View, Context &, bool *writable = nullptr);
-    front::TypeId probe(View, Context &, bool *writable = nullptr);
+    front::TypeId probe(View, Context &, bool *writable, syntax::ExprId *contextual = nullptr);
     std::string type(View, Context &);
     Binding argument(View, Context &, std::string expected = {});
     std::string binder_type(const Parameter &, Context &);

@@ -99,8 +99,6 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
         return {};
     }
     Evaluation chain(*this);
-    if (request.observe)
-        ++variable_uses; // An observer follows this step in every call.
     auto site = span(expression);
     if (!step(site))
         return {};
@@ -135,7 +133,7 @@ Binding Session::evaluate(View expression, Context &caller, std::string type, bo
     if (!statement)
         text.append(" let __huc_result: " + (type.empty() ? "auto" : type) + " =", site,
                     ctx.origin);
-    text.append(tokens);
+    text.append(tokens, sources);
     text.append("; }", site, ctx.origin);
     auto entry = workspace->expression(std::move(text), ctx, site);
     if (!entry || diag.stopped())
@@ -253,7 +251,7 @@ interp::Result Session::execute(front::SymbolId entry, const std::map<front::Sym
             }
         };
     Diagnostics errors;
-    auto answer = interp::run(p, workspace->mir, eval, errors);
+    auto answer = workspace->evaluator.run(eval, errors);
     frames.resize(depth);
     if (errors.stopped() && !diag.stopped()) {
         workspace->report(errors);

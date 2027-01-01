@@ -10,6 +10,7 @@ class Workspace {
   public:
     front::Program program;
     mir::Unit mir;
+    interp::Evaluator evaluator{program, mir};
 
   private:
     Session &session;

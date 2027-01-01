@@ -249,8 +249,9 @@ void Session::check_imports() {
     // definitions. Then another definition is the place to look at.
     auto place = [&](const Binding &b, const Binding &other) {
         auto *record = llvm::dyn_cast<RecordDecl>(b.fact->decl);
-        if (record && !record->getDefinition()) {
-            auto *whole = llvm::cast<RecordDecl>(other.fact->decl);
+        auto *whole = llvm::dyn_cast<RecordDecl>(other.fact->decl);
+        if (record && whole && record->getTagKind() == whole->getTagKind() &&
+            !record->getDefinition() && whole->getDefinition()) {
             auto &known = other.owner->identities.at(whole->getCanonicalDecl());
             for (auto &candidate : families.at(family(*record))) {
                 auto *decl = llvm::cast<RecordDecl>(candidate.fact->decl);

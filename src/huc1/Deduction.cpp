@@ -412,7 +412,7 @@ bool Session::deduce(const Definition &fn, std::vector<Binding> &args, std::vect
         for (bool contextual : {false, true}) {
             for (size_t i = 0; i < actual.size(); ++i) {
                 auto &a = actual[i];
-                if ((a.literal || !a.untyped.empty()) != contextual || a.type.empty())
+                if ((a.literal || a.untyped) != contextual || a.type.empty())
                     continue;
                 auto &param = *params[std::min(i, prefix)];
                 if (i >= prefix) {
@@ -564,7 +564,11 @@ const Definition *Session::overload(const Group &g, const std::vector<Operand> &
     std::vector<syntax::ExprId> expressions(actual.size());
     for (size_t i = 0; i < actual.size(); ++i) {
         auto &a = actual[i];
-        auto &words = a.untyped.empty() ? a.words : a.untyped;
+        if (a.untyped) {
+            expressions[i] = a.untyped;
+            continue;
+        }
+        auto &words = a.words;
         bool closed = !words.empty() && std::all_of(words.begin(), words.end(), [](auto &word) {
             return word.kind == Kind::Integer || word.kind == Kind::Float ||
                    word.kind == Kind::Character || word.kind == Kind::String ||

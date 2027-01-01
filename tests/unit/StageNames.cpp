@@ -576,8 +576,24 @@ TEST(stage_c_beside_other_names) {
                       "fn c<>()->i32{return 3;}fn f()->i32{return c::abs(-3)-c();}",
                       "fn c<T:auto>(x:T)->T{return x;}fn f()->i32{return c::abs(-3)-c(3);}",
                       "let1 c:i32=3;fn f()->i32{return c::abs(-3)-c;}",
+                      "fn f<c:auto>(v:c)->c{return c::abs(-3)-v;}fn g()->i32{return f(3);}",
                       "fn f<c:i32>()->i32{return c::abs(-3)-c;}fn g()->i32{return f<3>();}"})
         success(expand(std::string("extern \"C\" { int abs(int); }\n") + text));
+    run(R"(
+extern "C" { int abs(int); }
+struct Other {fn abs(v:i32)->i32{return 12;}}
+fn get<c:auto>()->i32{return c::abs(-3);}
+fn main()->i32{return get<Other>()-3;}
+)");
+    success(expand(R"(
+extern "C" {int type_of(void); extern int flag;}
+struct c {
+    fn flag(v:i32)->i32{return v;}
+    fn flag(v:bool)->i32{return 0;}
+}
+fn pick<T:auto>(a:T,b:T)->T{return a;}
+fn f()->bool{return pick(c::flag<3,c::flag>c::type_of());}
+)"));
 }
 
 // An empty question about a type has no answer, and must not ask itself again.
@@ -615,6 +631,8 @@ fn pick(x:u8,y:f32)->f32{return y;}
              std::pair{"pick(yes?0.5:1.5)", "f32"},
              std::pair{"pick(yes?1:300,1)", "u16"},
              std::pair{"pick(200<<n)", "u8"},
+             std::pair{"pick((1<<n)+255)", "u8"},
+             std::pair{"pick(1/((1<<n)-1))", "u8"},
          })
         success(expand(use(call, type)));
     for (auto &[call, id] : {

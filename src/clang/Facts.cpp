@@ -115,9 +115,14 @@ const std::string *Session::Impl::identity(const UnitState &u, const RecordDecl 
     auto declared = (*owner)->facts.find(key(tag));
     if (declared == (*owner)->facts.end())
         return nullptr;
-    auto *original = llvm::cast<TagDecl>(declared->second.back().decl)->getCanonicalDecl();
-    auto found = (*owner)->identities.find(original);
-    return found == (*owner)->identities.end() ? nullptr : &found->second;
+    // A C variable called struct_A can share this history with struct A.
+    for (auto &fact : declared->second)
+        if (auto *original = llvm::dyn_cast<RecordDecl>(fact.decl)) {
+            auto found = (*owner)->identities.find(original->getCanonicalDecl());
+            if (found != (*owner)->identities.end())
+                return &found->second;
+        }
+    return nullptr;
 }
 
 TypeId Session::Impl::convert(UnitState &u, QualType q) {

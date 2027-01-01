@@ -23,14 +23,6 @@ Binding text_value(std::string type, std::string bytes, Span site) {
     b.bytes = std::move(bytes);
     return b;
 }
-bool identifier(std::string_view s) {
-    auto letter = [](char c) {
-        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-    };
-    return !s.empty() && s != "_" && letter(s[0]) &&
-           std::all_of(s.begin() + 1, s.end(),
-                       [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
-}
 } // namespace
 
 Binding Session::expression_text(View v, Context &ctx) {

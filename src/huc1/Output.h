@@ -50,7 +50,7 @@ struct Text {
     std::set<uint32_t> written_c;
     Span array_count; // The destination of a compiler expression for a type suffix.
     void append(std::string_view, Span, OriginId = {});
-    void append(View);
+    void append(View, const Sources &);
     const PrintedRange *lookup(uint32_t) const;
     PrintedRange map(Span) const;
     Diagnostic remap(const Diagnostic &, const Sources &) const;
@@ -72,5 +72,6 @@ struct Emitter {
 };
 
 void print(Emitter &, const syntax::Tree &, const syntax::File &, const Sources &);
+bool identifier(std::string_view);
 std::string quote(std::string_view, char delimiter = '"');
 } // namespace huc::stage

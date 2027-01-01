@@ -3,8 +3,20 @@
 #include "interp/Storage.h"
 #include "llvm/Support/MathExtras.h"
 #include <algorithm>
+#include <unordered_map>
 
 namespace huc::interp {
+struct Evaluator::State {
+    const front::Program &program;
+    const mir::Unit &unit;
+    std::unordered_map<const mir::Body *, Routine> routines;
+
+    Routine &routine(const mir::Body &body) {
+        if (body.stage != mir::Stage::Final)
+            throw CompilerError("interpreter", "expected final MIR", body.span);
+        return routines.try_emplace(&body, body, program).first->second;
+    }
+};
 namespace {
 using namespace mir;
 using namespace front;
@@ -14,24 +26,30 @@ struct Frame {
     std::vector<Slot> slots;
     BlockId pc{0};
     size_t next = 0;
-    const Routine *routine = nullptr; // None while somebody observes the frame.
+    const Routine &routine;
     uint32_t at = 0;
     Span last;
     bool counted = false;
-    // A relocatable result is a distinct logical object until handover.
+    // Scalars and relocatable aggregates are handed to the caller at return.
     PlaceId caller_result;
-    // A scalar comes back in the slot of the caller.
-    PlaceId caller_scalar;
     std::optional<Value> handed, pending_copy;
-    Frame(const Body &b, Span site) : body(b), call(site), slots(b.places.size()) {}
+    Frame(const Routine &r, Span site)
+        : body(r.body), call(site), slots(body.places.size()), routine(r) {}
     Slot &slot(PlaceId id) { return slots.at(id.index); }
-    const Scalar &scalar(PlaceId id) const { return body.scalars[id.index]; }
+    const Scalar &scalar(PlaceId id) const { return routine.scalars[id.index]; }
     TypeId type(PlaceId id) const { return body.places[id].type; }
+    // A marked scalar has its own lifetime. Copy its value at 'return'
+    // before running cleanups that might still hold its address.
+    Storage storage(PlaceId id) const {
+        auto kind = body.places[id].storage;
+        return kind == Storage::Result && id != body.result && scalar(id) ? Storage::Local : kind;
+    }
 };
 
 // Calls use an explicit stack. The only executable input is verified MIR.
 // Compiler objects have independent lifetime and definite-write state.
 class Machine {
+    Evaluator::State &state;
     const Program &p;
     const Types &types;
     const Request &req;
@@ -55,11 +73,10 @@ class Machine {
     Execution &execution;
     unsigned initial_depth;
     bool enter(SymbolId id, Span site) {
-        if (execution.depth >= 512) {
+        if (!execution.enter()) {
             fail(D::err_eval_call_depth, site, {p.symbols[id].qualified});
             return false;
         }
-        ++execution.depth;
         return true;
     }
 
@@ -176,7 +193,7 @@ class Machine {
         auto &v = f.body.places[id];
         if (!s.owner || v.parent) {
             s.object_type = v.type;
-            if (v.storage == Storage::Result && id != f.body.result) {
+            if (f.storage(id) == Storage::Result && id != f.body.result) {
                 // A named [result] local is an alternate place for the
                 // caller's return storage, including its subobject offset.
                 if (!storage(f, f.body.result, site))
@@ -230,9 +247,9 @@ class Machine {
         return s.owner.get();
     }
     // A scalar without storage. Nothing has needed its address, so most checks
-    // of valid() cannot fail. Observers want to see objects.
+    // of valid() cannot fail. Observers read a snapshot of the register.
     Register *bare(Frame &f, PlaceId id) {
-        if (!f.scalar(id).local || req.observe)
+        if (!f.scalar(id).local)
             return nullptr;
         auto &s = f.slot(id);
         return s.owner ? nullptr : &s.held;
@@ -276,13 +293,12 @@ class Machine {
             return;
         auto size = types[f.type(id)].size;
         value.written = true;
-        if (auto held = bare(f, id))
+        if (auto held = bare(f, id)) {
             *held = std::move(value);
-        else if (req.observe || captures(f) || f.body.places[id].bit_width) {
-            auto v = Value::number(value.bits, size);
-            if (value.pointer)
-                v.pointers.emplace(0, std::move(*value.pointer));
-            write(f, id, std::move(v), site);
+            if (req.observe && f.body.places[id].symbol)
+                notify(f, Stop::Kind::Write, site);
+        } else if (req.observe || captures(f) || f.body.places[id].bit_width) {
+            write(f, id, snapshot(value, size), site);
         } else if (valid(f, id, site, true) && select(f, id, site))
             memory.store(f.slot(id), f.type(id), std::move(value));
     }
@@ -414,15 +430,16 @@ class Machine {
         fail(D::err_eval_inactive, site, {"store through", f.body.name(p, id)});
         return false;
     }
+    static Value snapshot(const Register &held, uint64_t size) {
+        auto v = Value::number(held.bits, size);
+        if (held.pointer)
+            v.pointers.emplace(0, *held.pointer);
+        return v;
+    }
     Value read(Frame &f, PlaceId id, Span site) {
         if (f.scalar(id)) {
             auto held = fetch(f, id, site);
-            if (!held)
-                return {};
-            auto v = Value::number(held->bits, types[f.type(id)].size);
-            if (held->pointer)
-                v.pointers.emplace(0, std::move(*held->pointer));
-            return v;
+            return held ? snapshot(*held, types[f.type(id)].size) : Value{};
         }
         if (d.stopped() || !valid(f, id, site, false) || !whole(f, id, site))
             return {};
@@ -528,13 +545,13 @@ class Machine {
         for (auto [sym, id] : f.body.bindings) {
             auto &s = f.slot(id);
             auto size = types[f.type(id)].size;
-            if (!s.owner || !s.owner->live || s.offset > s.owner->value.bytes.size() ||
-                size > s.owner->value.bytes.size() - s.offset)
+            if (!s.active && f.storage(id) == Storage::Local && kind != Stop::Kind::Write)
                 continue;
-            if (!s.active && f.body.places[id].storage == Storage::Local &&
-                kind != Stop::Kind::Write)
-                continue;
-            vars.push_back({sym, memory.snapshot(s, f.type(id))});
+            if (!s.owner && s.held.written)
+                vars.push_back({sym, snapshot(s.held, size)});
+            else if (s.owner && s.owner->live && s.offset <= s.owner->value.bytes.size() &&
+                     size <= s.owner->value.bytes.size() - s.offset)
+                vars.push_back({sym, memory.snapshot(s, f.type(id))});
         }
         if (changed) {
             unsigned depth = 0;
@@ -554,21 +571,17 @@ class Machine {
         req.observe({kind, f.body.symbol, site, vars, result.steps});
     }
 
-    void push(const Body &body, Span call, Slot dest, std::vector<Slot> args,
+    void push(Routine &routine, Span call, Slot dest, std::vector<Slot> args,
               bool counted = false) {
-        if (body.stage != Stage::Final)
-            throw CompilerError("interpreter", "expected final MIR", body.span);
+        auto &body = routine.body;
         if (args.size() != body.params.size()) {
             unsupported(call, "indirect call with mismatched signature");
             return;
         }
-        auto &f = stack.emplace_back(body, call);
+        auto &f = stack.emplace_back(routine, call);
+        if (!captures(f) && routine.starts.empty())
+            routine.decode(p);
         f.counted = counted;
-        if (!req.observe && !captures(f)) {
-            if (!body.routine)
-                body.routine = std::make_shared<const Routine>(body, p);
-            f.routine = body.routine.get();
-        }
         if (body.result)
             f.slot(body.result) = std::move(dest);
         for (size_t i = 0; i < args.size(); ++i)
@@ -673,7 +686,8 @@ class Machine {
             fail(D::err_eval_body, op.span, {sym.qualified});
             return;
         }
-        auto &body = *selected;
+        auto &routine = state.routine(*selected);
+        auto &body = routine.body;
         if (body.params.size() != op.args.size()) {
             unsupported(op.span, "variadic foreign call");
             return;
@@ -699,7 +713,7 @@ class Machine {
                 auto &slot = args.emplace_back();
                 slot.active = true;
                 slot.object_type = f.type(a);
-                if (body.scalars[param.index].local && !req.observe)
+                if (routine.scalars[param.index].local)
                     slot.held = std::move(*value);
                 else {
                     slot.owner = allocate(types[f.type(a)].size, op.span);
@@ -726,10 +740,9 @@ class Machine {
         // A relocatable aggregate is built separately. The original
         // destination is reserved from entry through the last cleanup.
         Slot dest;
+        bool scalar = op.dest && body.result && routine.scalars[body.result.index];
         bool separate = false;
-        bool in_slot =
-            op.dest && body.result && body.scalars[body.result.index].local && bare(f, op.dest);
-        if (op.dest && !in_slot) {
+        if (op.dest && !scalar) {
             if (!valid(f, op.dest, op.span, true))
                 return;
             auto &t = types[f.type(op.dest)];
@@ -739,16 +752,14 @@ class Machine {
         }
         if (d.stopped())
             return;
-        push(body, op.span, std::move(dest), std::move(args), true);
+        push(routine, op.span, std::move(dest), std::move(args), true);
         if (d.stopped())
             return;
         auto &callee = stack.back();
-        if (in_slot)
-            callee.caller_scalar = op.dest;
-        if (separate) {
+        if (scalar || separate)
             callee.caller_result = op.dest;
+        if (separate)
             reservations.push_back({&f.slot(op.dest), types[f.type(op.dest)].size, body.symbol});
-        }
         if (!body.params.empty() && body.places[body.params.front()].storage == Storage::Receiver) {
             auto self = body.params.front();
             bool init = p.definition(id).kind == syntax::Decl::Constructor;
@@ -924,8 +935,13 @@ class Machine {
             break;
         case Code::Observe:
             if (op.text == "return") {
-                if (bare(f, dest))
+                if (f.scalar(dest)) {
+                    if (auto value = fetch(f, dest, site)) {
+                        put(f, f.body.result, std::move(*value), site);
+                        handover(f, dest);
+                    }
                     return;
+                }
                 if (!valid(f, dest, site, false) || !whole(f, dest, site, false, true))
                     return;
                 if (f.caller_result) {
@@ -975,8 +991,7 @@ class Machine {
                 result.value = result.retained->value;
                 break;
             }
-            if (s.owner && f.body.places[dest].storage == Storage::Local &&
-                !f.body.places[dest].parent) {
+            if (s.owner && f.storage(dest) == Storage::Local && !f.body.places[dest].parent) {
                 s.owner->live = false;
                 allocated -= s.owner->value.bytes.size();
                 s.owner.reset();
@@ -1139,7 +1154,7 @@ class Machine {
                 return;
             }
             mark(f, dest, false);
-            push(*body, site, {}, {f.slot(dest)});
+            push(state.routine(*body), site, {}, {f.slot(dest)});
             break;
         }
         case Code::SetTable:
@@ -1196,6 +1211,15 @@ class Machine {
         return memory.intact(s) && (v.pointers.empty() || apart(f, id));
     }
 
+    bool charge(Span site) {
+        if (execution.steps >= req.max_steps) {
+            fail(D::err_eval_limit, site, {"instruction", std::to_string(req.max_steps)});
+            return false;
+        }
+        ++result.steps;
+        ++execution.steps;
+        return true;
+    }
     // Runs a frame until it calls or returns.
     void proceed(Frame &f) {
         auto held = [&](PlaceId id) {
@@ -1207,14 +1231,9 @@ class Machine {
             return reg && reg->written ? reg : nullptr;
         };
         for (;;) {
-            auto &step = f.routine->steps[f.at++];
-            if (execution.steps >= req.max_steps) {
-                fail(D::err_eval_limit, step.span(),
-                     {"instruction", std::to_string(req.max_steps)});
+            auto &step = f.routine.steps[f.at++];
+            if (!charge(step.span()))
                 return;
-            }
-            ++result.steps;
-            ++execution.steps;
             auto store = [&](uint64_t bits) {
                 auto to = held(step.dest);
                 if (to)
@@ -1296,6 +1315,7 @@ class Machine {
                 f.at = uint32_t(step.bits);
                 continue;
             case Step::Branch:
+                poll(req.cancellation);
                 if (auto on = number(step.left)) {
                     f.at = uint32_t(on->bits || on->pointer ? step.bits : step.bits >> 32);
                     continue;
@@ -1312,13 +1332,14 @@ class Machine {
             finish(f, *step.end);
             if (leaves || d.stopped())
                 return;
-            f.at = f.routine->starts[f.pc.index];
         }
     }
 
     void finish(Frame &f, const Terminator &term) {
         auto jump = [&](BlockId pc) {
             f.pc = pc;
+            if (!captures(f))
+                f.at = f.routine.starts[pc.index];
             f.next = 0;
             f.last = {};
         };
@@ -1351,15 +1372,15 @@ class Machine {
         case End::Return: {
             auto caller = f.caller_result;
             auto id = f.body.result;
-            auto target = f.caller_scalar;
+            bool scalar = id && f.scalar(id);
             Register held;
-            if (target) {
-                if (auto own = bare(f, id))
-                    held = std::move(*own);
-                else if (auto stored = fetch(f, id, term.span))
-                    held = std::move(*stored);
-                else
+            if (scalar) {
+                auto value = fetch(f, id, term.span);
+                if (!value)
                     return;
+                held = std::move(*value);
+                if (stack.size() == 1)
+                    result.value = snapshot(held, types[f.type(id)].size);
             } else if (id && !f.handed) {
                 if (!valid(f, id, term.span, false))
                     return;
@@ -1390,14 +1411,14 @@ class Machine {
                 auto &slot = f.slots[i];
                 if (!slot.owner)
                     continue;
-                auto &place = f.body.places[PlaceId{i}];
+                auto kind = f.storage(PlaceId{i});
                 if (retains(f, PlaceId{i})) {
                     result.retained = std::move(slot.owner);
                     result.value = result.retained->value;
                     continue;
                 }
-                if (place.storage == Storage::Parameter || place.storage == Storage::Temporary ||
-                    place.storage == Storage::Argument || place.storage == Storage::Local) {
+                if (kind == Storage::Parameter || kind == Storage::Temporary ||
+                    kind == Storage::Argument || kind == Storage::Local) {
                     slot.owner->live = false;
                     allocated -= slot.owner->value.bytes.size();
                 }
@@ -1406,15 +1427,17 @@ class Machine {
                 --execution.depth;
             auto handed = std::move(f.handed);
             auto call = f.call;
-            if (caller) {
+            if (caller && !scalar) {
                 reservations.pop_back();
                 allocated -= f.slot(f.body.result).owner->value.bytes.size();
             }
             stack.pop_back();
-            if (caller)
-                write(stack.back(), caller, std::move(handed.value()), call);
-            if (target)
-                stack.back().slot(target).held = std::move(held);
+            if (caller) {
+                if (scalar)
+                    put(stack.back(), caller, std::move(held), call);
+                else
+                    write(stack.back(), caller, std::move(handed.value()), call);
+            }
             return;
         }
         case End::Unreachable:
@@ -1426,8 +1449,8 @@ class Machine {
     }
 
   public:
-    Machine(const Program &program, const Unit &unit, const Request &request, Diagnostics &diag)
-        : p(program), types(program.types), req(request), memory(program), d(diag), unit(unit),
+    Machine(Evaluator::State &s, const Request &request, Diagnostics &diag)
+        : state(s), p(s.program), types(p.types), req(request), memory(p), d(diag), unit(s.unit),
           globals(req.globals), execution(req.execution ? *req.execution : local),
           initial_depth(execution.depth) {}
     ~Machine() { execution.depth = initial_depth; }
@@ -1441,23 +1464,31 @@ class Machine {
         bool count = !req.wrapper && !req.active_entry;
         if (count && !enter(req.function, body->span))
             return {};
-        push(*body, {}, {}, {}, count);
+        push(state.routine(*body), {}, {}, {}, count);
         while (!stack.empty() && !d.stopped()) {
             poll(req.cancellation);
             auto &f = stack.back();
-            if (f.routine) {
+            if (!req.observe && !captures(f)) {
                 proceed(f);
                 continue;
             }
             auto &b = f.body.blocks[f.pc];
             auto op = f.next < b.instructions.size() ? &b.instructions[f.next++] : nullptr;
             auto site = op ? op->span : b.end.span;
-            if (execution.steps >= req.max_steps) {
-                fail(D::err_eval_limit, site, {"instruction", std::to_string(req.max_steps)});
-                break;
+            // A debugger also visits elided bookkeeping and folded jumps.
+            // Only the instructions retained by the routine cost a step.
+            // A capture harness always executes the full MIR instead.
+            if (captures(f)) {
+                if (!charge(site))
+                    break;
+            } else {
+                auto &step = f.routine.steps[f.at];
+                if (op ? step.op == op : step.end == &b.end) {
+                    if (!charge(site))
+                        break;
+                    ++f.at;
+                }
             }
-            ++result.steps;
-            ++execution.steps;
             if (site && site != f.last) {
                 f.last = site;
                 notify(f, Stop::Kind::Statement, site);
@@ -1473,7 +1504,15 @@ class Machine {
     }
 };
 } // namespace
+Evaluator::Evaluator(const front::Program &p, const mir::Unit &unit)
+    : state(std::make_unique<State>(p, unit)) {
+}
+Evaluator::~Evaluator() = default;
+
+Result Evaluator::run(const Request &req, Diagnostics &d) {
+    return Machine(*state, req, d).execute();
+}
 Result run(const front::Program &p, const mir::Unit &unit, const Request &req, Diagnostics &d) {
-    return Machine(p, unit, req, d).execute();
+    return Evaluator(p, unit).run(req, d);
 }
 } // namespace huc::interp

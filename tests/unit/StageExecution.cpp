@@ -145,6 +145,20 @@ fn part(mut p:Pair,x:i32)->void{if(x==0){eat(p.a);}}
 }
 
 TEST(stage_result_handover) {
+    // A marked scalar also leaves the callee before the remaining cleanups.
+    error(R"(
+struct Touch {
+    let at:mut i32*;
+    fn drop(&mut self)->void{*self.at+=1;}
+}
+fn get()->i32{
+    let [result] mut n:i32=41;
+    let t:Touch=Touch(&n);
+    return n;
+}
+let1 result:i32=get();
+)",
+          D::err_eval_handover);
     evaluates(resource + R"(
 fn make(out:mut i32*)->Resource{
     let [result] mut r:Resource=Resource(21);
@@ -458,6 +472,68 @@ fn1 none(what:i32){return meta::local{};}
     }
     for (auto body : {"#none(known());", "#check(known()==2);"})
         CHECK(count(program(body), "__huc_known_") == 0);
+}
+
+TEST(stage_substitution_token_boundaries) {
+    run(R"(
+fn id<T:auto>(v:T)->T{let temp:T=v;return temp;}
+let1 n:i32=-1;
+fn main()->i32{
+    let value:i32=40;
+    return *id<i32*>(&value)-n-@(-1)-42;
+})");
+}
+
+TEST(stage_repeated_preparation_limits) {
+    // A cached preparation can itself call a cached function. At the limit
+    // the innermost call must still count, including calls from a builder.
+    const std::string helpers = R"(
+fn one<>()->i32{return 1;}
+fn two<>()->i32{return @one<>();}
+fn three<>()->i32{return @two<>();}
+fn down<>(n:i32)->i32{if(n==0){return three();}return down(n-1);}
+let first:i32=@one<>();
+let warm:i32=@two<>();
+let again:i32=@three<>();
+)";
+    success(expand(helpers + "let ok:i32=@down(508);"));
+    error(helpers + "let bad:i32=@down(509);", D::err_eval_call_depth);
+    error(R"(
+fn1 empty(){return meta::local{};}
+fn down<>(n:i32)->i32{#empty();if(n==0){return 1;}return down(n-1);}
+let bad:i32=@down(511);
+)",
+          D::err_eval_call_depth);
+
+    Huc1ExpandRequest request;
+    request.root = "sample.huc1";
+    request.overlays[request.root] = R"(module sample;
+fn1 bump(n:i32){return meta::local{$n+1;$n+=1;};}
+fn add<>(n:i32)->i32{let mut x:i32=n;#bump(x);return x;}
+fn sum<>()->i32{return add(1)+add(2)+add(3);}
+let result:i32=@sum();
+)";
+    uint64_t steps = 0;
+    unsigned calls = 0;
+    request.observe = [&](const StageStop &s) {
+        steps = std::max(steps, s.state.instructions);
+        if (s.kind == StageStop::Kind::Enter && !s.frames.empty() &&
+            s.frames.back().kind == CompilerFrame::Kind::Evaluation &&
+            s.frames.back().name.find("add") != std::string::npos)
+            ++calls;
+    };
+    auto watched = huc1_expand(request);
+    CHECK(calls == 3);
+    request.observe = {};
+    request.limits.instructions = steps;
+    auto plain = huc1_expand(request);
+    CHECK(success(plain) == success(watched));
+    CHECK(plain.diagnostics().size() == 1);
+    CHECK(plain.diagnostics().front().id == D::warn_discarded_value);
+    CHECK(watched.diagnostics().size() == plain.diagnostics().size());
+    --request.limits.instructions;
+    auto result = huc1_expand(request);
+    CHECK(!result.succeeded() && result.diagnostics().back().id == D::err_eval_limit);
 }
 
 // A prepared body serves many calls, also with inserted code. It is prepared

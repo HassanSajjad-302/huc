@@ -83,8 +83,31 @@ std::optional<uint64_t> compute(Sign sign, NumberFormat t, uint64_t a, uint64_t 
     return {};
 }
 
-Routine::Routine(const Body &body, const front::Program &p) : starts(body.blocks.size()) {
-    auto scalar = [&](PlaceId id) -> const Scalar & { return body.scalars[id.index]; };
+static Scalar scalar_in(const Body &body, PlaceId id, const front::Program &p) {
+    auto &place = body.places[id];
+    auto &type = p.types[place.type];
+    bool number = type.numeric() || type.kind == front::Kind::Bool ||
+                  type.kind == front::Kind::Enum || type.slot();
+    bool pointer = !number && (type.pointer() || type.callable());
+    if (!pointer && !number)
+        return {};
+    bool own = place.storage == Storage::Local || place.storage == Storage::Parameter ||
+               place.storage == Storage::Temporary || place.storage == Storage::Argument ||
+               place.storage == Storage::Result;
+    NumberFormat format{number ? unsigned(type.size * 8) : 0, type.is_signed,
+                        type.kind == front::Kind::Float};
+    return {format, pointer, own && !place.parent && !place.bit_width && !place.is_volatile};
+}
+
+Routine::Routine(const Body &body, const front::Program &p) : body(body) {
+    scalars.reserve(body.places.size());
+    for (uint32_t i = 0; i < body.places.size(); ++i)
+        scalars.push_back(scalar_in(body, PlaceId{i}, p));
+}
+
+void Routine::decode(const front::Program &p) {
+    starts.resize(body.blocks.size());
+    auto scalar = [&](PlaceId id) -> const Scalar & { return scalars[id.index]; };
     auto local = [&](PlaceId id) { return id && scalar(id).local; };
     auto whole = [&](PlaceId id) {
         auto &format = scalar(id).format;

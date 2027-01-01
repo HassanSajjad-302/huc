@@ -15,10 +15,10 @@ Bound Session::find(Context &ctx, View v, size_t &count) {
     };
     auto local = ctx.names.binding(v[0].text);
     if (at(v, 1, "::")) {
-        if (local && local->form == Binding::Form::Type)
-            return use(local);
         if (v[0] == "c")
             return {};
+        if (local && local->form == Binding::Form::Type)
+            return use(local);
     } else {
         if (ctx.names.runtime(v[0].text))
             return {};
@@ -164,6 +164,26 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
             return;
         }
         bool bare = !access(v, i);
+        // The whole name belongs to C. Neither a binder called c nor a
+        // HUC method or builtin with the final spelling can change it.
+        if (bare && t == "c" && at(v, i + 1, "::") && i + 2 < v.size()) {
+            if (ctx.definition.unit) {
+                if (m.standard)
+                    library_unit(m);
+                if (diag.stopped())
+                    return;
+                t.written_c = true;
+                workspace->check_c_name(ctx, v[i + 2]);
+            }
+            out.push_back(std::move(t));
+            for (auto part : v.subspan(i + 1, 2)) {
+                if (!part.origin)
+                    part.origin = ctx.origin;
+                out.push_back(std::move(part));
+            }
+            i += 3;
+            continue;
+        }
         if (t == "type_of" && at(v, i + 1, "(")) {
             auto end = matching(v, i + 1);
             if (end == v.size()) {
@@ -267,16 +287,6 @@ void Session::rewrite(View v, Context &ctx, Tokens &out) {
                 i = pos + 2;
                 continue;
             }
-        }
-        if (bare && t == "c" && at(v, i + 1, "::") && i + 2 < v.size() && ctx.definition.unit) {
-            if (m.standard)
-                library_unit(m);
-            if (diag.stopped())
-                return;
-            t.written_c = true;
-            workspace->check_c_name(ctx, v[i + 2]);
-            if (diag.stopped())
-                return;
         }
         if (i != declaration_name && t.kind == Kind::Name && bare &&
             !(i && at(v, i - 1, "label"))) {

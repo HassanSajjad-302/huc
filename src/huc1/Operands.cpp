@@ -11,113 +11,34 @@ bool unsized(View v) {
     return v.size() == 1 && (v[0].kind == Kind::Integer || v[0].kind == Kind::Float) &&
            syntax::parse_number(v[0].text).suffix.empty();
 }
-// The part of an expression that decides its type, if that part is made of
-// literals only. Conditions and shift counts have types of their own, so a
-// literal stands for a variable one.
-Tokens typeless(View v) {
-    auto join = [](Tokens left, View op, const Tokens &right) {
-        if (left.empty() || right.empty())
-            return Tokens{};
-        append(left, op);
-        append(left, right);
-        return left;
-    };
-    auto group = [](const Token &site, const Tokens &inner) {
-        if (inner.empty())
-            return Tokens{};
-        Tokens out{generated(site, "(")};
-        append(out, inner);
-        out.push_back(generated(site, ")"));
-        return out;
-    };
-    if (v.empty())
+// The probe checked the operand in its own scope, with default numeric
+// types. Let each candidate choose those types afresh. Keep the original,
+// checked condition and shift count: neither takes the parameter's type.
+syntax::ExprId untyped(syntax::Tree &tree, syntax::ExprId id) {
+    using syntax::Expr;
+    auto &e = tree.exprs[id];
+    if (e.kind == Expr::Literal && (e.literal == Kind::Integer || e.literal == Kind::Float) &&
+        syntax::parse_number(e.op.text).suffix.empty())
+        return tree.exprs.add(e);
+    bool unary =
+        e.kind == Expr::Unary && (e.op.text == "+" || e.op.text == "-" || e.op.text == "~");
+    if (!unary && e.kind != Expr::Old && !e.arithmetic() && e.kind != Expr::Conditional)
         return {};
-    if (v.size() == 1)
-        return unsized(v) ? Tokens{v[0]} : Tokens{};
-    // The operator that runs last splits the expression. Equal ones group to
-    // the left, and ?: to the right.
-    size_t split = v.size(), colon = v.size();
-    int lowest = 100, shift = syntax::precedence("<<");
-    for (size_t i = 0, open = 0; i < v.size(); ++i) {
-        auto &t = v[i];
-        if (t == "(" || t == "[") {
-            i = matching(v, i);
-            if (i >= v.size())
-                return {};
-            continue;
-        }
-        if (t == "?") {
-            if (!open++ && colon == v.size())
-                split = i;
-            continue;
-        }
-        if (t == ":" && open) {
-            if (!--open && colon == v.size())
-                colon = i;
-            continue;
-        }
-        bool prefix = !i || syntax::precedence(v[i - 1].text) || v[i - 1] == "~" ||
-                      v[i - 1] == "!" || v[i - 1] == "old";
-        auto level = prefix ? 0 : syntax::precedence(t.text);
-        // Two angle brackets without a space are a shift.
-        bool pair = (t == "<" || t == ">") && at(v, i + 1, t.text) && v[i + 1].adjacent;
-        if (pair)
-            level = shift;
-        if (level && colon == v.size() && !open && level <= lowest) {
-            lowest = level;
-            split = i;
-        }
-        i += pair;
-    }
-    if (colon < v.size()) {
-        auto yes = typeless(v.subspan(split + 1, colon - split - 1));
-        auto arms = join(std::move(yes), v.subspan(colon, 1), typeless(v.subspan(colon + 1)));
-        Tokens always{generated(v[0], "true", Kind::Keyword)};
-        return group(v[0], join(std::move(always), v.subspan(split, 1), arms));
-    }
-    if (split < v.size()) {
-        auto &op = v[split];
-        auto left = typeless(v.first(split));
-        if (lowest == shift) {
-            auto count = typeless(v.subspan(split + 2));
-            if (count.empty())
-                count.push_back(generated(op, "0", Kind::Integer));
-            return group(op, join(std::move(left), v.subspan(split, 2), count));
-        }
-        // Comparisons and logical operators give a bool.
-        if (lowest < 5 || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" ||
-            op == ">=")
+    auto copy = e;
+    for (size_t i = e.kind == Expr::Conditional; i < copy.args.size(); ++i) {
+        if (i == 1 && e.shift())
+            break;
+        copy.args[i] = untyped(tree, e.args[i]);
+        if (!copy.args[i])
             return {};
-        return group(op,
-                     join(std::move(left), v.subspan(split, 1), typeless(v.subspan(split + 1))));
     }
-    if (v[0] == "old")
-        return typeless(v.subspan(1));
-    if (v[0] == "-" || v[0] == "+" || v[0] == "~") {
-        auto inner = typeless(v.subspan(1));
-        if (!inner.empty())
-            inner.insert(inner.begin(), v[0]);
-        return inner;
-    }
-    return v[0] == "(" && matching(v, 0) + 1 == v.size() ? typeless(v.subspan(1, v.size() - 2))
-                                                         : Tokens{};
-}
-// Such an expression can be ranked against any parameter, and takes the type
-// that the other operands give: `yes ? 0.0 : 0.2` beside an f32. Empty for an
-// expression with a type of its own.
-Tokens untyped(View v) {
-    bool literal = false, choice = false;
-    for (size_t i = 0; i < v.size(); ++i) {
-        literal |= unsized(v.subspan(i, 1));
-        choice |= v[i] == "?";
-    }
-    return literal && (choice || v[0].kind != Kind::Name) ? typeless(v) : Tokens{};
+    return tree.exprs.add(std::move(copy));
 }
 } // namespace
 // A type question is answered by the shared checker. Give it a private
 // scope with the current concrete parameter types. Nothing runs and an
 // inspected expression can never consume one of the caller's objects.
-front::TypeId Session::probe(View words, Context &ctx, bool *writable) {
+front::TypeId Session::probe(View words, Context &ctx, bool *writable, syntax::ExprId *contextual) {
     if (words.empty() || diag.stopped())
         return {};
     Text text;
@@ -161,7 +82,7 @@ front::TypeId Session::probe(View words, Context &ctx, bool *writable) {
         text.append("(", site);
     for (auto &token : words) {
         auto t = token == "self" ? token.spell(self) : token;
-        text.append(View(&t, 1));
+        text.append(View(&t, 1), sources);
     }
     if (old)
         text.append(")", site);
@@ -172,8 +93,11 @@ front::TypeId Session::probe(View words, Context &ctx, bool *writable) {
     auto &p = workspace->program;
     auto &decl = p.definition(id);
     auto &last = p.tree.statements[p.tree.statements[decl.body].statements.back()];
+    auto operand = p.tree.types[p.tree.decls[last.binding].type].queried;
     if (writable)
-        *writable = p.expr(p.tree.types[p.tree.decls[last.binding].type].queried).writable;
+        *writable = p.expr(operand).writable;
+    if (contextual)
+        *contextual = untyped(p.tree, operand);
     return p.symbols[p.bindings.at(last.binding.index)].type;
 }
 
@@ -511,9 +435,12 @@ std::vector<Operand> Session::operands(View v, Context &ctx, const Definition *b
                     t.bound = local->site;
             }
         a.literal = unsized(a.words);
-        if (!builder)
-            a.untyped = untyped(a.words);
-        a.identity = infer(a.words, ctx);
+        if (!builder && !a.literal && a.words.size() > 1 &&
+            std::any_of(a.words.begin(), a.words.end(),
+                        [](auto &t) { return t.kind == Kind::Integer || t.kind == Kind::Float; }))
+            a.identity = probe(a.words, ctx, nullptr, &a.untyped);
+        else
+            a.identity = infer(a.words, ctx);
         if (a.identity)
             a.type = workspace->spell(ctx.module, a.identity, span(a.words));
     }

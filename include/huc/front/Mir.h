@@ -1,12 +1,7 @@
 #pragma once
-#include "huc/common/Numbers.h"
 #include "huc/front/Program.h"
 #include <deque>
-#include <memory>
 
-namespace huc::interp {
-struct Routine;
-}
 namespace huc::mir {
 using front::Program;
 using front::SymbolId;
@@ -32,14 +27,6 @@ struct Place {
     // A direct Advanced part has a stable identity across projections.
     // A missing symbol on such a place denotes the base subobject.
     PlaceId parent;
-};
-
-// A place that holds a number or a pointer, as the interpreter sees it.
-struct Scalar {
-    NumberFormat format{0}; // Also of a virtual slot. A pointer has the width 0.
-    bool pointer = false;   // To data or to a function.
-    bool local = false;     // It is not a part of something else.
-    explicit operator bool() const { return format.width || pointer; }
 };
 
 enum class Code {
@@ -150,9 +137,6 @@ struct Body {
     TypeId destroyed;
     Stage stage = Stage::Built;
     Table<PlaceId, Place> places;
-    std::vector<Scalar> scalars; // Final MIR only, by place.
-    // The interpreter makes this when it first runs the body.
-    mutable std::shared_ptr<const interp::Routine> routine;
     Table<BlockId, Block> blocks;
     std::vector<PlaceId> params;
     PlaceId result;

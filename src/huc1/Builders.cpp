@@ -28,11 +28,10 @@ Binding Session::compiler_value(View v, Context &ctx, std::string type) {
 void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Operand> &actual,
                              Binding &out, const Token &site) {
     Evaluation chain(*this);
-    if (execution.depth >= 512) {
+    if (!execution.enter()) {
         diag.report(D::err_eval_call_depth, site.site, {fn.name.text});
         return;
     }
-    ++execution.depth;
     auto unwind = llvm::scope_exit([&] { --execution.depth; });
     if (fn.forward) {
         diag.report(D::err_generic_definition, site.site, {fn.name.text, fn.name.text});
@@ -160,7 +159,7 @@ void Session::build_fragment(const Definition &fn, Context &ctx, std::vector<Ope
     if (!diag.stopped()) {
         Text source;
         source.append("() -> meta::Code {", fn.name.site, ctx.origin);
-        source.append(body);
+        source.append(body, sources);
         source.append("}", fn.body.back().site, ctx.origin);
         auto id = workspace->expression(std::move(source), ctx, site.site);
         if (id && !diag.stopped()) {

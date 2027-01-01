@@ -93,11 +93,23 @@ TEST(c_import_compatibility) {
         CHECK(first.notes.size() >= 2);
     };
     conflict("struct A { int x; };", "struct A { float x; };");
+    conflict("struct A;", "enum A { X };");
+    conflict("enum A { X };", "union A;");
     conflict("struct A { char c; int x; };", "#pragma pack(1)\nstruct A { char c; int x; };");
     conflict("static int id;", "static int id;");
     conflict("extern int id;", "extern unsigned id;");
     conflict("int f(int);", "int f(unsigned);");
     conflict("enum { A=1 };", "enum { A=2 };");
+}
+
+TEST(c_import_record_and_ordinary_name) {
+    auto r = imported("typedef struct A {int i;} Item; extern int struct_A;", "", R"(
+extern "C" {int take_a(struct A a);}
+fn f(v:c::Item)->i32{return c::take_a(v);}
+)");
+    Fixture(r).valid();
+    r.overlays[r.root] += "let n:usize=size_of<c::struct_A>();";
+    Fixture(r).expect(D::err_c_tag);
 }
 
 TEST(c_import_indirect_conflict) {

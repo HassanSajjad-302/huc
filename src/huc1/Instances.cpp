@@ -622,16 +622,37 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
     auto method = method_of.find(id);
     if (f == deferred.end() && method == method_of.end())
         return workspace->function(id);
-    if (auto cached = pure.find(id); cached != pure.end())
-        return cached->second;
+    // Observers see the same preparations and the same checks as a normal
+    // run. Count the nested calls and instructions even when reusing work.
+    // Near a limit, prepare again for the diagnostic at the offending site.
+    if (auto cached = pure.find(id); cached != pure.end()) {
+        auto &saved = cached->second;
+        auto peak = execution.depth + saved.nested_calls;
+        if (peak <= interp::Execution::max_depth &&
+            saved.steps <= request.limits.instructions - execution.steps) {
+            execution.deepest = std::max(execution.deepest, peak);
+            execution.steps += saved.steps;
+            return saved.body;
+        }
+    }
     if (compiler_depth >= 128) {
         diag.report(D::err_eval_limit, workspace->location(call).source,
                     {"nested preparation", "128"});
         return nullptr;
     }
     ++compiler_depth;
-    auto unwind = llvm::scope_exit([&] { --compiler_depth; });
-    auto used = variable_uses;
+    auto prior = std::exchange(execution.deepest, execution.depth);
+    auto unwind = llvm::scope_exit([&] {
+        execution.deepest = std::max(prior, execution.deepest);
+        --compiler_depth;
+    });
+    auto start = execution.steps;
+    // A first specialization or library request does work only once. Do
+    // not count it against later calls. An allocation needs a fresh check.
+    auto dependencies = [&] {
+        return std::tuple{variable_uses, instances.size(), supplied.size(), next_allocation};
+    };
+    auto before = dependencies();
     auto finish = [&](front::SymbolId fn, Context &ctx, View recipe) -> const mir::Body * {
         if (!fn || diag.stopped())
             return nullptr;
@@ -646,15 +667,14 @@ const mir::Body *Session::prepare_call(front::SymbolId id, Span call) {
         auto body = workspace->function(fn);
         // New compile-time variables belong to one call. Inserted code is the
         // same for every call, unless a builder has used such a variable.
-        bool own = once || std::any_of(recipe.begin(), recipe.end(), [&](auto &t) {
-                       return t == "$" || t == "let1" || (request.observe && t == "#");
-                   });
+        bool own = once || std::any_of(recipe.begin(), recipe.end(),
+                                       [](auto &t) { return t == "$" || t == "let1"; });
         // A compiler object belongs to the active module view. A body
         // that names one must bind it again on the next invocation.
-        if (body && !own && variable_uses == used &&
+        if (body && !own && dependencies() == before &&
             std::none_of(body->bindings.begin(), body->bindings.end(),
                          [&](auto &entry) { return compiler_storage.contains(entry.first); }))
-            pure[id] = body;
+            pure[id] = {body, execution.steps - start, execution.deepest - execution.depth};
         return body;
     };
     if (method != method_of.end()) {

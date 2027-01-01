@@ -39,6 +39,15 @@ std::string quote(std::string_view bytes, char delimiter) {
     return out;
 }
 
+bool identifier(std::string_view s) {
+    auto letter = [](char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    };
+    return !s.empty() && s != "_" && letter(s[0]) &&
+           std::all_of(s.begin() + 1, s.end(),
+                       [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
+}
+
 void Text::append(std::string_view part, Span site, OriginId origin) {
     if (part.empty())
         return;
@@ -48,27 +57,29 @@ void Text::append(std::string_view part, Span site, OriginId origin) {
         ranges.push_back({begin, static_cast<uint32_t>(bytes.size()), site, origin});
 }
 
-void Text::append(View tokens) {
+void Text::append(View tokens, const Sources &sources) {
     // This intermediate text is for the parser. Keep angle adjacency
     // (which distinguishes shifts from separate tokens) across chunks.
-    // Messages quote expressions from it, so tokens that touch in the source
-    // stay together.
+    // Keep touching tokens together in messages if they are unchanged or renamed.
+    // Substituting i32* in T=x or -1 in x-N must not form *= or --.
     Span before;
     for (auto &token : tokens) {
         if (token.text.empty() && token.expansion) {
-            append(*token.expansion);
+            append(*token.expansion, sources);
             before = {};
             continue;
         }
+        auto source = sources.text(token.site);
+        bool same = source == token.text || (identifier(source) && identifier(token.text));
+        auto written = same ? token.site : Span{};
         if (!bytes.empty()) {
             bool angle = (bytes.back() == '<' || bytes.back() == '>') &&
                          (token.text == "=" || token.text == "<" || token.text == ">");
-            bool touching =
-                before && before.file == token.site.file && before.end == token.site.begin;
+            bool touching = before && before.file == written.file && before.end == written.begin;
             if (!touching && (!angle || !token.adjacent))
                 bytes += ' ';
         }
-        before = token.site;
+        before = written;
         if (token.written_c)
             written_c.insert(bytes.size());
         if (token.materialized)

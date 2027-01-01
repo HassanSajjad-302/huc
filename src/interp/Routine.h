@@ -1,7 +1,16 @@
 #pragma once
+#include "huc/common/Numbers.h"
 #include "huc/front/Mir.h"
 
 namespace huc::interp {
+// A place that holds a number or a pointer, as the interpreter sees it.
+struct Scalar {
+    NumberFormat format{0}; // Also of a virtual slot. A pointer has the width 0.
+    bool pointer = false;   // To data or to a function.
+    bool local = false;     // It is not a part of something else.
+    explicit operator bool() const { return format.width || pointer; }
+};
+
 enum class Sign : uint8_t {
     None,
     Add,
@@ -54,12 +63,15 @@ struct Step {
     Span span() const { return op ? op->span : end->span; }
 };
 
-// A final body without the marks that only the checks before it need. It is made when the
-// function first runs.
+// Every execution needs the scalar layout. An expression that captures a
+// binding runs the full MIR and needs no decoded steps.
 struct Routine {
+    const mir::Body &body;
+    std::vector<Scalar> scalars;
     std::vector<Step> steps;
     std::vector<uint32_t> starts; // By block.
     Routine(const mir::Body &, const front::Program &);
+    void decode(const front::Program &);
 };
 
 // Empty if there is no such result, or if it needs more than the bits.

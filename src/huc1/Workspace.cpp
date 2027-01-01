@@ -231,10 +231,10 @@ void Workspace::definition(ModuleId module, View words) {
         return;
     auto prior = space;
     Text unit;
-    unit.append(session.inputs.modules[module].header);
-    unit.append(words);
+    unit.append(session.inputs.modules[module].header, session.sources);
+    unit.append(words, session.sources);
     if (module != session.current)
-        unit.append(session.inputs.modules[session.current].header);
+        unit.append(session.inputs.modules[session.current].header, session.sources);
     accept(std::move(unit), module_purpose(), false);
     space = prior;
 }
@@ -398,9 +398,9 @@ void Workspace::reserve(ModuleId module, View header, size_t head) {
         return;
     auto prior = space;
     Text text;
-    text.append(m.header);
+    text.append(m.header, session.sources);
     if (header[0] == "pub")
-        text.append(header.first(1));
+        text.append(header.first(1), session.sources);
     bool is_union = at(header, header[0] == "pub" ? 1 : 0, "union");
     text.append(is_union ? " union " : " struct ", header[head].site);
     bool attr = false;
@@ -412,7 +412,7 @@ void Workspace::reserve(ModuleId module, View header, size_t head) {
         }
     if (attr)
         text.append("]", header[head].site);
-    text.append(header.subspan(head, 1));
+    text.append(header.subspan(head, 1), session.sources);
     text.append(";", header[head].site);
     if (prior != m.name)
         text.append(" module " + prior + ";", {});
@@ -432,7 +432,7 @@ void Workspace::consume(Tokens &pending, Purpose purpose) {
     Text input;
     if (header)
         input.append("module " + space + ";", {});
-    input.append(pending);
+    input.append(pending, session.sources);
     // A nested declaration can append and consume a new piece during
     // the check. Release the prior tokens before giving it control.
     pending.clear();
@@ -565,7 +565,7 @@ front::SymbolId Workspace::compiler(ModuleId id, View header, bool forward,
     space = session.inputs.modules[id].name;
     Text source;
     source.append("module " + space + ";", {});
-    source.append(header);
+    source.append(header, session.sources);
     auto decl = accept(std::move(source), Purpose::Private, true, forward, activation);
     space = prior;
     if (!decl || session.diag.stopped())
@@ -606,7 +606,7 @@ syntax::ExprId Workspace::literal_expression(ModuleId module, View tokens) {
         return {};
     Text text;
     text.append("module " + session.inputs.modules[module].name + "; let __huc_rank:auto=", {});
-    text.append(tokens);
+    text.append(tokens, session.sources);
     text.append(";", {});
     auto &piece = parse_piece(std::move(text), Purpose::Private);
     if (session.diag.stopped())

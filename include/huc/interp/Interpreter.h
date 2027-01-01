@@ -1,5 +1,6 @@
 #pragma once
 #include "huc/front/Mir.h"
+#include <algorithm>
 #include <functional>
 #include <memory>
 
@@ -109,8 +110,17 @@ using Intrinsic = std::function<Value(std::span<const Value>, Span, Diagnostics 
 // One evaluation can cross the interpreter boundary during preparation,
 // an intrinsic or cleanup. Calls and instructions share the same budget.
 struct Execution {
+    static constexpr unsigned max_depth = 512;
     uint64_t steps = 0;
     unsigned depth = 0;
+    unsigned deepest = 0;
+
+    bool enter() {
+        if (depth >= max_depth)
+            return false;
+        deepest = std::max(deepest, ++depth);
+        return true;
+    }
 };
 struct Request {
     front::SymbolId function;
@@ -141,6 +151,20 @@ struct Result {
     uint64_t steps = 0;
     std::shared_ptr<Object> retained;
 };
-// Run only the final, checked MIR. The caller owns compiler storage.
+// A compilation can reuse decoded routines while it appends verified
+// bodies. The program and existing bodies must remain stable for the
+// lifetime of this evaluator. Use a separate evaluator per compilation.
+class Evaluator {
+  public:
+    struct State;
+    Evaluator(const front::Program &, const mir::Unit &);
+    ~Evaluator();
+    [[nodiscard]] Result run(const Request &, Diagnostics &);
+
+  private:
+    std::unique_ptr<State> state;
+};
+
+// One-shot evaluation leaves the caller's checked MIR untouched.
 [[nodiscard]] Result run(const front::Program &, const mir::Unit &, const Request &, Diagnostics &);
 } // namespace huc::interp
